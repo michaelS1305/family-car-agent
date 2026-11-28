@@ -1,3 +1,7 @@
+> Current Production identity and deployment prerequisites are documented in
+> PRODUCTION_READINESS.md. Historical identity values below describe the earlier
+> integration and must not be used to configure the current Production build.
+
 # Native Android Push A1 + A2
 
 No backend changes or live-delivery tests are part of this implementation.

@@ -15,3 +15,10 @@ The backend sends the complete input to Google, without guessing multiword city/
 ## Manual Dev verification still required
 
 Configure the key locally, rebuild Dev, and check CREATE/JOIN/EDIT on a device: Hebrew variants, multiword names, proposal correction, small screens, attribution, disabled gestures/external opening, background/foreground, cancellation/account switch, missing key/offline and token expiry. A map loading successfully is not permission to save. Confirm the actual saved home/geofence changes only after final token-based save. Do not perform live destructive tests. Deploy backend additive coordinate fields before expecting maps; older responses remain supported without a preview.
+
+## Production acceptance configuration
+Production uses the existing Maps preview through FCA_ANDROID_PROD_MAPS_API_KEY
+(or MAPS_API_KEY in ignored fca.prod.properties). The protected CI job supplies it.
+It must be restricted to com.familycaragent.app and the actual APK signing SHA-1.
+Production Release requires a non-fixture key; no Development fallback is allowed.
+No address resolution, confirmation-token or location-security behavior changes.
