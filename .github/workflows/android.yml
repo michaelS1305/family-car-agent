@@ -103,6 +103,7 @@ jobs:
           SUPABASE_URL=https://xrgijytfigcuxmdktvmd.supabase.co
           OAUTH_CALLBACK_URI=com.familycaragent.app://auth/callback
           SUPABASE_PUBLISHABLE_KEY=sb_publishable_ci_fixture
+          MAPS_API_KEY=AIza00000000000000000000000000000000000
           EOF
       - name: Create non-secret Firebase validation fixtures
         run: |
@@ -147,6 +148,8 @@ jobs:
           PY
       - name: Verify Gradle runtime
         run: bash ./gradlew --version
+      - name: APK verification regression checks
+        run: python3 -m unittest discover -s ci -p "test_*.py"
       - name: Environment configuration guards
         run: bash ./gradlew :app:testEnvironmentConfiguration
       - name: Prepare verified Robolectric SDK runtimes
@@ -156,6 +159,9 @@ jobs:
         run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testDevDebugUnitTest :app:lintDevDebug :app:assembleDevDebug
       - name: Prod unit tests, lint and debug assembly
         if: env.PRODUCTION == 'true'
+        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testProdDebugUnitTest :app:lintProdDebug :app:assembleProdDebug
+      - name: Production regression on Development-targeted validation
+        if: env.PRODUCTION != 'true'
         run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testProdDebugUnitTest :app:lintProdDebug :app:assembleProdDebug
       - name: Preserve Android test reports
         if: always()
@@ -222,11 +228,15 @@ jobs:
           FIREBASE_CONFIG: ${{ secrets.FIREBASE_PROD_GOOGLE_SERVICES_JSON_B64 }}
           PUBLIC_SUPABASE_KEY: ${{ vars.FCA_ANDROID_PROD_SUPABASE_PUBLISHABLE_KEY }}
           UPLOAD_KEYSTORE: ${{ secrets.FCA_ANDROID_UPLOAD_KEYSTORE_B64 }}
+          PROD_MAPS_KEY: ${{ secrets.FCA_ANDROID_PROD_MAPS_API_KEY }}
         run: |
           python3 - <<'PY'
-          import base64, os, sys
+          import base64, os, re, sys
           from pathlib import Path
           try:
+              maps = os.environ['PROD_MAPS_KEY']
+              if not re.fullmatch(r'AIza[A-Za-z0-9_-]{35}', maps) or maps == 'AIza' + '0' * 35:
+                  raise ValueError()
               firebase = os.environ['FIREBASE_CONFIG']
               key = os.environ['PUBLIC_SUPABASE_KEY']
               store = base64.b64decode(os.environ['UPLOAD_KEYSTORE'], validate=True)
@@ -237,24 +247,38 @@ jobs:
                   'FCA_BASE_URL=https://family-car-agent.onrender.com\n'
                   'SUPABASE_URL=https://xrgijytfigcuxmdktvmd.supabase.co\n'
                   'OAUTH_CALLBACK_URI=com.familycaragent.app://auth/callback\n'
-                  'SUPABASE_PUBLISHABLE_KEY=' + key + '\n', encoding='utf-8')
+                  'SUPABASE_PUBLISHABLE_KEY=' + key + '\n'
+                  'MAPS_API_KEY=' + maps + '\n', encoding='utf-8')
               destination = Path(os.environ['RUNNER_TEMP']) / 'fca-upload.jks'
               destination.write_bytes(store)
               destination.chmod(0o600)
           except Exception:
               sys.exit('Production build inputs unavailable or invalid')
           PY
-      - name: Build signed Production bundle
+      - name: Build signed Production APK and bundle
         env:
           FCA_ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/fca-upload.jks
           FCA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.FCA_ANDROID_KEYSTORE_PASSWORD }}
           FCA_ANDROID_KEY_ALIAS: ${{ secrets.FCA_ANDROID_KEY_ALIAS }}
           FCA_ANDROID_KEY_PASSWORD: ${{ secrets.FCA_ANDROID_KEY_PASSWORD }}
-        run: bash ./gradlew --no-daemon -PfcaProductionRelease=true :app:bundleProdRelease
+        run: bash ./gradlew --no-daemon -PfcaProductionRelease=true :app:assembleProdRelease :app:bundleProdRelease
+      - name: Verify signed Production APK
+        env:
+          PROD_MAPS_KEY: ${{ secrets.FCA_ANDROID_PROD_MAPS_API_KEY }}
+          PROD_SUPABASE_KEY: ${{ vars.FCA_ANDROID_PROD_SUPABASE_PUBLISHABLE_KEY }}
+        run: python3 ci/verify_production_apk.py
       - uses: actions/upload-artifact@v4
         with:
           name: android-production-aab-${{ github.sha }}
           path: android/app/build/outputs/bundle/prodRelease/*.aab
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-production-apk-${{ github.sha }}
+          path: |
+            android/app/build/outputs/apk/prod/release/*.apk
+            android/app/build/outputs/apk/prod/release/production-apk-report.json
           if-no-files-found: error
           retention-days: 7
       - name: Remove runner-only signing material
