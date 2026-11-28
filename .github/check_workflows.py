@@ -227,7 +227,7 @@ class WorkflowChecks(unittest.TestCase):
             for step in job['steps']:
                 self.assertNotIn('.m2', str(step.get('with', {}).get('path', '')))
                 self.assertFalse(step.get('uses', '').startswith('actions/cache@'))
-        self.assertEqual(str(jobs['android']).count('android_gradle_retry.py'), 2)
+        self.assertEqual(str(jobs['android']).count('android_gradle_retry.py'), 3)
 
     def test_manual_upload_workflow_syntax(self):
         # Upload-only changes still receive local syntax validation, never an upload/build.
@@ -362,6 +362,29 @@ class WorkflowChecks(unittest.TestCase):
         self.assertEqual(reports['if'],'always()')
         self.assertIn('test-results/**/TEST-*.xml',reports['with']['path'])
         self.assertIn('reports/tests/**',reports['with']['path'])
+
+    def test_android_production_apk_is_verified_before_publication(self):
+        jobs=self.workflows['android']['jobs']
+        steps=jobs['production-release']['steps']
+        prepare=next(s for s in steps if s.get('name')=='Prepare runner-only Production inputs')
+        self.assertEqual(prepare['env']['PROD_MAPS_KEY'], '${{ secrets.FCA_ANDROID_PROD_MAPS_API_KEY }}')
+        build=next(i for i,s in enumerate(steps) if ':app:assembleProdRelease' in s.get('run',''))
+        self.assertIn(':app:bundleProdRelease', steps[build]['run'])
+        self.assertIn('-PfcaProductionRelease=true', steps[build]['run'])
+        verify=next(i for i,s in enumerate(steps) if s.get('name')=='Verify signed Production APK')
+        self.assertGreater(verify,build)
+        uploads=[(i,s) for i,s in enumerate(steps) if s.get('uses')=='actions/upload-artifact@v4']
+        self.assertEqual(len(uploads),2)
+        for i,s in uploads:
+            self.assertGreater(i,verify)
+            self.assertNotIn('always()',s.get('if',''))
+        self.assertTrue(any('android-production-apk-' in s['with']['name'] and
+                            'production-apk-report.json' in s['with']['path'] for _,s in uploads))
+        self.assertNotIn('FCA_ANDROID_PROD_MAPS_API_KEY',str(jobs['android']))
+        regression=next(s for s in jobs['android']['steps'] if s.get('name')=='Production regression on Development-targeted validation')
+        self.assertEqual(regression['if'], "env.PRODUCTION != 'true'")
+        self.assertIn(':app:testProdDebugUnitTest',regression['run'])
+        self.assertIn(':app:lintProdDebug',regression['run'])
 
 
 if __name__ == '__main__':
