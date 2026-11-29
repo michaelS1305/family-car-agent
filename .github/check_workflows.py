@@ -77,7 +77,38 @@ class WorkflowChecks(unittest.TestCase):
                            'needs': {'scope': {'outputs': {'android_release': 'true', 'ios_release': 'true'}}},
                            'vars': {'FCA_PROD_SIGN_ENABLED': 'true' if enabled else ''}, 'inputs': {flag: manual}}
                 with self.subTest(workflow=name, event=event, head=head, enabled=enabled, source=source, draft=draft):
-                    self.assertEqual(evaluate(expression, context), expected or (event == 'push' and branch == 'main' and enabled))
+                    self.assertEqual(evaluate(expression, context), expected or (event == 'push' and branch == 'main' and enabled) or
+                                     (name == 'android' and event == 'workflow_dispatch' and branch == 'main' and manual and enabled))
+
+    def test_android_manual_main_requires_opt_in_trusted_repo_and_validation(self):
+        jobs = self.workflows['android']['jobs']
+        for branch in ('main', 'develop', 'feature', 'refs/tags/main'):
+            for repo in ('michaelS1305/family-car-agent', 'fork/family-car-agent'):
+                for manual in (False, True):
+                    for enabled in (False, True):
+                        context = {
+                            'github': {'event_name': 'workflow_dispatch',
+                                       'ref': 'refs/heads/' + branch, 'repository': repo},
+                            'inputs': {'production_release': manual},
+                            'vars': {'FCA_PROD_SIGN_ENABLED': 'true' if enabled else ''},
+                            'needs': {'scope': {'outputs': {'android_validation': 'true', 'android_release': 'true'}}},
+                        }
+                        main = branch == 'main' and repo == 'michaelS1305/family-car-agent' and manual
+                        with self.subTest(branch=branch, repo=repo, manual=manual, enabled=enabled):
+                            self.assertEqual(evaluate(jobs['android']['if'], context), branch == 'develop' or main)
+                            self.assertEqual(evaluate(jobs['production-release']['if'], context),
+                                             enabled and manual and (branch == 'develop' or main))
+        # GitHub's implicit success() gate must remain: failed/skipped/cancelled
+        # validation cannot schedule signing, even if the event condition is true.
+        self.assertEqual(jobs['production-release']['needs'], ['scope', 'android'])
+        for override in ('always(', 'failure(', 'cancelled(', '!cancelled('):
+            self.assertNotIn(override, jobs['production-release']['if'])
+        script = jobs['required']['steps'][0]['run']
+        for validation in ('failure', 'cancelled', 'skipped'):
+            result = subprocess.run(['bash', '-c', script], capture_output=True,
+                env=dict(os.environ, PRODUCTION='true', SCOPE_RESULT='success', VALIDATE='true',
+                         RELEASE='true', VALIDATION=validation, SIGNING='skipped'))
+            self.assertNotEqual(result.returncode, 0)
 
     def test_testflight_only_uploads_successful_main_artifact(self):
         jobs = self.workflows['ios']['jobs']
