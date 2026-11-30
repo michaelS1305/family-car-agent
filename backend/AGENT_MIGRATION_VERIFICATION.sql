@@ -17,7 +17,8 @@ FROM pg_constraint WHERE conrelid IN ('public.chat_action_proposals'::regclass,
 
 -- Run this identity section through the Backend's actual DATABASE_URL session as
 -- well as the owner's SQL console. Never copy the connection string into results.
--- The migration grants service_role, but DATABASE_URL alone selects the login role.
+-- Owner confirmed Backend login postgres; verify that session independently.
+-- service_role must retain only CRUD on the two new tables, including no MAINTAIN.
 SELECT current_database(), current_user, session_user, current_setting('server_version');
 SELECT rolname, rolsuper, rolinherit, rolcanlogin, rolbypassrls
 FROM pg_roles WHERE rolname IN (current_user, session_user, 'service_role', 'anon', 'authenticated');
@@ -45,7 +46,7 @@ SELECT r.rolname, c.oid::regclass AS relation, p.privilege,
        has_schema_privilege(r.oid,n.oid,'USAGE') AS schema_usage,
        has_table_privilege(r.oid,c.oid,p.privilege) AS effective_table_privilege
 FROM pg_roles r CROSS JOIN pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER')) p(privilege)
+CROSS JOIN (VALUES ('SELECT'),('INSERT'),('UPDATE'),('DELETE'),('TRUNCATE'),('REFERENCES'),('TRIGGER'),('MAINTAIN')) p(privilege)
 WHERE r.rolname IN (current_user,session_user,'service_role','anon','authenticated')
  AND n.nspname='public' AND c.relname IN
  ('chat_action_proposals','chat_context','chat_requests','chat_tool_actions')

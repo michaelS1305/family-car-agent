@@ -39,7 +39,9 @@ ALTER TABLE public.chat_tool_actions ADD CONSTRAINT chat_tool_actions_type_check
     ('create_reservation','update_reservation','cancel_reservation','create_maintenance','update_maintenance','complete_maintenance','delete_maintenance'));
 ALTER TABLE public.chat_action_proposals ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_context ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.chat_action_proposals, public.chat_context FROM PUBLIC, anon, authenticated;
--- Backend uses the existing service_role connection. No client policies.
+REVOKE ALL ON public.chat_action_proposals, public.chat_context
+FROM PUBLIC, anon, authenticated, service_role;
+-- Backend login is postgres (owner-confirmed). Retain explicit service_role CRUD only.
+-- No client policies; remove inherited creation-time default ACL privileges above.
 GRANT SELECT,INSERT,UPDATE,DELETE ON public.chat_action_proposals, public.chat_context TO service_role;
 COMMIT;

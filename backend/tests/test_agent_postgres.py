@@ -65,6 +65,9 @@ class AgentPostgresTests(unittest.TestCase):
             chat_request_id bigint REFERENCES chat_requests);
           CREATE TABLE gemini_call_permits(permit_id uuid PRIMARY KEY,chat_request_id bigint REFERENCES chat_requests,attempt_token uuid,expires_at timestamptz);
         ''')
+        # Reproduce broad creator defaults. The migration must strip all defaults,
+        # including PostgreSQL 17 MAINTAIN, before granting service_role only CRUD.
+        cls.conn.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC, anon, authenticated, service_role')
         cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026112901_agent_proposals.sql').read_text(encoding='utf-8-sig'))
         # No service calls: actual database helpers use this verified local pool only.
         os.environ['DATABASE_URL']=DSN
@@ -378,5 +381,24 @@ class AgentPostgresTests(unittest.TestCase):
                 raise RuntimeError('rollback after explicit ledger cleanup')
         self.assertEqual(self.decide(p),result)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],1)
+
+
+    def test_effective_privileges_after_broad_default_grants(self):
+        privileges=['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']
+        if int(self.conn.execute("SELECT current_setting('server_version_num')").fetchone()[0])>=170000:
+            privileges.append('MAINTAIN')
+        for table in ('chat_action_proposals','chat_context'):
+            for role in ('anon','authenticated','service_role'):
+                for privilege in privileges:
+                    expected=role=='service_role' and privilege in ('SELECT','INSERT','UPDATE','DELETE')
+                    with self.subTest(table=table,role=role,privilege=privilege):
+                        actual=self.conn.execute('SELECT has_table_privilege(%s,%s,%s)',(role,table,privilege)).fetchone()[0]
+                        self.assertEqual(actual,expected)
+            public=self.conn.execute("SELECT count(*) FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid=%s::regclass AND a.grantee=0",(table,)).fetchone()[0]
+            self.assertEqual(public,0)
+        with self.pg.connect(DSN) as conn:
+            conn.execute('SET LOCAL ROLE service_role')
+            with self.assertRaises(self.pg.errors.InsufficientPrivilege):
+                conn.execute('TRUNCATE chat_context')
 
 if __name__=='__main__':unittest.main()

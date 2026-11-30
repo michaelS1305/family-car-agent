@@ -448,3 +448,27 @@ owner, fleet-wide compatible Backend deployment before enabling the feature,
 Apple/device acceptance and separately approved paid model evaluation. No mobile
 code changed in this correction and no mobile/release build was triggered. The
 feature remains disabled by default. Local checkpoint only; no push or live action.
+
+## Final migration ACL correction — 2026-11-30
+
+Owner Development preflight confirmed PostgreSQL 17.11, compatible predecessor
+schema, absent new objects, compatible existing ledger, and Backend login postgres.
+The migration now revokes ALL table privileges from PUBLIC, anon, authenticated
+AND service_role, then grants service_role only SELECT/INSERT/UPDATE/DELETE.
+This removes privileges acquired from broad default ACLs, including PostgreSQL 17
+MAINTAIN, REFERENCES, TRIGGER and TRUNCATE. The owner postgres keeps owner rights;
+RLS does not constrain that owner/superuser connection. Authentication and family
+scope remain enforced in Backend. No role membership or default-privilege policy
+is changed by this migration; custom inherited grants still require owner review.
+The verification SQL now explicitly includes MAINTAIN and identifies the confirmed
+postgres login rather than assuming the Backend connects as service_role.
+
+Verification: exact corrected migration executed on disposable PostgreSQL 17.11
+as postgres after ALTER DEFAULT PRIVILEGES ... GRANT ALL TO PUBLIC, anon,
+authenticated, service_role. An independent rollback-only probe confirmed the
+broad defaults actually grant the four unwanted privileges before the migration's
+per-table REVOKE. 24/24 Smart Agent PostgreSQL tests passed, including effective
+privileges for both new tables, no PUBLIC ACL, anon/authenticated zero privileges,
+service_role exact CRUD, denied actual TRUNCATE, committed-action RESTRICT/replay,
+concurrency and rollback. Read-only verification SQL: 19 result sets passed.
+No live migration, push, deployment or paid model call. Local checkpoint only.
