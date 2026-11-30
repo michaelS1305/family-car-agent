@@ -59,7 +59,7 @@ class ChatViewModel(
                 try {
                     pendingStore?.read(current, family!!)?.let { pending ->
                         state = ChatState(historyLoaded = true, pendingRequest = pending, error = ChatFailure.uncertain(),
-                            messages = listOf(ChatDisplayMessage(ChatMessage(pending.requestId, "user", pending.message,
+                            messages = if (pending.decision != null) emptyList() else listOf(ChatDisplayMessage(ChatMessage(pending.requestId, "user", pending.message,
                                 Instant.ofEpochMilli(now()).toString(), "processing"), ChatDisplayMessage.Delivery.FAILED)))
                     }
                 } catch (_: Exception) { state = ChatState(historyError = ChatFailure.uncertain()) }
@@ -68,6 +68,20 @@ class ChatViewModel(
     }
     fun enter() {
         activateOwner()
+        val pending = state.pendingRequest
+        if (pending?.decision != null && state.proposals.isEmpty() && !state.historyLoading) {
+            val version = generation
+            state = state.copy(historyLoading = true)
+            scope.launch {
+                try {
+                    val cards = gateway.proposals(pending.owner)
+                    if (valid(pending.owner,version) && state.pendingRequest == pending && !state.sending)
+                        state = state.copy(proposals = cards)
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* The exact durable decision remains retryable. */ }
+                finally { if (valid(pending.owner,version)) state = state.copy(historyLoading = false) }
+            }
+        }
         if (!state.historyLoaded && !state.historyLoading && state.historyError == null) loadHistory()
     }
     private fun valid(expected: String, version: Long): Boolean {
@@ -82,7 +96,7 @@ class ChatViewModel(
         try {
             family?.let { pendingStore?.read(current, it) }?.let { pending ->
                 state = state.copy(historyLoaded = true, historyError = null, pendingRequest = pending, error = ChatFailure.uncertain(),
-                    messages = listOf(ChatDisplayMessage(ChatMessage(pending.requestId, "user", pending.message,
+                    messages = if (pending.decision != null) emptyList() else listOf(ChatDisplayMessage(ChatMessage(pending.requestId, "user", pending.message,
                         Instant.ofEpochMilli(now()).toString(), "processing"), ChatDisplayMessage.Delivery.FAILED)))
                 return
             }
@@ -141,8 +155,7 @@ class ChatViewModel(
         val request = PendingChatRequest(current, uuid(), if (approve) "אישור הפעולה" else "ביטול ההצעה", currentFamily, true, decision)
         try { pendingStore?.save(request) }
         catch (_: Exception) { state = state.copy(error = ChatFailure.uncertain()); return false }
-        state = state.copy(pendingRequest = request, messages = state.messages + ChatDisplayMessage(
-            ChatMessage(request.requestId, "user", request.message, Instant.ofEpochMilli(now()).toString(), "processing"), ChatDisplayMessage.Delivery.PENDING))
+        state = state.copy(pendingRequest = request)
         submit(request); return true
     }
     private fun mark(request: PendingChatRequest, delivery: ChatDisplayMessage.Delivery) = state.messages.map {
@@ -162,15 +175,19 @@ class ChatViewModel(
                 val completed = mark(request, ChatDisplayMessage.Delivery.COMPLETED).map {
                     if (it.message.requestId == request.requestId) it.copy(message = it.message.copy(requestStatus = "completed")) else it
                 }
-                state = state.copy(messages = completed + ChatDisplayMessage(reply.assistant, ChatDisplayMessage.Delivery.COMPLETED),
-                    sending = false, pendingRequest = null, error = null, retryNotBefore = null)
+                state = state.copy(messages = if (request.decision == null) completed + ChatDisplayMessage(reply.assistant, ChatDisplayMessage.Delivery.COMPLETED) else completed,
+                    proposals = state.proposals.filterNot { old -> reply.proposals.any { it.id == old.id } } + reply.proposals,
+                    pendingRequest = null, error = null, retryNotBefore = null)
                 if (request.upgraded) {
                     state = state.copy(agentEnabled = true)
                     try {
-                        val cards = gateway.proposals(request.owner)
-                        if (valid(request.owner, version)) state = state.copy(proposals = cards)
+                        if (reply.proposals.isEmpty()) {
+                            val cards = gateway.proposals(request.owner)
+                            if (valid(request.owner, version)) state = state.copy(proposals = cards)
+                        }
                     } catch (_: Exception) { /* Existing server states are revalidated on every decision. */ }
                 }
+                if (valid(request.owner, version)) state = state.copy(sending = false)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (!valid(request.owner, version)) return@launch
@@ -187,4 +204,18 @@ class ChatViewModel(
             }
         }
     }
+}
+
+internal fun chatTimeline(messages: List<ChatDisplayMessage>, proposals: List<ChatProposal>): List<ChatDisplayMessage> {
+    val result = messages.toMutableList()
+    for (card in proposals) {
+        val origin = card.originRequestId ?: continue
+        if (result.any { it.message.requestId == origin && it.message.role == "assistant" }) continue
+        val raw = card.createdAt ?: continue
+        val date = runCatching { Instant.parse(raw) }.getOrNull() ?: continue
+        val anchor = ChatDisplayMessage(ChatMessage(origin, "assistant", "", raw, "completed"), ChatDisplayMessage.Delivery.COMPLETED)
+        val index = result.indexOfFirst { Instant.parse(it.message.timestamp) > date }
+        result.add(if (index < 0) result.size else index, anchor)
+    }
+    return result
 }

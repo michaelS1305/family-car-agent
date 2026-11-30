@@ -137,7 +137,7 @@ class ChatOrchestrationTests(unittest.TestCase):
                  chat,
                  "_finalize_request",
                  side_effect=lambda _id, _lease, _user, response: response,
-             ), self.assertLogs(chat.logger, level="INFO") as captured:
+             ), self.assertLogs(chat.usage_logger, level="INFO") as captured:
             chat.process_chat_message(
                 self.request_id,
                 "private family message",

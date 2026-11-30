@@ -49,7 +49,7 @@ import Combine
                 if let record = try gateway.chatRestore(identity: identity) {
                     guard record.matches(identity) else { throw ChatFailure.uncertain }
                     pending = Pending(identity: identity, record: record)
-                    messages = [ChatMessage(requestID: record.id, role: .user, content: record.text, timestamp: now(), delivery: .failed)]
+                    messages = record.decision == nil ? [ChatMessage(requestID: record.id, role: .user, content: record.text, timestamp: now(), delivery: .failed)] : []
                     error = .uncertain; historyLoaded = true
                 }
             } catch { self.error = .uncertain; historyError = .uncertain }
@@ -57,6 +57,16 @@ import Combine
     }
     func enter() {
         synchronize()
+        if let pending, pending.record.decision != nil, proposals.isEmpty, !historyLoading {
+            let revision = contextRevision
+            historyLoading = true
+            operation = Task {
+                let cards = try? await gateway.chatProposals(identity: pending.identity)
+                guard valid(pending.identity, revision) else { return }
+                historyLoading = false
+                if self.pending?.id == pending.id && !sending, let cards { proposals = cards }
+            }
+        }
         if !historyLoaded && !historyLoading && historyError == nil { loadHistory() }
     }
     private func valid(_ expected: ChatIdentity, _ revision: Int) -> Bool {
@@ -70,7 +80,7 @@ import Combine
             if let record = try gateway.chatRestore(identity: identity) {
                 guard record.matches(identity) else { throw ChatFailure.uncertain }
                 pending = Pending(identity: identity, record: record)
-                messages = [ChatMessage(requestID: record.id, role: .user, content: record.text, timestamp: now(), delivery: .failed)]
+                messages = record.decision == nil ? [ChatMessage(requestID: record.id, role: .user, content: record.text, timestamp: now(), delivery: .failed)] : []
                 error = .uncertain; historyError = nil; historyLoaded = true
                 return
             }
@@ -126,12 +136,19 @@ import Combine
                 // Clear only after validating the authoritative acknowledgment. Failed
                 // durable clear retains the exact retry payload, never a new operation.
                 try gateway.chatComplete(identity: request.identity, pending: request.record)
-                mark(request.id, .completed); messages.append(reply)
-                sending = false; pending = nil; error = nil; retryNotBefore = nil
+                mark(request.id, .completed)
+                if request.record.decision == nil { messages.append(reply) }
+                for card in reply.proposals {
+                    if let index = proposals.firstIndex(where: { $0.id == card.id }) { proposals[index] = card }
+                    else { proposals.append(card) }
+                }
+                pending = nil; error = nil; retryNotBefore = nil
                 if request.record.upgraded {
                     agentEnabled = true
-                    if let cards = try? await gateway.chatProposals(identity: request.identity), valid(request.identity, revision) { proposals = cards }
+                    if reply.proposals.isEmpty, let cards = try? await gateway.chatProposals(identity: request.identity), valid(request.identity, revision) { proposals = cards }
                 }
+                guard valid(request.identity, revision) else { return }
+                sending = false
             } catch {
                 guard valid(request.identity, revision) else { return }
                 var failure = Self.failure(error)
@@ -155,7 +172,6 @@ import Combine
         do { try gateway.chatPersist(identity: identity, pending: record) }
         catch { self.error = .uncertain; return false }
         let request = Pending(identity: identity, record: record)
-        messages.append(ChatMessage(requestID: record.id, role: .user, content: record.text, timestamp: now(), delivery: .pending))
         pending = request; submit(request); return true
     }
 

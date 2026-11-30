@@ -13,7 +13,7 @@ struct ChatScreen: View {
     @State private var bottomY: CGFloat = 0
     @State private var dragging = false
     @FocusState private var composing: Bool
-    private var keys: [String] { model.messages.map(\.id) + (model.sending ? ["waiting"] : []) }
+    private var keys: [String] { model.messages.map(\.id) + model.proposals.map { $0.id.uuidString + ":" + $0.state } + (model.sending ? ["waiting"] : []) }
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { viewport in
@@ -28,9 +28,13 @@ struct ChatScreen: View {
                                 Text("לא ניתן לטעון את השיחה כרגע").font(.footnote)
                                 Button("נסה שוב", action: retryHistory)
                             }
-                            ForEach(model.messages) { message in bubble(message) }
-                            ForEach(model.proposals) { proposal in proposalCard(proposal) }
-                            if model.sending {
+                            ForEach(ChatTimeline.rows(model.messages, proposals: model.proposals)) { message in
+                                if !message.content.isEmpty { bubble(message) }
+                                if message.role == .assistant {
+                                    ForEach(model.proposals.filter { $0.origin_request_id == message.requestID }) { proposal in proposalCard(proposal) }
+                                }
+                            }
+                            if model.sending && model.pending?.record.decision == nil {
                                 HStack { Spacer(); Text("...").padding(.horizontal, 16).padding(.vertical, 10)
                                     .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18)) }
                                     .accessibilityLabel("ממתין לתשובת הסוכן")
@@ -144,7 +148,7 @@ struct ChatScreen: View {
                     Text("ביטול").frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.bordered).tint(FCAColors.color(.secondaryAction))
             } else {
-                Text(["completed":"הפעולה הושלמה", "cancelled":"ההצעה בוטלה", "expired":"תוקף ההצעה פג",
+                Text(["completed":proposal.presentation.completion_text ?? "הפעולה הושלמה", "cancelled":"ההצעה בוטלה", "expired":"תוקף ההצעה פג",
                       "superseded":"ההצעה הוחלפה", "failed":"הפעולה לא בוצעה"][proposal.state] ?? "הבקשה בעיבוד")
                     .font(.footnote)
             }
@@ -157,7 +161,7 @@ struct ChatScreen: View {
     }
     private func bubble(_ message: ChatMessage) -> some View {
         VStack(alignment: message.role == .user ? .leading : .trailing, spacing: 8) {
-            Text(message.content).font(.system(size: 14)).lineSpacing(6)
+            Text(message.role == .user ? AttributedString(message.content) : safeAnswer(message.content)).font(.system(size: 14)).lineSpacing(6)
                 .foregroundStyle(message.role == .user ? FCAColors.color(.outgoingText) : FCAColors.color(.incomingText))
                 .padding(.horizontal, 14).padding(.vertical, 12)
                 .background(message.role == .user ? FCAColors.color(.outgoingBubble) : ChatStyle.incoming,
@@ -182,5 +186,16 @@ struct ChatScreen: View {
         return Text(String(String.UnicodeScalarView(scalars))).font(.system(size: 9, weight: .heavy))
             .frame(width: 26, height: 26).background(ChatStyle.selected, in: Circle())
             .overlay(Circle().stroke(ChatStyle.border, lineWidth: 1)).accessibilityHidden(true)
+    }
+
+    private func safeAnswer(_ text: String) -> AttributedString {
+        var value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        for run in value.runs {
+            if let url = run.link,
+               !(url.scheme == "https" && url.host == "familycaragent.com" && url.user == nil && url.password == nil && url.port == nil) {
+                value[run.range].link = nil
+            }
+        }
+        return value
     }
 }

@@ -28,7 +28,7 @@ class EvaluationBudget:
         try:
             if self.conn.execute('SELECT 1 FROM reserved WHERE call_id=?',(call_id,)).fetchone():raise ValueError('CALL_ALREADY_RESERVED')
             spent=self.conn.execute('SELECT coalesce(sum(micro_ils),0) FROM reserved').fetchone()[0]
-            if spent+cost>5_000_000:raise ValueError('EVALUATION_BUDGET_EXHAUSTED')
+            if spent+cost>2_000_000:raise ValueError('EVALUATION_BUDGET_EXHAUSTED')
             self.conn.execute('INSERT INTO reserved VALUES(?,?)',(call_id,cost))
             self.conn.execute('COMMIT')
             return cost

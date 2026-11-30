@@ -1,7 +1,7 @@
 {
   "model": "gemini-3.1-flash-lite",
   "paid_execution_authorized": false,
-  "maximum_budget_ils": 5,
+  "maximum_budget_ils": 2,
   "cases": [
     {
       "id": "vehicles-01",

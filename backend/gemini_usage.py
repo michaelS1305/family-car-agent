@@ -115,6 +115,10 @@ def estimate_gemini_cost_usd(model, usage):
 
 
 def log_gemini_usage(logger, request_id, model, usage, succeeded):
+    # Explicit visibility even when the root logger defaults to WARNING.
+    # No prompts, arguments or responses are logged.
+    import logging
+    logger.setLevel(logging.INFO)
     estimated_cost = estimate_gemini_cost_usd(model, usage)
     logger.info(
         "operation=gemini_usage request_id=%s model=%s succeeded=%s "

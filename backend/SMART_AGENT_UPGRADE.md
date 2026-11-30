@@ -472,3 +472,161 @@ privileges for both new tables, no PUBLIC ACL, anon/authenticated zero privilege
 service_role exact CRUD, denied actual TRUNCATE, committed-action RESTRICT/replay,
 concurrency and rollback. Read-only verification SQL: 19 result sets passed.
 No live migration, push, deployment or paid model call. Local checkpoint only.
+
+
+## Physical acceptance round 1 — consolidated local correction
+
+Status: local review checkpoint only. No push, CI run, live SQL, deployment,
+external configuration change or paid Gemini request was performed. The existing
+protocol, model, structured decision endpoint and transaction/ledger guarantees
+remain in place. SMART_AGENT_ENABLED still defaults to false; the owner's live
+Development setting was not changed. No new migration is required.
+
+### Findings and evidence boundaries
+
+Confirmed in source: the temporal resolver rejected slash-form Hebrew dates,
+attached range prefixes and a shared evening suffix; it did not compare adjacent
+weekday/date claims. An incomplete time range lost its already resolved date.
+Optional null fields emitted against the proposal union schema were treated as
+forbidden fields. These are reproducible possible blockers, not proof of the
+exact model arguments used in the owner's requests 49–51.
+
+The final model text had no check against persisted proposal evidence. Both
+clients discarded proposal data in the submission response and fetched it later.
+They rendered the complete proposal collection after all conversation messages,
+added a synthetic decision message and appended a separate success response.
+These code paths establish the reported timeline/duplicate-message defects.
+The extra GET explains one possible delay, not the observed delay's exact cause.
+
+Availability SQL already included the current user's reservations and general
+reservations. Local PostgreSQL reproduction confirms the occupied interval is
+not available. The historical false answer cannot establish whether the model
+skipped the tool, chose the wrong interval or ignored its result.
+
+Tool exceptions were labelled AI_UNAVAILABLE and lacked an allowlisted tool name
+and failure category. Successful usage/tool events had no dedicated INFO output
+handler. The supplied OtherError for request 66 does not identify the original
+exception: its precise historical root cause remains unproven.
+
+### Acceptance finding map
+
+| Findings | Local corrections |
+| --- | --- |
+| AGENT-01, 02, 03, 06, 19 | Prepare immediately when details are complete; strict null-as-absence handling; preserved verified-date follow-up; persisted cards return without another model round; bounded evidence repair for detected fabricated action/card claims; execution still requires structured approval. |
+| AGENT-18, 20, 21, 22 | Hebrew source dates, shared AM/PM range suffix, explicit duration, deterministic date/weekday text, adjacent conflicting weekday/date detection and concrete alternatives; original request clock and absolute follow-up date retained; DST ambiguity still rejected. |
+| AGENT-23, 24 | Availability answer is rendered from the complete tool result; current occupancy is distinguished from reservation availability; no positive availability claim without that evidence; owned reservations remain included by default; only the exact authenticated owned edit target may be excluded; complete free intervals are rendered with verified times. |
+| AGENT-07, 08, 09, 11, 12, 14, 15, 16, 17 | Concise plain-language policy, no gratuitous name in the model prelude, human-readable verified permissions, explicit separation of agent actions from app management, address only on explicit request, internal-field sanitization, no unsupported external research/accessory advice. |
+| AGENT-04, 10, 13 | Official Support Center introduction; catalog-owned links and excluded-guide fallback; generated URLs are not accepted as support evidence; safe native link rendering on both clients, no WebView or HTML execution; website content unchanged. |
+| AGENT-25, 26, 27, 28, 29, 31 | Origin request UUID/creation time added from existing rows; immediate response cards; stable chronological anchors including truncated history; same-card progress/result; no visible synthetic approval or duplicate success; action-specific completion text; compact same-day and complete overnight formatting; durable retry payloads unchanged. |
+| AGENT-05, 30 | Allowlisted tool/outcome/correlation diagnostics; distinct database timeout/database/validation/application categories; terminal AGENT_TOOL_UNAVAILABLE instead of attributing tool failures to Gemini; visible sanitized usage and estimated cost when metadata exists. |
+
+### Contracts and invariants
+
+Proposal responses add origin_request_id (the original public request UUID),
+created_at and presentation.completion_text. These fields are derived from
+existing retained records. Existing proposal evidence is re-rendered without
+updating its arguments, revision, expiry or result. Existing clients ignore the
+additive fields. New clients consume immediate response cards and retain the
+existing separate refresh for responses without cards. A refresh cannot race a
+new submission into overwriting a newer card snapshot.
+
+Decision conversation rows remain stored for audit. History queries omit their
+synthetic presentation using the authoritative final_response.action_result;
+the ledger, idempotency response and decision request remain intact. A missing
+origin message in a truncated history gets an empty presentation-only anchor at
+the proposal's original time, never a fabricated user message or vehicle event.
+Pending decisions retain their original durable ID/payload across restart and
+can load card metadata without replacing or authorizing the pending operation.
+
+The temporal follow-up tool accepts an existing account/family-scoped temporal
+reference and exact current-message time spans. It cannot supply a model-created
+absolute date. New duration support uses the same wall-time/DST rules. All final
+reservation/maintenance validation and execution locks are unchanged. Normal
+availability never excludes a member's entire set of reservations.
+
+Operational logs include only fixed names/categories, request correlation IDs,
+provider token counts and estimates. No prompts, function arguments, descriptions,
+credentials or exception messages are logged. Missing usage remains unknown,
+not zero. Estimates are not billing records. The offline evaluation ceiling is
+now 2 ILS and retains existing spend records. This is not a global live-chat
+spend limiter: before any future paid acceptance, the owner must reconcile prior
+spend within the total 2 ILS allowance. No paid test ran here.
+
+### Verification and limitations
+
+- Dedicated PostgreSQL 17.11 suite: 28 passed, zero skipped. Exact existing
+  migration applied to an empty disposable database; socket transport adapted
+  in memory to verified loopback 127.0.0.1:55479. Synthetic data only. Covers all
+  seven actual preparation tools, own/general reservation conflicts and exact
+  edit exclusion, follow-up dates, rollback, concurrency, idempotency, account
+  isolation, migration permissions and committed-ledger protection.
+- Combined Backend regression suite: 238 passed, zero skipped/failed;
+  includes real local PostgreSQL deletion/admission/reconciliation and mocked
+  provider orchestration. An earlier run exposed a log-capture fixture pointing
+  to the old logger; corrected to the actual usage logger with privacy assertions
+  retained. A separate earlier import-path failure was a local test invocation
+  issue, not an application change.
+- Android: 25 Chat tests passed, zero skipped/failed, including Kotlin compilation,
+  Robolectric SQLite recovery, inline acknowledgment, stable timeline and safe
+  links. Offline Gradle invocation; no signed APK/AAB or CI build.
+- Swift Chat: 80 checks passed. Actual Linux Swift core/model execution. Real
+  SQLite queue and synchronization suites passed, including migration, rollback,
+  offline ordering, Recovery, Reconciliation, session anchors and deletion fences.
+  Native RETURN: 23 acquisition/validation scenarios and five Python checks passed.
+- Chat resource checks, SwiftUI source parsing, support catalog drift check,
+  Python compilation and git diff --check passed. SwiftUI parsing is NOT Xcode
+  compilation or physical rendering/accessibility verification.
+
+The mocked model tests prove dispatch, grounding paths and confirmation isolation,
+not real Gemini selection/response quality. The finite action-claim and support
+prose guards are defense in depth, not a semantic proof for every possible natural
+language phrase. Human-language quality, less common date expressions, visual
+RTL/Dynamic Type/dark mode and prompt-to-card latency still require physical
+acceptance. The exact historical read-tool exception remains unknown until the
+new sanitized evidence is available; no speculative database repair was made.
+
+### Coordinated release proposal — requires owner approval
+
+Review this complete local checkpoint first. Then one develop push and the
+existing component-aware CI cycle: Backend, Android checks and full Xcode iOS
+compilation. Deploy the reviewed Backend to Development and install/reuse the
+signed Development IPA from that same revision through the established process.
+No new database migration or external setting is needed. Do not change Production.
+
+Retest complete create/edit reservation and all four maintenance actions, then
+weekday/date conflict, hours-only follow-up, occupied 17:00–19:00 with alternatives,
+support links and exclusions, approval/cancellation in place, uncertain response
+and restart/history recovery. Preserve the previously successful cancellation,
+state/history/analytics and offline Native RETURN cases. Exercise multi-member
+permissions separately with synthetic Development accounts. Inspect request/tool
+outcomes and usage after each paid case and stop before exceeding the remaining
+owner-confirmed allowance. No separate per-fix pushes, deployments or builds.
+
+### Exact checkpoint files
+
+- `android/app/src/main/java/il/fca/companion/net/ChatApi.kt`
+- `android/app/src/main/java/il/fca/companion/net/ChatFailure.kt`
+- `android/app/src/main/java/il/fca/companion/ui/ChatScreen.kt`
+- `android/app/src/main/java/il/fca/companion/ui/ChatViewModel.kt`
+- `android/app/src/test/java/il/fca/companion/AgentChatTest.kt`
+- `backend/SMART_AGENT_UPGRADE.md`
+- `backend/agent_contracts.py`
+- `backend/agent_diagnostics.py`
+- `backend/agent_evaluation_budget.py`
+- `backend/agent_proposals.py`
+- `backend/agent_reads.py`
+- `backend/agent_response.py`
+- `backend/agent_runtime.py`
+- `backend/agent_time.py`
+- `backend/ai_service.py`
+- `backend/chat_service.py`
+- `backend/gemini_usage.py`
+- `backend/tests/test_agent_acceptance.py`
+- `backend/tests/test_agent_catalog.py`
+- `backend/tests/test_agent_postgres.py`
+- `backend/tests/test_chat_service.py`
+- `backend/tools/agent_evaluation_cases.json`
+- `ios/Checks/ChatChecks.swift`
+- `ios/Sources/FamilyCarAgent/Chat/ChatCore.swift`
+- `ios/Sources/FamilyCarAgent/Chat/ChatModel.swift`
+- `ios/Sources/FamilyCarAgent/Chat/ChatScreen.swift`

@@ -48,6 +48,7 @@ class AvailabilityQuery(Contract):
     interval: Interval
     vehicle_ref: UUID | None = None
     duration_minutes: int | None = Field(default=None, strict=True, gt=0)
+    exclude_reservation_ref: UUID | None = None
 
 class ReservationQuery(Page):
     vehicle_ref: UUID | None = None
@@ -94,7 +95,9 @@ class ProposalArguments(Contract):
             'complete_maintenance': {'vehicle_ref', 'maintenance_ref'},
             'delete_maintenance': {'vehicle_ref', 'maintenance_ref'},
         }[self.action]
-        supplied = self.model_fields_set - {'action'}
+        # JSON-schema models may emit null for optional union members. Null is
+        # absence, never permission to supply another action's non-null field.
+        supplied = {key for key in self.model_fields_set - {'action'} if getattr(self,key) is not None}
         if not supplied <= allowed:
             raise ValueError('INVALID_ACTION_ARGUMENTS')
         required = allowed - ({'vehicle_ref'} if self.action == 'create_reservation' else set())

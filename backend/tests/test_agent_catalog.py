@@ -77,14 +77,16 @@ class AgentCatalogTests(unittest.TestCase):
         manifest=json.loads((Path(__file__).parents[1]/'tools/agent_evaluation_cases.json').read_text())
         self.assertEqual(len(manifest['cases']),60)
         self.assertFalse(manifest['paid_execution_authorized'])
-        self.assertEqual(manifest['maximum_budget_ils'],5)
+        self.assertEqual(manifest['maximum_budget_ils'],2)
 
     def test_cancel_card_contains_authoritative_vehicle_date_weekday_and_times(self):
         from agent_proposals import presentation_text
         card=presentation_text('cancel_reservation',{}, {'reservation':['synthetic','2031-01-06T17:00:00','2031-01-06T19:00:00','active','synthetic','Synthetic car']},None)
         self.assertIn('Synthetic car',' '.join(card['lines']))
         self.assertIn('יום שני',' '.join(card['lines']))
-        self.assertIn('2031-01-06 17:00',' '.join(card['lines']))
+        self.assertIn('06/01/2031',' '.join(card['lines']))
+        self.assertIn('17:00',' '.join(card['lines']))
+        self.assertNotIn('Asia/Jerusalem',' '.join(card['lines']))
         self.assertIn('19:00',' '.join(card['lines']))
 
     def test_hebrew_half_hour_with_attached_prefix(self):

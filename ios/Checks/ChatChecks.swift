@@ -15,11 +15,13 @@ protocol ObservableObject: AnyObject {}
     var wrongReply = false
     var enabled = false
     var cards: [ChatProposal] = []
+    var replyCards: [ChatProposal] = []
+    var proposalReads = 0
     var durable: [UUID: ChatPendingRecord] = [:]
     var storageFails = false
     var submitted: [ChatPendingRecord] = []
     func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool { enabled }
-    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { cards }
+    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { proposalReads += 1; return cards }
     func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord? {
         if storageFails { throw ChatFailure.uncertain }
         return durable[identity.owner].flatMap { $0.matches(identity) ? $0 : nil }
@@ -42,7 +44,7 @@ protocol ObservableObject: AnyObject {}
         calls.append((id, message))
         if pause { await withCheckedContinuation { continuation = $0 } }
         if let failure { throw failure }
-        return ChatMessage(requestID: wrongReply ? UUID() : id, role: .assistant, content: "תשובה", timestamp: Date(), delivery: .completed)
+        return ChatMessage(requestID: wrongReply ? UUID() : id, role: .assistant, content: "תשובה", timestamp: Date(), delivery: .completed, proposals: replyCards)
     }
     func release() { pause = false; continuation?.resume(); continuation = nil }
 }
@@ -165,6 +167,32 @@ protocol ObservableObject: AnyObject {}
         upgraded.durable[durable.owner] = durable; upgraded.chatIdentity = other
         restarted.enter(); await restarted.waitForOperation()
         check(restarted.pending == nil && upgraded.durable[durable.owner] == durable, "account switch preserves isolated pending")
+        let inline = MockChat(); inline.enabled = true
+        let origin = UUID()
+        let proposalID = UUID()
+        let presentation = ChatProposal.Presentation(title: "ביטול הזמנה", lines: ["יום שלישי, 01/12/2026", "17:00–19:00"], completion_text: "ההזמנה בוטלה בהצלחה")
+        let anchored = ChatProposal(proposal_id: proposalID, revision: 1, state: "pending", presentation: presentation,
+            expires_at: "2031-01-01T10:10:00Z", origin_request_id: origin, created_at: "2031-01-01T10:00:00Z")
+        inline.cards = [anchored]
+        let date = ISO8601DateFormatter().date(from: "2031-01-01T10:00:00Z")!
+        inline.history = [ChatMessage(requestID: origin, role: .assistant, content: "בדקו את הכרטיס", timestamp: date, delivery: .completed),
+            ChatMessage(requestID: UUID(), role: .user, content: "שאלה חדשה", timestamp: date.addingTimeInterval(60), delivery: .completed)]
+        let inlineModel = ChatModel(gateway: inline); inlineModel.enter(); await inlineModel.waitForOperation()
+        let beforeMessages = inlineModel.messages
+        let reads = inline.proposalReads
+        inline.replyCards = [ChatProposal(proposal_id: proposalID, revision: 1, state: "completed", presentation: presentation,
+            expires_at: anchored.expires_at, origin_request_id: origin, created_at: anchored.created_at)]
+        check(inlineModel.decide(anchored, approve: true), "inline approval")
+        check(inlineModel.messages == beforeMessages, "no synthetic approval message")
+        await inlineModel.waitForOperation()
+        check(inlineModel.messages == beforeMessages, "no redundant assistant success")
+        check(inlineModel.proposals[0].state == "completed", "authoritative inline result")
+        check(inline.proposalReads == reads, "card does not await follow-up GET")
+        let timeline = ChatTimeline.rows(inlineModel.messages, proposals: inlineModel.proposals)
+        check(timeline.map(\.id) == beforeMessages.map(\.id), "card never changes chronological position")
+        let truncated = ChatTimeline.rows(Array(beforeMessages.suffix(1)), proposals: inlineModel.proposals)
+        check(truncated.count == 2 && truncated[0].requestID == origin, "history truncation restores original anchor")
+        check(ChatTimeline.rows(truncated, proposals: inlineModel.proposals).count == 2, "anchor recovery is idempotent")
         print("Chat checks passed: \(count). Synthetic only; no network or device requests.")
     }
 }

@@ -15,6 +15,42 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class AgentChatTest {
+    @Test fun inlineDecisionUpdatesCardWithoutSyntheticMessagesOrExtraFetch() = runBlocking {
+        val origin="123e4567-e89b-42d3-a456-426614174010"
+        val card=ChatProposal("123e4567-e89b-42d3-a456-426614174011",1,"pending","ביטול הזמנה",listOf("17:00–19:00"),origin,"2031-01-01T10:00:00Z","ההזמנה בוטלה בהצלחה")
+        var reads=0
+        val rows=listOf(ChatMessage(origin,"assistant","בדקו את הכרטיס","2031-01-01T10:00:00Z","completed"),
+            ChatMessage("123e4567-e89b-42d3-a456-426614174012","user","שאלה חדשה","2031-01-01T10:01:00Z","completed"))
+        val gateway=object:ChatGateway {
+            override suspend fun agentEnabled(owner:String)=true
+            override suspend fun proposals(owner:String):List<ChatProposal> { reads++;return listOf(card) }
+            override suspend fun history(owner:String)=rows
+            override suspend fun send(owner:String,requestId:String,message:String):ChatReply=error("no legacy path")
+            override suspend fun submit(request:PendingChatRequest)=ChatReply(request.requestId,
+                ChatMessage(request.requestId,"assistant","completed","2031-01-01T10:02:00Z","completed"),listOf(card.copy(state="completed")))
+        }
+        val model=ChatViewModel(gateway,{"synthetic"},testScope=this,activeFamily={5L})
+        model.enter();yield()
+        val before=model.state.messages;val beforeReads=reads
+        assertTrue(model.decide(card,true));yield()
+        assertEquals(before,model.state.messages)
+        assertEquals(beforeReads,reads)
+        assertEquals("completed",model.state.proposals.single().state)
+        assertEquals(before,chatTimeline(before,model.state.proposals))
+        val restored=chatTimeline(before.takeLast(1),model.state.proposals)
+        assertEquals(origin,restored.first().message.requestId)
+        assertEquals(restored,chatTimeline(restored,model.state.proposals))
+    }
+    @Test fun supportLinksAreReadableAndRestricted() {
+        val approved=safeChatAnswer("**מרכז התמיכה** [מדריך](https://familycaragent.com/support)")
+        assertEquals("מרכז התמיכה מדריך",approved.text)
+        assertEquals(1,approved.getLinkAnnotations(0,approved.length).size)
+        for(url in listOf("https://evil.example/support","https://familycaragent.com@evil.example/support")) {
+            val denied=safeChatAnswer("[מדריך]($url)")
+            assertEquals("מדריך",denied.text)
+            assertTrue(denied.getLinkAnnotations(0,denied.length).isEmpty())
+        }
+    }
     private val app get() = RuntimeEnvironment.getApplication()
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private fun disk() = ChatPendingDisk(app) { key }

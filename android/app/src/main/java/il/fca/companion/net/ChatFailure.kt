@@ -41,7 +41,7 @@ class ChatFailure(
                 status == 401 || status == 403 -> Kind.AUTH
                 status == 400 || status == 422 -> Kind.VALIDATION
                 code in setOf("IDEMPOTENCY_KEY_REUSED", "REQUEST_CONTEXT_CHANGED") -> Kind.CONFLICT
-                code in setOf("AI_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED") -> Kind.TERMINAL
+                code in setOf("AI_UNAVAILABLE", "AGENT_TOOL_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED") -> Kind.TERMINAL
                 code in setOf("CHAT_IN_PROGRESS", "CHAT_CONCURRENCY_LIMITED", "CHAT_LEASE_LOST") -> Kind.IN_PROGRESS
                 status == 429 -> Kind.RATE_LIMITED
                 code in setOf("CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE") -> Kind.UNCERTAIN

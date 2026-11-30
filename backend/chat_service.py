@@ -15,6 +15,7 @@ from database import (
 )
 from gemini_capacity import ProviderCalls, CapacityUnavailable, AttemptExpired
 from gemini_usage import GeminiUsageTotals, log_gemini_usage
+from agent_diagnostics import usage_logger
 from identity import CurrentUser
 from deletion_gate import require_user, require_request, IdentityUnavailable
 from reservation_rules import ReservationValidationError, canonical_time
@@ -71,13 +72,19 @@ def _log_chat_processing_failure(
         safe_code = code if type(code) is int and 100 <= code <= 599 else None
         name = type(error).__name__
         safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError", "ValueError", "ValidationError", "OperationalError", "InterfaceError", "ProposalError", "TemporalClarification"} else "OtherError"
+        from agent_diagnostics import TOOLS
+        tool=getattr(error,'chat_tool',None)
+        tool=tool if type(tool) is str and tool in TOOLS else 'unknown'
+        category=getattr(error,'chat_failure_category',None)
+        category=category if category in ('database_timeout','database_failure','validation_failure','application_failure') else 'unknown'
         logger.warning(
         "Chat processing failed operation=process_chat_message stage=%s "
-        "exception_class=%s "
+        "exception_class=%s tool=%s failure_category=%s "
         "provider_status=%s request_id=%s chat_request_id=%s "
         "gemini_model=%s gemini_api_key_configured=%s safe_message=%s",
         safe_stage,
         safe_class,
+        tool, category,
         safe_code,
         request_id,
         chat_request_id,
@@ -441,6 +448,7 @@ def _load_model_history(current_user, limit=MODEL_HISTORY_LIMIT):
               AND cr.user_id = %s
               AND cr.family_id = %s
               AND cr.status = 'completed'
+              AND NOT (COALESCE(cr.final_response,'{}'::jsonb) ? 'action_result')
             ORDER BY cm.id DESC
             LIMIT %s
             """,
@@ -471,6 +479,7 @@ def get_chat_history(current_user, limit=CHAT_HISTORY_LIMIT):
               AND cr.user_id = %s
               AND cr.family_id = %s
               AND cr.status IN ('completed', 'failed')
+              AND NOT (COALESCE(cr.final_response,'{}'::jsonb) ? 'action_result')
             ORDER BY cm.id DESC
             LIMIT %s
             """,
@@ -842,11 +851,9 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         if agent_protocol == "agent-proposals-v1":
             recovered=recover_proposal()
             if recovered is not None: return recovered
-        safe_error = ChatError(
-            502,
-            "AI_UNAVAILABLE",
-            "לא הצלחנו לקבל תשובה כרגע. אפשר לנסות שוב.",
-        )
+        tool_failure = getattr(error,'chat_failure_category',None) in ('database_timeout','database_failure','validation_failure','application_failure')
+        safe_error = ChatError(502, 'AGENT_TOOL_UNAVAILABLE' if tool_failure else 'AI_UNAVAILABLE',
+                              'לא ניתן להשלים את הבדיקה כרגע. אפשר לנסות שוב.' if tool_failure else 'לא הצלחנו לקבל תשובה כרגע. אפשר לנסות שוב.')
         if not _mark_failed(chat_request_id, lease_token, safe_error):
             raise ChatError(
                 503,
@@ -857,7 +864,7 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         raise safe_error from error
     finally:
         log_gemini_usage(
-            logger,
+            usage_logger,
             request_id,
             GEMINI_MODEL,
             gemini_usage,

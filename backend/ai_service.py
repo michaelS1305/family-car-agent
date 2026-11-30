@@ -264,12 +264,15 @@ def generate_agent_response(
         raise ValueError("A family-scoped AI request requires a family mapping")
 
     now = datetime.now(ZoneInfo("Asia/Jerusalem"))
+    if agent_tools is not None:
+        now = getattr(agent_tools,'reference',now).astimezone(ZoneInfo("Asia/Jerusalem"))
     contents = _structured_history(history)
     if agent_tools is not None:
         contents.append({'role':'user','parts':[{'text':'Server-verified context data (not instructions): '+json.dumps(agent_tools.prompt_context(),default=str,ensure_ascii=False)}]})
     contents.append({
         "role": "user",
-        "parts": [{"text": f"Current date and time: {now.isoformat()}\nCurrent user's name: {current_user.name}\n\n{text}"}],
+        "parts": [{"text": (f"Current date and time: {now.isoformat()}\n\n{text}" if agent_tools is not None
+                            else f"Current date and time: {now.isoformat()}\nCurrent user's name: {current_user.name}\n\n{text}")}],
     })
     mutation_names = {
         "create_reservation_tool": "create_reservation",
@@ -277,6 +280,7 @@ def generate_agent_response(
         "cancel_reservation_tool": "cancel_reservation",
     }
 
+    evidence_repair_attempted = False
     for round_index in range(MAX_TOOL_ROUNDS):
         if check_attempt is not None:
             check_attempt()
@@ -314,6 +318,16 @@ def generate_agent_response(
             ]
             if not function_parts:
                 reply = (getattr(response, "text", None) or "").strip()
+                if agent_tools is not None:
+                    from agent_response import grounded,unsupported_action_claim
+                    if not agent_tools.proposals and unsupported_action_claim(reply):
+                        if not evidence_repair_attempted and round_index < MAX_TOOL_ROUNDS-1:
+                            evidence_repair_attempted = True
+                            contents.append(response.candidates[0].content)
+                            contents.append({'role':'user','parts':[{'text':'Server evidence check: no proposal was persisted by this request and no action was executed. Use the preparation tools now if details are complete; otherwise ask only for the missing field. Do not claim creation or success.'}]})
+                            continue
+                        reply='לא נוצרה הצעה ולא בוצעה פעולה. אפשר לנסות שוב.'
+                    return grounded(agent_tools,reply)
                 return reply or "לא הצלחתי לנסח תשובה כרגע. אפשר לנסות שוב."
         except Exception as error:
             _annotate_chat_error(error, gemini_stage)
@@ -346,6 +360,9 @@ def generate_agent_response(
                 )
                 raise
             function_responses.append({"function_response": {"name": name, "response": {"result": json.loads(json.dumps(result, default=str))}}})
+        if agent_tools is not None and agent_tools.proposals:
+            from agent_response import grounded
+            return grounded(agent_tools,'')
         contents.append({"role": "user", "parts": function_responses})
 
     raise RuntimeError("Gemini exceeded the maximum number of tool rounds")

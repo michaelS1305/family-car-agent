@@ -117,6 +117,78 @@ class AgentPostgresTests(unittest.TestCase):
             if fail: raise RuntimeError('injected after final write')
             return result
 
+    def test_acceptance_own_reservation_blocks_and_alternatives_are_free(self):
+        from agent_reads import availability
+        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
+        own=self.conn.execute("INSERT INTO reservations(user_id,vehicle_id,start_time,end_time,status) VALUES(%s,%s,'2026-12-01T17:00:00','2026-12-01T19:00:00','active') RETURNING reservation_ref",(self.uid,vehicle)).fetchone()[0]
+        with self.pg.connect(DSN) as conn:
+            self.proposals.scope(conn,self.user)
+            result=availability(conn,self.user,{'vehicle_ref':str(self.vehicle),'interval':{'start':'2026-12-01T17:00:00+02:00','end':'2026-12-01T23:00:00+02:00'},'duration_minutes':120})
+        self.assertTrue(result['complete'])
+        self.assertFalse(result['items'][0]['reservation_available'])
+        self.assertEqual([(datetime.fromisoformat(a),datetime.fromisoformat(b)) for a,b in result['items'][0]['free_intervals']],
+                         [(datetime(2026,12,1,17,tzinfo=timezone.utc),datetime(2026,12,1,21,tzinfo=timezone.utc))])
+        args={'vehicle_ref':str(self.vehicle),'interval':{'start':'2026-12-01T17:00:00+02:00','end':'2026-12-01T19:00:00+02:00'},'exclude_reservation_ref':str(own)}
+        with self.pg.connect(DSN) as conn:
+            self.proposals.scope(conn,self.user)
+            self.assertTrue(availability(conn,self.user,args)['items'][0]['reservation_available'])
+        self.conn.execute("INSERT INTO reservations(user_id,start_time,end_time,status) VALUES(%s,'2026-12-01T17:00:00','2026-12-01T19:00:00','active')",(self.uid,))
+        with self.pg.connect(DSN) as conn:
+            self.proposals.scope(conn,self.user)
+            self.assertFalse(availability(conn,self.user,args)['items'][0]['reservation_available'])
+        with self.assertRaises(self.proposals.ProposalError),self.pg.connect(DSN) as conn:
+            self.proposals.scope(conn,self.user)
+            availability(conn,self.user,{**args,'exclude_reservation_ref':str(uuid4())})
+
+    def test_acceptance_exact_source_time_null_optionals_and_origin(self):
+        from agent_runtime import AgentTools
+        rid,token=self.request()
+        tools=AgentTools(self.database.pool,self.user,rid,token,'תזמין ליום שלישי מחמש עד שבע בערב')
+        tools.reference=datetime(2031,1,5,12,tzinfo=timezone.utc)
+        temporal=tools.dispatch('resolve_temporal_expression',{'day':'יום שלישי','start':'מחמש','end':'שבע בערב'})
+        result=tools.dispatch('prepare_action_proposal',{'action':'create_reservation','vehicle_ref':str(self.vehicle),
+            'temporal_ref':temporal['temporal_ref'],'reservation_ref':None,'maintenance_ref':None,'description':None})
+        self.assertEqual(result['state'],'pending')
+        origin=self.conn.execute('SELECT request_id FROM chat_requests WHERE id=%s',(rid,)).fetchone()[0]
+        self.assertEqual(result['origin_request_id'],str(origin))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
+
+    def test_acceptance_followup_preserves_verified_date(self):
+        from agent_runtime import AgentTools
+        rid,token=self.request()
+        tools=AgentTools(self.database.pool,self.user,rid,token,'מחר בחמש עד שבע')
+        tools.reference=datetime(2031,1,5,12,tzinfo=timezone.utc)
+        partial=tools.dispatch('resolve_temporal_expression',{'day':'מחר','start':'בחמש','end':'שבע'})
+        self.assertTrue(partial['clarification_required'])
+        rid2,token2=self.request()
+        followup=AgentTools(self.database.pool,self.user,rid2,token2,'משש עד שמונה בערב')
+        result=followup.dispatch('resolve_temporal_followup',{'temporal_ref':partial['temporal_ref'],'start':'משש','end':'שמונה בערב'})
+        self.assertEqual(result['start_time'],'2031-01-06T18:00:00')
+        self.assertEqual(result['end_time'],'2031-01-06T20:00:00')
+
+    def test_acceptance_all_seven_actual_tool_preparations(self):
+        from agent_runtime import AgentTools
+        from agent_contracts import ACTIONS
+        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
+        reservation=self.conn.execute("INSERT INTO reservations(user_id,vehicle_id,start_time,end_time,status) VALUES(%s,%s,'2031-01-06T10:00:00','2031-01-06T12:00:00','active') RETURNING reservation_ref",(self.uid,vehicle)).fetchone()[0]
+        maintenance=self.conn.execute("INSERT INTO vehicle_maintenance(vehicle_id,description,scheduled_date,created_by_user_id) VALUES(%s,'Synthetic','2031-01-06',%s) RETURNING maintenance_ref",(vehicle,self.uid)).fetchone()[0]
+        for action in ACTIONS:
+            with self.subTest(action=action):
+                rid,token=self.request()
+                tools=AgentTools(self.database.pool,self.user,rid,token,'2031-01-07 17:00 19:00')
+                args={'action':action}
+                if action!='cancel_reservation':args['vehicle_ref']=str(self.vehicle)
+                if action in ('update_reservation','cancel_reservation'):args['reservation_ref']=str(reservation)
+                if action in ('update_maintenance','complete_maintenance','delete_maintenance'):args['maintenance_ref']=str(maintenance)
+                if action in ('create_reservation','update_reservation','create_maintenance','update_maintenance'):
+                    temporal=tools.dispatch('resolve_temporal_expression',{'day':'2031-01-07','start':'17:00','end':'19:00'})
+                    args['temporal_ref']=temporal['temporal_ref']
+                if action in ('create_maintenance','update_maintenance'):args['description']='Synthetic replacement'
+                proposal=tools.dispatch('prepare_action_proposal',args)
+                self.assertEqual(proposal['state'],'pending')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],1)
+        self.assertEqual(self.conn.execute('SELECT description,completed FROM vehicle_maintenance WHERE maintenance_ref=%s',(maintenance,)).fetchone(),('Synthetic',False))
+
     def test_migration_permissions_and_expiry_constraint(self):
         self.assertTrue(self.conn.execute("SELECT relrowsecurity FROM pg_class WHERE oid='chat_action_proposals'::regclass").fetchone()[0])
         for role in ('anon','authenticated'):

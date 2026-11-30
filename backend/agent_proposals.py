@@ -108,13 +108,20 @@ def prepare(conn, user, request_id, arguments, temporal):
 
 def get(conn,user,proposal):
     row = conn.execute('''SELECT proposal_id,revision,status,presentation,expires_at,
-        clock_timestamp()>=expires_at FROM chat_action_proposals
+        clock_timestamp()>=expires_at,
+        (SELECT request_id FROM chat_requests WHERE id=origin_request_id),created_at FROM chat_action_proposals
         WHERE proposal_id=%s AND user_id=%s AND family_id=%s''',
         (proposal,user.user_id,user.family_id)).fetchone()
     if not row: raise ProposalError('PROPOSAL_UNAVAILABLE',404)
+    presentation=dict(row[3])
+    # Re-render from stored immutable evidence, including proposals made by older
+    # clients. This does not change the proposal payload, revision or execution.
+    presentation.update(presentation_text(presentation['action'],presentation['details'],
+                                          presentation['previous'],presentation.get('temporal')))
     return {'proposal_id':str(row[0]),'revision':row[1],
             'state':'expired' if row[2]=='pending' and row[5] else row[2],
-            'presentation':row[3], 'expires_at':row[4].isoformat()}
+            'presentation':presentation, 'expires_at':row[4].isoformat(),
+            'origin_request_id':str(row[6]),'created_at':row[7].isoformat()}
 
 def execute(conn,user,decision,chat_id,lease_token):
     from chat_service import _check_attempt_on_connection
@@ -178,27 +185,36 @@ def execute(conn,user,decision,chat_id,lease_token):
 
 def presentation_text(action,args,target,temporal):
     from datetime import date
+    from agent_time import display_day
     titles={'create_reservation':'יצירת הזמנה','update_reservation':'עדכון הזמנה','cancel_reservation':'ביטול הזמנה',
             'create_maintenance':'הוספת טיפול','update_maintenance':'עדכון טיפול',
             'complete_maintenance':'סימון טיפול כהושלם','delete_maintenance':'מחיקת טיפול'}
-    weekdays=['יום שני','יום שלישי','יום רביעי','יום חמישי','יום שישי','יום שבת','יום ראשון']
+    def interval(first,last):
+        if first.date()==last.date():
+            return [display_day(first.date()),first.strftime('%H:%M')+'–'+last.strftime('%H:%M')]
+        return [display_day(first.date())+' '+first.strftime('%H:%M')+' — '+display_day(last.date())+' '+last.strftime('%H:%M')]
     vehicle=target.get('vehicle')
     old=target.get('reservation')
     lines=['רכב: '+(vehicle[1] if vehicle else old[5] if old and old[5] else 'הזמנה כללית')]
     if old:
         previous_start=datetime.fromisoformat(old[1]);previous_end=datetime.fromisoformat(old[2])
-        lines.append('הזמנה קיימת: '+weekdays[previous_start.weekday()]+' '+previous_start.strftime('%Y-%m-%d %H:%M')+' — '+weekdays[previous_end.weekday()]+' '+previous_end.strftime('%Y-%m-%d %H:%M'))
+        if action=='update_reservation': lines.append('הזמנה קיימת:')
+        lines.extend(interval(previous_start,previous_end))
     if 'start_time' in args:
         start=datetime.fromisoformat(args['start_time']);end=datetime.fromisoformat(args['end_time'])
-        lines.append(weekdays[start.weekday()]+' '+start.strftime('%Y-%m-%d %H:%M')+' — '+weekdays[end.weekday()]+' '+end.strftime('%Y-%m-%d %H:%M'))
+        if old: lines.append('מועד חדש:')
+        lines.extend(interval(start,end))
     if 'scheduled_date' in args:
         day=date.fromisoformat(args['scheduled_date'])
-        lines.append('מועד מתוכנן: '+weekdays[day.weekday()]+' '+day.isoformat())
+        lines.append(display_day(day))
     if args.get('description'): lines.append(args['description'])
     elif target.get('maintenance'):
-        old=target['maintenance']; day=date.fromisoformat(str(old[2])); lines.extend([old[1],'מועד מתוכנן: '+weekdays[day.weekday()]+' '+day.isoformat()])
-    lines.append('שעון ישראל · Asia/Jerusalem')
-    return {'title':titles[action],'lines':lines}
+        old=target['maintenance']; day=date.fromisoformat(str(old[2])); lines.extend([old[1],display_day(day)])
+    completed={'create_reservation':'ההזמנה נוצרה בהצלחה','update_reservation':'ההזמנה עודכנה בהצלחה',
+               'cancel_reservation':'ההזמנה בוטלה בהצלחה','create_maintenance':'הטיפול נוסף בהצלחה',
+               'update_maintenance':'הטיפול עודכן בהצלחה','complete_maintenance':'הטיפול סומן כהושלם',
+               'delete_maintenance':'הטיפול נמחק בהצלחה'}
+    return {'title':titles[action],'lines':lines,'completion_text':completed[action]}
 
 
 def expire_pending(conn,user,limit=50):

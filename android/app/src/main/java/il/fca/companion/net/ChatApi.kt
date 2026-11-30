@@ -10,8 +10,8 @@ import org.json.JSONObject
 
 data class ChatMessage(val requestId: String, val role: String, val content: String,
     val timestamp: String, val requestStatus: String)
-data class ChatReply(val requestId: String, val assistant: ChatMessage)
-data class ChatProposal(val id: String, val revision: Int, val state: String, val title: String, val lines: List<String>)
+data class ChatReply(val requestId: String, val assistant: ChatMessage, val proposals: List<ChatProposal> = emptyList())
+data class ChatProposal(val id: String, val revision: Int, val state: String, val title: String, val lines: List<String>, val originRequestId: String? = null, val createdAt: String? = null, val completionText: String? = null)
 interface ChatGateway {
     suspend fun agentEnabled(owner: String): Boolean = false
     suspend fun proposals(owner: String): List<ChatProposal> = emptyList()
@@ -46,17 +46,9 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
         } catch (e: ChatFailure) { if (e.status == 404) false else throw e }
     }
     override suspend fun proposals(owner: String) = request {
-        val rows = JSONObject(api.chat(owner, "/api/chat/agent/proposals", "GET", null)).getJSONArray("proposals")
-        (0 until rows.length()).map { index ->
-            val row = rows.getJSONObject(index); val display = row.getJSONObject("presentation")
-            val id = row.getString("proposal_id").also { UUID.fromString(it) }
-            val revision = row.getInt("revision").also { require(it > 0) }
-            val state = row.getString("state").also { require(it in setOf("pending","completed","expired","cancelled","superseded","failed","executing")) }
-            Instant.parse(row.getString("expires_at"))
-            val lines = display.getJSONArray("lines")
-            ChatProposal(id, revision, state, display.getString("title"), (0 until lines.length()).map { lines.getString(it) })
-        }.also { require(it.map(ChatProposal::id).distinct().size == it.size) }
+        parseProposals(JSONObject(api.chat(owner, "/api/chat/agent/proposals", "GET", null)))
     }
+
     override suspend fun submit(request: il.fca.companion.ui.PendingChatRequest): ChatReply {
         if (!request.upgraded) return send(request.owner, request.requestId, request.message)
         return request {
@@ -73,6 +65,21 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
         }
     }
     companion object {
+        internal fun parseProposals(obj: JSONObject): List<ChatProposal> {
+            val rows = obj.optJSONArray("proposals") ?: return emptyList()
+            return (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index); val display = row.getJSONObject("presentation")
+            val id = row.getString("proposal_id").also { UUID.fromString(it) }
+            val revision = row.getInt("revision").also { require(it > 0) }
+            val state = row.getString("state").also { require(it in setOf("pending","completed","expired","cancelled","superseded","failed","executing")) }
+            Instant.parse(row.getString("expires_at"))
+            val lines = display.getJSONArray("lines")
+            ChatProposal(id, revision, state, display.getString("title"), (0 until lines.length()).map { lines.getString(it) },
+                row.optString("origin_request_id").takeIf { it.isNotEmpty() }?.also { UUID.fromString(it) },
+                row.optString("created_at").takeIf { it.isNotEmpty() }?.also { Instant.parse(it) },
+                display.optString("completion_text").takeIf { it.isNotEmpty() })
+        }.also { require(it.map(ChatProposal::id).distinct().size == it.size) }
+        }
         private fun string(obj: JSONObject, key: String) = obj.opt(key) as? String ?: error("Invalid response")
         private fun message(obj: JSONObject, id: String, status: String): ChatMessage {
             UUID.fromString(id)
@@ -85,7 +92,7 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
             require(string(obj, "request_id") == expected && string(obj, "status") == "completed")
             val assistant = message(obj.getJSONObject("assistant_message"), expected, "completed")
             require(assistant.role == "assistant")
-            return ChatReply(expected, assistant)
+            return ChatReply(expected, assistant, parseProposals(obj))
         }
         internal fun parseHistory(body: String): List<ChatMessage> {
             val items = JSONObject(body).getJSONArray("messages")

@@ -16,13 +16,17 @@ def page(rows,limit,keys,reference):
             'next_cursor':str(items[-1][reference]) if len(rows)>limit else None}
 
 
-def family(conn,user):
+def family(conn,user,include_address=False):
     row = conn.execute('SELECT name,home_address,created_by_user_id FROM families WHERE id=%s',(user.family_id,)).fetchone()
     if not row: raise ProposalError('FAMILY_UNAVAILABLE',403)
     members = conn.execute('SELECT member_public_id,name,family_role,id FROM users WHERE family_id=%s ORDER BY id',(user.family_id,)).fetchall()
-    return {'name':row[0],'home_address':row[1], 'members':[
-        {'member_ref':str(ref),'name':name,'role':role,'is_current_user':uid==user.user_id,
-         'can_manage_maintenance':uid==row[2]} for ref,name,role,uid in members]}
+    return {'name':row[0], **({'home_address':row[1]} if include_address else {}), 'members':[
+        {'member_ref':str(ref),'name':name,'role':{'parent':'הורה','child':'ילד'}.get(role,'לא הוגדר'),'is_current_user':uid==user.user_id,
+         'permissions': ['צפייה ברכבי המשפחה ובהזמנות','יצירה, שינוי וביטול של הזמנות אישיות'] +
+                        (['ניהול טיפולים','ניהול רכבים במסכי האפליקציה'] if uid==row[2] else [])} for ref,name,role,uid in members],
+            'agent_actions':['יצירת הזמנה','שינוי הזמנה אישית','ביטול הזמנה אישית',
+                             'הוספת טיפול','עדכון טיפול','סימון טיפול כהושלם','מחיקת טיפול'],
+            'agent_policy':'פעולות מחייבות כרטיס אישור והרשאה מתאימה. ניהול משפחה, רכבים וחיבורים נעשה במסכי האפליקציה, לא דרך הסוכן.'}
 
 
 def vehicles(conn,user,vehicle_ref=None):
@@ -123,9 +127,17 @@ def availability(conn,user,arguments):
     budget.check()
     if len(cars)>500: raise AnalyticsLimit()
     local_start=start.astimezone(ZONE).replace(tzinfo=None);local_end=end.astimezone(ZONE).replace(tzinfo=None)
+    excluded=None
+    if q.exclude_reservation_ref:
+        row=conn.execute('''SELECT r.id FROM reservations r JOIN users u ON u.id=r.user_id
+            WHERE r.reservation_ref=%s AND r.user_id=%s AND u.family_id=%s AND r.status='active' ''',
+            (q.exclude_reservation_ref,user.user_id,user.family_id)).fetchone()
+        if not row: raise ProposalError('TARGET_UNAVAILABLE',404)
+        excluded=row[0]
     rows=conn.execute('''SELECT r.vehicle_id,r.start_time,r.end_time FROM reservations r JOIN users u ON u.id=r.user_id
-        WHERE u.family_id=%s AND r.status='active' AND r.start_time::timestamp<%s AND r.end_time::timestamp>%s LIMIT 50001''',
-        (user.family_id,local_end,local_start)).fetchall()
+        WHERE u.family_id=%s AND r.status='active' AND r.start_time::timestamp<%s AND r.end_time::timestamp>%s
+        AND (%s::bigint IS NULL OR r.id<>%s) LIMIT 50001''',
+        (user.family_id,local_end,local_start,excluded,excluded)).fetchall()
     from agent_time import wall_instant
     occupied=[]
     if len(rows)>50000: raise ProposalError('COMPLETE_DATASET_LIMIT_EXCEEDED')

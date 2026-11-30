@@ -11,9 +11,10 @@ from zoneinfo import ZoneInfo
 ZONE = ZoneInfo('Asia/Jerusalem')
 
 class TemporalClarification(ValueError):
-    def __init__(self, code='TEMPORAL_CLARIFICATION_REQUIRED'):
+    def __init__(self, code='TEMPORAL_CLARIFICATION_REQUIRED', clarification=None):
         super().__init__(code)
         self.code = code
+        self.clarification = clarification
 
 def normalized(text):
     return ' '.join(unicodedata.normalize('NFKC', text).lower().strip().split())
@@ -40,11 +41,29 @@ HOURS = {'one':1, 'two':2, 'three':3, 'four':4, 'five':5, 'six':6, 'seven':7,
          'אחת':1, 'שתיים':2, 'שלוש':3, 'ארבע':4, 'חמש':5, 'שש':6, 'שבע':7,
          'שמונה':8, 'תשע':9, 'עשר':10, 'אחת עשרה':11, 'שתים עשרה':12}
 
+HEBREW_WEEKDAYS = ('יום שני', 'יום שלישי', 'יום רביעי', 'יום חמישי', 'יום שישי', 'יום שבת', 'יום ראשון')
+HEBREW_MONTHS = ('ינואר','פברואר','מרץ','אפריל','מאי','יוני','יולי','אוגוסט','ספטמבר','אוקטובר','נובמבר','דצמבר')
+
+
+def display_day(day):
+    return HEBREW_WEEKDAYS[day.weekday()] + ', ' + day.strftime('%d/%m/%Y')
+
+
+def weekday_name(expression):
+    text=re.sub(r'^(?:on |יום |ביום )', '', normalized(expression))
+    return re.sub(r' (?:הקרוב|הבאה|הבא)$', '', text)
+
 def resolve_day(expression, reference):
     text = normalized(expression)
     local = reference.astimezone(ZONE)
     if text in DAYS:
         return local.date() + timedelta(days=DAYS[text])
+    named = re.fullmatch(r'(\d{1,2}) ב?('+'|'.join(HEBREW_MONTHS)+r')(?: (\d{4}))?', text)
+    if named:
+        try:
+            return date(int(named[3] or local.year), HEBREW_MONTHS.index(named[2])+1, int(named[1]))
+        except ValueError:
+            raise TemporalClarification() from None
     try:
         if re.fullmatch(r'\d{4}-\d{2}-\d{2}', text):
             return date.fromisoformat(text)
@@ -62,7 +81,7 @@ def resolve_day(expression, reference):
             return local.date() + timedelta(days=int(delta[1] or delta[2]))
         except (OverflowError, ValueError):
             raise TemporalClarification() from None
-    text = re.sub(r'^(?:on |יום |ביום )', '', text)
+    text = weekday_name(text)
     if text in WEEKDAYS:
         return local.date() + timedelta(days=(WEEKDAYS[text] - local.weekday()) % 7)
     raise TemporalClarification()
@@ -82,6 +101,7 @@ def resolve_clock(expression):
             break
     if text.startswith('בשעה '): text = text[5:]
     if text.startswith('at '): text = text[3:]
+    if text.startswith('מ') and (text[1:] in HOURS or re.fullmatch(r'\d{1,2}(?::\d{2})?',text[1:])): text=text[1:]
     if text.startswith('ב') and text[1:] in HOURS: text = text[1:]
     minute = 0
     for suffix, minutes in ((' וחצי',30),(' and a half',30),(' ורבע',15)):
@@ -110,30 +130,89 @@ def exact_span(message, span):
         raise TemporalClarification('TEMPORAL_SOURCE_MISMATCH')
     return span
 
-def resolve(message, reference, *, day, start=None, end=None, end_day=None):
+
+def validate_calendar_claims(message, reference):
+    """Check adjacent weekday/date claims even if a tool selects only one span."""
+    weekdays = '|'.join(WEEKDAYS)
+    dates = r'(?:\d{1,2}[./]\d{1,2}[./]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2} ב?(?:'+'|'.join(HEBREW_MONTHS)+r')(?: \d{4})?)'
+    text=normalized(message)
+    claims=[(match[1],match[2]) for match in re.finditer(r'(?<!\w)('+weekdays+r')[,\s]+('+dates+r')(?!\w)',text)]
+    claims += [(match[2],match[1]) for match in re.finditer(r'(?<!\w)('+dates+r')[,\s]+(?:יום )?('+weekdays+r')(?!\w)',text)]
+    for weekday,expression in claims:
+        if '/' in expression and re.search(r'[\u0590-\u05ff]',message): expression=expression.replace('/','.')
+        actual=resolve_day(expression,reference)
+        expected=WEEKDAYS[weekday]
+        if actual.weekday()!=expected:
+            delta=(expected-actual.weekday()+3)%7-3
+            alternative=actual+timedelta(days=delta)
+            def label(value):
+                return f'{value.day} ב{HEBREW_MONTHS[value.month-1]}'
+            question=(f'{label(actual)} חל ב{HEBREW_WEEKDAYS[actual.weekday()]}. '
+                      f'התכוונת ל{HEBREW_WEEKDAYS[alternative.weekday()]}, {label(alternative)}, '
+                      f'או ל{HEBREW_WEEKDAYS[actual.weekday()]}, {label(actual)}?')
+            raise TemporalClarification('WEEKDAY_DATE_CONFLICT',question)
+
+def resolve(message, reference, *, day, start=None, end=None, end_day=None, duration=None):
     if reference.utcoffset() is None:
         raise ValueError('Reference must be an instant')
-    resolved_day = resolve_day(exact_span(message, day), reference)
+    validate_calendar_claims(message,reference)
+    day = exact_span(message, day)
+    # Slash dates are day/month only when the actual source is Hebrew; standalone
+    # locale-ambiguous English dates remain a clarification, never a model guess.
+    def source_day(span):
+        if re.search(r'[\u0590-\u05ff]', message) and re.fullmatch(r'\d{1,2}/\d{1,2}/\d{4}',span):
+            return resolve_day(span.replace('/','.'),reference)
+        return resolve_day(span,reference)
+    resolved_day = source_day(day)
     result = {'reference_at': reference.isoformat(), 'timezone': ZONE.key,
-              'date': resolved_day.isoformat(), 'weekday': resolved_day.weekday()}
+              'date': resolved_day.isoformat(), 'weekday': resolved_day.weekday(),
+              'display_date': display_day(resolved_day)}
+    if duration is not None:
+        expression=normalized(exact_span(message,duration))
+        minutes={'לשעה':60,'שעה':60,'לשעתיים':120,'שעתיים':120,'לשלוש שעות':180,'שלוש שעות':180}.get(expression)
+        match=re.fullmatch(r'(?:ל)?(\d+) (שעות|דקות|hours?|minutes?)',expression)
+        if match: minutes=int(match[1])*(60 if match[2] in ('שעות','hour','hours') else 1)
+        if not minutes or start is None or end is not None or end_day is not None:
+            raise TemporalClarification()
+        first=wall_instant(resolved_day,resolve_clock(exact_span(message,start)))
+        if weekday_name(day) in WEEKDAYS and first<reference:
+            resolved_day+=timedelta(days=7)
+            first=wall_instant(resolved_day,resolve_clock(start))
+            result.update(date=resolved_day.isoformat(),weekday=resolved_day.weekday(),display_date=display_day(resolved_day))
+        try:
+            wall_end=first.astimezone(ZONE).replace(tzinfo=None)+timedelta(minutes=minutes)
+        except (ValueError,OverflowError):
+            raise TemporalClarification() from None
+        last=wall_instant(wall_end.date(),wall_end.time())
+        result.update(start=first.isoformat(),end=last.isoformat(),duration_minutes=minutes,
+                      start_time=first.astimezone(ZONE).replace(tzinfo=None).isoformat(),end_time=wall_end.isoformat())
+        return result
     if start is None and end is None:
         return result
     if start is None or end is None:
         raise TemporalClarification()
-    first = wall_instant(resolved_day, resolve_clock(exact_span(message, start)))
-    last_day = resolve_day(exact_span(message, end_day), reference) if end_day else resolved_day
-    last = wall_instant(last_day, resolve_clock(exact_span(message, end)))
+    start, end = exact_span(message,start), exact_span(message,end)
+    # A trailing period applies to both ends of a single explicitly linked range.
+    # It is not borrowed from an unrelated sentence or an earlier conversation.
+    start_clock = start
+    linked = re.search(re.escape(start)+r'\s+(?:עד|until|to)\s+'+re.escape(end),message)
+    if linked and not re.search(r'בבוקר|בערב|בצהריים|אחר הצהריים|\bam\b|\bpm\b',start):
+        suffix = re.search(r'( בערב| בבוקר| בצהריים| אחר הצהריים| am| pm)$',end)
+        if suffix: start_clock += suffix[1]
+    first = wall_instant(resolved_day, resolve_clock(start_clock))
+    last_day = source_day(exact_span(message,end_day)) if end_day else resolved_day
+    last = wall_instant(last_day, resolve_clock(end))
     if first >= last:
         raise TemporalClarification('OVERNIGHT_CLARIFICATION_REQUIRED')
     # Same-day weekday whose supplied time has passed means the next occurrence.
-    weekday_text = re.sub(r'^(?:on |יום |ביום )', '', normalized(day))
+    weekday_text = weekday_name(day)
     if weekday_text in WEEKDAYS and first < reference:
         if end_day:
             raise TemporalClarification()
         resolved_day += timedelta(days=7)
-        first = wall_instant(resolved_day, resolve_clock(start))
+        first = wall_instant(resolved_day, resolve_clock(start_clock))
         last = wall_instant(resolved_day, resolve_clock(end))
-        result.update(date=resolved_day.isoformat(), weekday=resolved_day.weekday())
+        result.update(date=resolved_day.isoformat(), weekday=resolved_day.weekday(),display_date=display_day(resolved_day))
     result.update(start=first.isoformat(), end=last.isoformat(),
                   start_time=first.astimezone(ZONE).replace(tzinfo=None).isoformat(),
                   end_time=last.astimezone(ZONE).replace(tzinfo=None).isoformat())

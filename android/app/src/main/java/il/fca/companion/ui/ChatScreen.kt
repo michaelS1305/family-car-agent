@@ -29,6 +29,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
@@ -88,7 +92,7 @@ internal fun ChatScreen(
         var previousMax = 0
         var pendingPrepend = false
         snapshotFlow {
-            Triple(currentState.messages.map { it.message.requestId + ":" + it.message.role },
+            Triple(currentState.messages.map { it.message.requestId + ":" + it.message.role } + currentState.proposals.map { it.id + ":" + it.state },
                 currentState.historyLoaded || currentState.messages.isNotEmpty(), scroll.maxValue)
         }.collect { (keys, ready, maximum) ->
             if (maximum == Int.MAX_VALUE) return@collect // Not measured yet.
@@ -127,7 +131,8 @@ internal fun ChatScreen(
         ).asComposeRenderEffect()
     }
 
-    val messages = state.messages.map {
+    val timeline = chatTimeline(state.messages, state.proposals)
+    val messages = timeline.map {
         ChatMessagePresentation(
             it.message.content,
             DateTimeFormatter
@@ -250,6 +255,7 @@ internal fun ChatScreen(
                 }
 
                 messages.forEachIndexed { index, message ->
+                    if (message.text.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .align(
@@ -264,7 +270,7 @@ internal fun ChatScreen(
                             )
                     ) {
                         Text(
-                            text = message.text,
+                            text = if (message.fromUser) AnnotatedString(message.text) else safeChatAnswer(message.text),
                             modifier = Modifier
                                 .background(
                                     color =
@@ -350,7 +356,7 @@ internal fun ChatScreen(
                     }
 
                     if (
-                        state.messages[index].delivery ==
+                        timeline[index].delivery ==
                         ChatDisplayMessage.Delivery.FAILED
                     ) {
                         Text(
@@ -359,9 +365,8 @@ internal fun ChatScreen(
                             fontSize = 12.sp
                         )
                     }
-                }
-
-                state.proposals.forEach { proposal ->
+                    }
+                state.proposals.filter { it.originRequestId == timeline[index].message.requestId && !message.fromUser }.forEach { proposal ->
                     Column(Modifier.align(Alignment.End).widthIn(max = 320.dp)
                         .background(fcaColor(Color(0xFFE9EEF0), FcaColorRole.CHAT_INCOMING), RoundedCornerShape(18.dp))
                         .padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -375,12 +380,14 @@ internal fun ChatScreen(
                             OutlinedButton(onClick = { decide(proposal, false) }, enabled = state.agentEnabled && state.pendingRequest == null,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("ביטול") }
                         } else {
-                            Text(mapOf("completed" to "הפעולה הושלמה", "cancelled" to "ההצעה בוטלה", "expired" to "תוקף ההצעה פג",
+                            Text(mapOf("completed" to (proposal.completionText ?: "הפעולה הושלמה"), "cancelled" to "ההצעה בוטלה", "expired" to "תוקף ההצעה פג",
                                 "superseded" to "ההצעה הוחלפה", "failed" to "הפעולה לא בוצעה")[proposal.state] ?: "הבקשה בעיבוד")
                         }
                     }
                 }
-                if (state.sending) {
+                }
+
+                if (state.sending && state.pendingRequest?.decision == null) {
                     Text(
                         text = "...",
                         modifier = Modifier
@@ -738,3 +745,18 @@ half4 main(float2 p) {
     return color;
 }
 """
+
+internal fun safeChatAnswer(text: String): AnnotatedString = buildAnnotatedString {
+    val pattern = Regex("\\[([^\\]]+)\\]\\((https://[^)]+)\\)")
+    var offset = 0
+    fun clean(value: String) = value.replace(Regex("[*`#]+"), "")
+    for (match in pattern.findAll(text)) {
+        append(clean(text.substring(offset, match.range.first)))
+        val url = runCatching { java.net.URI(match.groupValues[2]) }.getOrNull()
+        if (url?.scheme == "https" && url.host == "familycaragent.com" && url.rawUserInfo == null && url.port == -1) {
+            withLink(LinkAnnotation.Url(url.toString())) { append(clean(match.groupValues[1])) }
+        } else append(clean(match.groupValues[1]))
+        offset = match.range.last + 1
+    }
+    append(clean(text.substring(offset)))
+}

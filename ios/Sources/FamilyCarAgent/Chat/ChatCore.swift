@@ -16,7 +16,28 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     let content: String
     let timestamp: Date
     var delivery: Delivery
+    var proposals: [ChatProposal] = []
     var id: String { requestID.uuidString + ":" + role.rawValue }
+}
+
+enum ChatTimeline {
+    static func rows(_ messages: [ChatMessage], proposals: [ChatProposal]) -> [ChatMessage] {
+        var result = messages
+        for card in proposals {
+            guard let origin = card.origin_request_id,
+                  !result.contains(where: { $0.requestID == origin && $0.role == .assistant }),
+                  let raw = card.created_at else { continue }
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            let fractional = formatter.date(from: raw)
+            formatter.formatOptions = [.withInternetDateTime]
+            guard let date = fractional ?? formatter.date(from: raw) else { continue }
+            let anchor = ChatMessage(requestID: origin, role: .assistant, content: "", timestamp: date, delivery: .completed)
+            let index = result.firstIndex(where: { $0.timestamp > date }) ?? result.endIndex
+            result.insert(anchor, at: index)
+        }
+        return result
+    }
 }
 
 enum ChatCodec {
@@ -28,7 +49,7 @@ enum ChatCodec {
         let request_status: String?
     }
     private struct History: Decodable { let messages: [Row] }
-    private struct Reply: Decodable { let request_id: UUID; let status: String; let assistant_message: Row }
+    private struct Reply: Decodable { let request_id: UUID; let status: String; let assistant_message: Row; let proposals: [ChatProposal]? }
     private static func message(_ row: Row, id: UUID, status: String) throws -> ChatMessage {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -59,7 +80,9 @@ enum ChatCodec {
                   reply.assistant_message.request_id == nil || reply.assistant_message.request_id == expected else {
                 throw ChatFailure.uncertain
             }
-            return try message(reply.assistant_message, id: expected, status: reply.status)
+            var result = try message(reply.assistant_message, id: expected, status: reply.status)
+            result.proposals = reply.proposals ?? []
+            return result
         } catch { throw ChatFailure.uncertain }
     }
     static func validInput(_ text: String) -> Bool { (1...4000).contains(text.unicodeScalars.count) }
@@ -100,7 +123,7 @@ struct ChatFailure: Error, Equatable, Sendable {
         if status == 401 || status == 403 { kind = .auth }
         else if status == 400 || status == 422 { kind = .validation }
         else if ["IDEMPOTENCY_KEY_REUSED", "REQUEST_CONTEXT_CHANGED"].contains(code) { kind = .conflict }
-        else if ["AI_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED"].contains(code) { kind = .terminal }
+        else if ["AI_UNAVAILABLE", "AGENT_TOOL_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED"].contains(code) { kind = .terminal }
         else if ["CHAT_IN_PROGRESS", "CHAT_CONCURRENCY_LIMITED", "CHAT_LEASE_LOST"].contains(code) { kind = .inProgress }
         else if status == 429 { kind = .rateLimited }
         else if ["CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE"].contains(code) { kind = .uncertain }
@@ -149,12 +172,14 @@ extension ChatGateway {
 }
 
 struct ChatProposal: Codable, Equatable, Sendable, Identifiable {
-    struct Presentation: Codable, Equatable, Sendable { let title: String; let lines: [String] }
+    struct Presentation: Codable, Equatable, Sendable { let title: String; let lines: [String]; var completion_text: String? = nil }
     let proposal_id: UUID
     let revision: Int
     let state: String
     let presentation: Presentation
     let expires_at: String
+    var origin_request_id: UUID? = nil
+    var created_at: String? = nil
     var id: UUID { proposal_id }
     var canDecide: Bool { state == "pending" }
     static func decode(_ data: Data) throws -> [Self] {
