@@ -157,7 +157,7 @@ protocol ReservationTransport: Sendable {
     func reservationData(token: String, method: String, cancel: Bool, query: [URLQueryItem], body: Data?) async throws -> Data
 }
 
-final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, FamilyTransport, VehiclesTransport, VehicleDetailsTransport, HistoryTransport, ReservationTransport, NativePushTransport, Sendable {
+final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, AgentChatTransport, FamilyTransport, VehiclesTransport, VehicleDetailsTransport, HistoryTransport, ReservationTransport, NativePushTransport, Sendable {
     let environment: AppEnvironment
     private let publicKey: String
     private let http: URLSession
@@ -207,6 +207,27 @@ final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, FamilyTrans
         let data: Data; let response: URLResponse
         do { (data, response) = try await chatHTTP.data(for: request) }
         catch { throw ChatFailure.uncertain } // Cancellation cannot establish server-side cancellation.
+        guard let response = response as? HTTPURLResponse else { throw ChatFailure.uncertain }
+        guard (200..<300).contains(response.statusCode) else {
+            throw ChatFailure.parse(status: response.statusCode, data: data,
+                                    retryHeader: response.value(forHTTPHeaderField: "Retry-After"))
+        }
+        guard data.count <= 1_048_576 else { throw ChatFailure.uncertain }
+        return data
+    }
+    func agentChat(token: String, path: String, body: Data?) async throws -> Data {
+        let reads: Set<String> = ["api/chat/agent/capabilities", "api/chat/agent/proposals"]
+        let writes: Set<String> = ["api/chat", "api/chat/agent/decisions"]
+        guard body == nil ? reads.contains(path) : writes.contains(path) else { throw AuthFailure.configuration }
+        var request = URLRequest(url: environment.backendURL.appendingPathComponent(path))
+        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpBody = body; request.timeoutInterval = body == nil ? 15 : 90
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let data: Data; let response: URLResponse
+        do { (data, response) = try await chatHTTP.data(for: request) }
+        catch { throw ChatFailure.uncertain }
         guard let response = response as? HTTPURLResponse else { throw ChatFailure.uncertain }
         guard (200..<300).contains(response.statusCode) else {
             throw ChatFailure.parse(status: response.statusCode, data: data,

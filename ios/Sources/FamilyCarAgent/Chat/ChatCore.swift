@@ -1,6 +1,6 @@
 import Foundation
 
-struct ChatIdentity: Equatable, Sendable {
+struct ChatIdentity: Codable, Equatable, Sendable {
     let owner: UUID
     let user: Int64
     let family: Int64
@@ -128,6 +128,66 @@ struct ChatScrollPolicy {
     var chatIdentity: ChatIdentity? { get }
     func chatHistory(identity: ChatIdentity) async throws -> [ChatMessage]
     func chatSend(identity: ChatIdentity, id: UUID, message: String) async throws -> ChatMessage
+    func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool
+    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal]
+    func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage
+    func chatComplete(identity: ChatIdentity, pending: ChatPendingRecord) throws
+    func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord?
+    func chatPersist(identity: ChatIdentity, pending: ChatPendingRecord?) throws
+}
+
+extension ChatGateway {
+    func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool { false }
+    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { [] }
+    func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage {
+        guard pending.decision == nil else { throw ChatFailure(kind: .validation) }
+        return try await chatSend(identity: identity, id: pending.id, message: pending.text)
+    }
+    func chatComplete(identity: ChatIdentity, pending: ChatPendingRecord) throws { try chatPersist(identity: identity, pending: nil) }
+    func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord? { nil }
+    func chatPersist(identity: ChatIdentity, pending: ChatPendingRecord?) throws {}
+}
+
+struct ChatProposal: Codable, Equatable, Sendable, Identifiable {
+    struct Presentation: Codable, Equatable, Sendable { let title: String; let lines: [String] }
+    let proposal_id: UUID
+    let revision: Int
+    let state: String
+    let presentation: Presentation
+    let expires_at: String
+    var id: UUID { proposal_id }
+    var canDecide: Bool { state == "pending" }
+    static func decode(_ data: Data) throws -> [Self] {
+        struct Envelope: Decodable { let proposals: [ChatProposal] }
+        let values = try JSONDecoder().decode(Envelope.self, from: data).proposals
+        guard Set(values.map(\.id)).count == values.count,
+              values.allSatisfy({ $0.revision > 0 && ["pending","executing","completed","cancelled","expired","failed","superseded"].contains($0.state) }) else { throw ChatFailure.uncertain }
+        return values
+    }
+}
+
+struct ChatDecision: Codable, Equatable, Sendable {
+    let proposal_id: UUID
+    let revision: Int
+    let decision: String
+}
+
+struct ChatPendingRecord: Codable, Equatable, Sendable {
+    let owner: UUID
+    let user: Int64
+    let family: Int64
+    let id: UUID
+    let text: String
+    let upgraded: Bool
+    let decision: ChatDecision?
+    func matches(_ identity: ChatIdentity) -> Bool {
+        owner == identity.owner && user == identity.user && family == identity.family && ChatCodec.validInput(text) &&
+        (decision == nil || (upgraded && decision!.revision > 0 && ["approve", "cancel"].contains(decision!.decision)))
+    }
+}
+
+protocol AgentChatTransport: Sendable {
+    func agentChat(token: String, path: String, body: Data?) async throws -> Data
 }
 
 protocol ChatTransport: Sendable {

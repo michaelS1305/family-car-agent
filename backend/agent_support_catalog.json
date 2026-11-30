@@ -1,0 +1,204 @@
+{
+  "version": 1,
+  "origin": "https://familycaragent.com",
+  "sources": {
+    "faqData.ts": "43e06cadd9c0a0214bdd3d5542ed1639066374699057c02c9633d87216122417",
+    "BookingGuides.tsx": "791f4579b9b43eeb1b10919e3a9b5e62d89ee1acca31f90a0bc3ac0597996567",
+    "SettingsGuides.tsx": "95b05943e8088249a8a869398a65cf60d1c2df52615fedf6d47f12bc3d60133f",
+    "VehicleGuides.tsx": "0476fcd2dad8bcdf7edced6ab07a572338ceb669b675f773fb685d8715c3256f"
+  },
+  "items": [
+    {
+      "id": "faq-0",
+      "title": "איך מצטרפים למשפחה?",
+      "answer": "לאחר הורדת האפליקציה וכניסה אליה, לחצו על הכפתור **״הצטרפות למשפחה״** ומלאו את פרטי הרישום בהתאם להוראות המופיעות על המסך. תוך כשתי דקות תהיו רשומים!",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-1",
+      "title": "איך מזמינים רכב?",
+      "answer": null,
+      "path": "/contact",
+      "platform": "any",
+      "excluded": true
+    },
+    {
+      "id": "faq-2",
+      "title": "איך מחברים רכב לאפליקציה?",
+      "answer": "לאחר שמנהל המשפחה הוסיף את הרכב, היכנסו למסך **״רכבים״** דרך הדשבורד ובחרו את הרכב שתרצו לחבר.\n\nבמסך הרכב, לחצו על **״זיהוי וחיבור״** ופעלו לפי ההוראות המופיעות על המסך.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-3",
+      "title": "איך מנהלים הרשאות בין בני המשפחה?",
+      "answer": "מי שיוצר את המשפחה הופך אוטומטית למנהל שלה. מנהל המשפחה אחראי על הוספת וניהול הרכבים, ניהול תפקידי בני המשפחה וכן על אפשרויות התחזוקה והטיפולים.\n\nשאר יכולות האפליקציה זמינות לכל בני המשפחה.\n\n**חשוב לדעת:** אם מנהל המשפחה מוחק את חשבונו, האחריות על ניהול המשפחה עוברת לאחד מבני המשפחה האחרים. לכן כדאי לקחת את תפקיד המנהל ברצינות!",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-4",
+      "title": "האם אפשר לנהל יותר מרכב אחד באפליקציה?",
+      "answer": "בהחלט! מנהל המשפחה יכול להיכנס למסך **״רכבים״** דרך הדשבורד, ללחוץ על **״הוספה״** ולהוסיף כמה רכבים למשפחה שתרצו.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-5",
+      "title": "האם כל בני המשפחה צריכים להתקין את האפליקציה?",
+      "answer": "לא חובה, אבל בהחלט מומלץ! כל בן משפחה שמשתמש ברכב או ברכבים המשפחתיים מוזמן להצטרף וליהנות מיכולות האפליקציה.\n\nכדי להזמין בן משפחה, היכנסו למסך **״משפחה״** דרך הדשבורד, לחצו על **״הוספה״** ושלחו לו הודעת הצטרפות מהירה.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-6",
+      "title": "איך יודעים מי משתמש ברכב כרגע?",
+      "answer": "במסך **״היסטוריה״** שבדשבורד תוכלו לראות את מצב הרכבים בזמן אמת — מי משתמש בכל רכב וכמה זמן הוא נמצא בשימוש, לצד היסטוריית השימושים הקודמים.\n\nבנוסף, בכל פעם שבן משפחה לוקח או מחזיר רכב, נשלחת התראת Push לבני המשפחה כדי שכולם יישארו מעודכנים!",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-7",
+      "title": "מה קורה כששני בני משפחה רוצים להזמין את אותו הרכב?",
+      "answer": "במקרה כזה, כל הקודם זוכה! 🏆\n\nבן המשפחה שהזמין ראשון שומר את הרכב לעצמו בשעות שבחר. לשני נשאר רק לנסות לשכנע אותו למה הוא צריך את הרכב יותר. 😉\n\nאם הראשון מסכים לוותר, עליו לבטל את ההזמנה שלו כדי שבן המשפחה השני יוכל להזמין את הרכב.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-8",
+      "title": "איך עובד הזיהוי האוטומטי של הרכב?",
+      "answer": "הזיהוי האוטומטי פועל מעט אחרת ב־Android וב־iOS, אבל העיקרון פשוט: לאחר ההגדרה הראשונית, האפליקציה יודעת לשייך בין המשתמש, הטלפון והחיבור שהוגדר לרכב שבחרתם, וכך לזהות את השימוש ברכב באופן אוטומטי.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-9",
+      "title": "מה קורה כשהטלפון ללא חיבור לאינטרנט?",
+      "answer": "אין קליטה? אין בעיה! גם ללא חיבור לאינטרנט, האפליקציה זוכרת אירועי לקיחה והחזרה של הרכב. ברגע שהחיבור לאינטרנט חוזר, המידע מסתנכרן ומתעדכן אצל כל בני המשפחה.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-10",
+      "title": "למה אני לא מקבל התראות מהאפליקציה?",
+      "answer": "ראשית, בדקו בהגדרות המכשיר שההתראות של Family Car Agent מופעלות.\n\nחשוב לדעת: כשאתם לוקחים או מחזירים רכב, האפליקציה לא שולחת לכם התראה על הפעולה שלכם — אלא רק לשאר בני המשפחה.\n\nאם ההתראות מופעלות ועדיין אינכם מקבלים עדכונים, פנו אלינו דרך **״יצירת קשר״** במרכז התמיכה ונשמח לעזור!",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-11",
+      "title": "האם אפשר לצפות בהיסטוריית השימוש ברכב?",
+      "answer": "בטח! דרך מסך **״היסטוריה״** בדשבורד תוכלו לצפות בכל השימושים ברכבי המשפחה ולסנן אותם לפי רכב, משתמש וטווח זמן. הכול מוצג בצורה מסודרת, נגישה ונוחה לשימוש.",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-12",
+      "title": "מי יכול לראות את המידע של המשפחה והרכבים?",
+      "answer": "רק בני המשפחה שלכם! 🔒\n\nכל משפחה מנוהלת בנפרד, והמידע על הרכבים, ההזמנות והיסטוריית השימושים זמין רק לבני אותה משפחה. כל משפחה והעניינים שלה!",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "faq-13",
+      "title": "איך עוזבים משפחה או מוחקים חשבון?",
+      "answer": "החלטתם להיפרד מאיתנו? במסך **״הגדרות״** תוכלו למצוא את האפשרות **״מחיקת חשבון״**.\n\nחשוב לדעת: מחיקת החשבון היא גם הדרך היחידה לעזוב את המשפחה שאליה אתם משויכים. פעולה זו מוחקת את החשבון שלכם, ולא רק את השיוך המשפחתי.\n\nואם תרצו לחזור בעתיד — הדלת שלנו תמיד פתוחה! 💙",
+      "path": "/support#support-faq-title",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "/support/bookings/chat",
+      "title": "איך מזמינים רכב דרך הסוכן החכם?",
+      "answer": null,
+      "path": "/contact",
+      "platform": "any",
+      "excluded": true
+    },
+    {
+      "id": "/support/bookings/manage",
+      "title": "איך מנהלים את מרכז ההזמנות?",
+      "answer": null,
+      "path": "/support/bookings/manage",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "/support/settings/iphone",
+      "title": "הגדרות, התראות ומצב תצוגה — iPhone",
+      "answer": null,
+      "path": "/contact",
+      "platform": "ios",
+      "excluded": true
+    },
+    {
+      "id": "/support/settings/android",
+      "title": "הגדרות, התראות ומצב תצוגה — Android",
+      "answer": null,
+      "path": "/support/settings/android",
+      "platform": "android",
+      "excluded": false
+    },
+    {
+      "id": "/support/settings/delete-account",
+      "title": "מחיקת חשבון ועזיבת משפחה",
+      "answer": null,
+      "path": "/support/settings/delete-account",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "/support/vehicles/add",
+      "title": "איך מוסיפים רכב למשפחה?",
+      "answer": null,
+      "path": "/support/vehicles/add",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "/support/vehicles/manage",
+      "title": "איך מנהלים פרטי רכב וטיפולים?",
+      "answer": null,
+      "path": "/support/vehicles/manage",
+      "platform": "any",
+      "excluded": false
+    },
+    {
+      "id": "/support/vehicles/android-connection",
+      "title": "איך מגדירים זיהוי וחיבור אוטומטי ב־Android?",
+      "answer": null,
+      "path": "/support/vehicles/android-connection",
+      "platform": "android",
+      "excluded": false
+    },
+    {
+      "id": "/support/vehicles/iphone-carplay",
+      "title": "זיהוי וחיבור אוטומטי — iPhone CarPlay",
+      "answer": null,
+      "path": "/support/vehicles/iphone-carplay",
+      "platform": "ios",
+      "excluded": false
+    },
+    {
+      "id": "/support/vehicles/iphone-bluetooth",
+      "title": "זיהוי וחיבור אוטומטי — iPhone Bluetooth",
+      "answer": null,
+      "path": "/support/vehicles/iphone-bluetooth",
+      "platform": "ios",
+      "excluded": false
+    }
+  ]
+}

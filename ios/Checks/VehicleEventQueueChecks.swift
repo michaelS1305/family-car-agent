@@ -108,6 +108,45 @@ private func sql(_ directory: URL, _ statement: String) throws {
         print("PASS: six SQLite diagnostic cases: prepare, bind, step, sequence query, static authorization persistence, bounded unknown code")
     }
 
+    static func agentPendingChecks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let identity = ChatIdentity(owner: UUID(), user: 1, family: 2, generation: 0, version: 0)
+        let request = ChatPendingRecord(owner: identity.owner, user: 1, family: 2, id: UUID(), text: "synthetic", upgraded: true,
+            decision: ChatDecision(proposal_id: UUID(), revision: 1, decision: "approve"))
+        let empty = try ChatPendingDisk.read(environment: .development, identity: identity, directory: root)
+        precondition(empty == nil)
+        try ChatPendingDisk.write(environment: .development, identity: identity, record: request, directory: root)
+        try ChatPendingDisk.write(environment: .development, identity: identity, record: request, directory: root)
+        let restored = try ChatPendingDisk.read(environment: .development, identity: identity, directory: root)
+        precondition(restored == request)
+        let production = try ChatPendingDisk.read(environment: .production, identity: identity, directory: root)
+        precondition(production == nil)
+        let other = ChatIdentity(owner: UUID(), user: 3, family: 2, generation: 0, version: 0)
+        let otherRequest = ChatPendingRecord(owner: other.owner, user: 3, family: 2, id: UUID(), text: "other", upgraded: true, decision: nil)
+        try ChatPendingDisk.write(environment: .development, identity: other, record: otherRequest, directory: root)
+        let conflicting = ChatPendingRecord(owner: identity.owner, user: 1, family: 2, id: UUID(), text: "changed", upgraded: true, decision: nil)
+        await fails { try ChatPendingDisk.write(environment: .development, identity: identity, record: conflicting, directory: root) }
+        await fails { try ChatPendingDisk.complete(environment: .development, identity: identity, record: conflicting, directory: root) }
+        let name = AppEnvironment.development.backendURL.absoluteString + "|" + AppEnvironment.development.supabaseURL.absoluteString
+        try VehicleEventQueue.cleanupDeletedAccount(directory: root, environment: name, owner: identity.owner) {
+            try ChatPendingDisk.erase(directory: root, environment: .development, owner: identity.owner)
+        }
+        await fails { try ChatPendingDisk.write(environment: .development, identity: identity, record: request, directory: root) }
+        let retained = try ChatPendingDisk.read(environment: .development, identity: other, directory: root)
+        precondition(retained == otherRequest)
+        try ChatPendingDisk.complete(environment: .development, identity: other, record: otherRequest, directory: root)
+        let cleared = try ChatPendingDisk.read(environment: .development, identity: other, directory: root)
+        precondition(cleared == nil)
+        try ChatPendingDisk.write(environment: .development, identity: other, record: otherRequest, directory: root)
+        let files = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        let corrupt = files.first { $0.lastPathComponent.contains(".agent-pending." + other.owner.uuidString + ".") }!
+        try Data("not-json".utf8).write(to: corrupt, options: .atomic)
+        await fails { _ = try ChatPendingDisk.read(environment: .development, identity: other, directory: root) }
+        precondition(FileManager.default.fileExists(atPath: corrupt.path))
+        print("PASS: agent pending-file restart, idempotency, A/B and environment isolation, exact acknowledgment and deletion fence (real SQLite/files; iOS file protection requires Apple runtime)")
+    }
+
     static func main() async throws {
         if CommandLine.arguments.count == 6 {
             let args = CommandLine.arguments
@@ -404,6 +443,7 @@ private func sql(_ directory: URL, _ statement: String) throws {
         print("LIMITATION: total fence-write failure leaves old durable state; fresh process cannot infer failed logout")
         try sql(fenceRoot, "DROP TRIGGER fail_all_scope; DROP TRIGGER fail_all_device")
         print("PASS: authorization migration, pending/unknown/revoked fences, stale evidence, persistence failures and separate-process ordering")
+        try await agentPendingChecks()
         try await diagnosticChecks()
         try await deletionCleanupChecks()
         print("PASS: durable queue, sequencing, concurrency, identity, causality, admission, rollback and process-crash recovery")

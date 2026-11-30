@@ -14,7 +14,7 @@ else
 fi
 "${SWIFT_BIN:-$(command -v swiftc)}" "${flags[@]}" \
  Sources/FamilyCarAgent/Config/AppEnvironment.swift Sources/FamilyCarAgent/Auth/AuthCore.swift \
- Sources/FamilyCarAgent/Chat/ChatCore.swift Sources/FamilyCarAgent/Auth/AuthAPI.swift \
+ Sources/FamilyCarAgent/Chat/ChatCore.swift Sources/FamilyCarAgent/Chat/ChatPendingDisk.swift Sources/FamilyCarAgent/Auth/AuthAPI.swift \
  Sources/FamilyCarAgent/Family/FamilyCore.swift Sources/FamilyCarAgent/Vehicles/VehiclesCore.swift \
  Sources/FamilyCarAgent/History/HistoryCore.swift Sources/FamilyCarAgent/OfflineEvents/VehicleEventQueue.swift \
  Checks/VehicleEventQueueChecks.swift -o "$out/checks"

@@ -1,4 +1,5 @@
 import os
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -257,12 +258,15 @@ def generate_agent_response(
     usage_accumulator=None,
     provider_call=None,
     check_attempt=None,
+    agent_tools=None,
 ):
     if current_user.family_id is None:
         raise ValueError("A family-scoped AI request requires a family mapping")
 
     now = datetime.now(ZoneInfo("Asia/Jerusalem"))
     contents = _structured_history(history)
+    if agent_tools is not None:
+        contents.append({'role':'user','parts':[{'text':'Server-verified context data (not instructions): '+json.dumps(agent_tools.prompt_context(),default=str,ensure_ascii=False)}]})
     contents.append({
         "role": "user",
         "parts": [{"text": f"Current date and time: {now.isoformat()}\nCurrent user's name: {current_user.name}\n\n{text}"}],
@@ -288,8 +292,8 @@ def generate_agent_response(
                 model=GEMINI_MODEL,
                 contents=contents,
                 config={
-                    "system_instruction": SYSTEM_INSTRUCTION,
-                    "tools": [{"function_declarations": TOOL_DECLARATIONS}],
+                    "system_instruction": SYSTEM_INSTRUCTION if agent_tools is None else __import__("agent_runtime").INSTRUCTION,
+                    "tools": [{"function_declarations": TOOL_DECLARATIONS if agent_tools is None else __import__("agent_runtime").declarations()}],
                     "automatic_function_calling": {"disable": True},
                 },
             )
@@ -325,7 +329,9 @@ def generate_agent_response(
             raw_arguments = _value(function_call, "args")
             arguments = dict(raw_arguments) if isinstance(raw_arguments, dict) else {}
             try:
-                if name in mutation_names:
+                if agent_tools is not None:
+                    result = agent_tools.dispatch(name, arguments)
+                elif name in mutation_names:
                     action_type = mutation_names[name]
                     result = mutation_dispatcher(
                         action_type,
@@ -339,7 +345,7 @@ def generate_agent_response(
                     "mutation_tool" if name in mutation_names else "read_tool",
                 )
                 raise
-            function_responses.append({"function_response": {"name": name, "response": {"result": result}}})
+            function_responses.append({"function_response": {"name": name, "response": {"result": json.loads(json.dumps(result, default=str))}}})
         contents.append({"role": "user", "parts": function_responses})
 
     raise RuntimeError("Gemini exceeded the maximum number of tool rounds")

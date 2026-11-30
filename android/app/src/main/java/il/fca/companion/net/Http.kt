@@ -35,8 +35,8 @@ object Http {
         execute(base, path, method, body, bearer, apiKey, error = ::failure)
 
     internal fun chatRequest(base: String, path: String, method: String, body: JSONObject?, bearer: String): String {
-        require((path == "/api/chat" && method == "POST") ||
-            (path == "/api/chat/history?limit=30" && method == "GET"))
+        require((path in setOf("/api/chat", "/api/chat/agent/decisions") && method == "POST") ||
+            (path in setOf("/api/chat/history?limit=30", "/api/chat/agent/capabilities", "/api/chat/agent/proposals") && method == "GET"))
         return execute(base, path, method, body, bearer, null,
             readTimeoutMillis = if (method == "POST") 90000 else 15000, error = ChatFailure::read)
     }

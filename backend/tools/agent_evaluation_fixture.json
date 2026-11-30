@@ -1,0 +1,59 @@
+{
+  "synthetic_only": true,
+  "reference_instant": "2026-11-29T10:00:00Z",
+  "timezone": "Asia/Jerusalem",
+  "families": [
+    {
+      "ref": "e8906a17-5ef8-52eb-ae45-f022b79e3d4b",
+      "name": "Synthetic Alpha",
+      "home_address": "Synthetic address A"
+    },
+    {
+      "ref": "83d195f9-bc88-5e8d-8162-641b45269c80",
+      "name": "Synthetic Beta",
+      "home_address": "Synthetic address B"
+    }
+  ],
+  "members": [
+    {
+      "ref": "e1054717-7823-5a86-b48e-ec630e654b24",
+      "family": "family-a",
+      "name": "דנה",
+      "creator": true
+    },
+    {
+      "ref": "2677f462-68e5-523f-a99d-babecb1c5f40",
+      "family": "family-a",
+      "name": "בן",
+      "creator": false
+    },
+    {
+      "ref": "432aea81-4057-57ea-bd6f-38ab226a80df",
+      "family": "family-b",
+      "name": "Other synthetic member",
+      "creator": true
+    }
+  ],
+  "vehicles": [
+    {
+      "ref": "fef29fd5-42b0-5835-a5a3-8c7efe4d5c2c",
+      "family": "family-a",
+      "name": "Alpha car"
+    },
+    {
+      "ref": "9639c3aa-8aeb-5180-a435-26deb326c958",
+      "family": "family-a",
+      "name": "Second Alpha car"
+    },
+    {
+      "ref": "dbe10e5a-766f-5fdb-8135-07c9559ac32a",
+      "family": "family-b",
+      "name": "Other family car"
+    }
+  ],
+  "notes": [
+    "Local preparation template only; never seeded into a live environment by this implementation.",
+    "Use server-owned reference time at evaluation; shift relative fixtures consistently.",
+    "PostgreSQL tests supply separate executable fixtures for 65-session pagination, 70 reservations and 5000-session aggregation."
+  ]
+}

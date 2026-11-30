@@ -296,6 +296,7 @@ import Security
         runtime.fenceDeletedAccount(record.owner)
         let directory=try VehicleEventQueue.applicationDirectory()
         try VehicleEventQueue.cleanupDeletedAccount(directory:directory,environment:name,owner:record.owner) {
+            try ChatPendingDisk.erase(directory:directory,environment:environment,owner:record.owner)
             let fm=FileManager.default
             let prefix=environment.bundleIdentifier + ".vehicle-sync.v1." + record.owner.uuidString + "."
             // Exact owner component; never follow symlink directories or infer owners from payloads.
