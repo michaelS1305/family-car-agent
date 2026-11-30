@@ -61,6 +61,7 @@ internal fun ChatScreen(
     retry: () -> Boolean,
     reloadHistory: () -> Unit,
     userName: String,
+    decide: (il.fca.companion.net.ChatProposal, Boolean) -> Boolean = { _, _ -> false },
 ) {
     val ink = fcaColor(Color(0xFF243341), FcaColorRole.TEXT)
     val density = LocalDensity.current
@@ -360,6 +361,25 @@ internal fun ChatScreen(
                     }
                 }
 
+                state.proposals.forEach { proposal ->
+                    Column(Modifier.align(Alignment.End).widthIn(max = 320.dp)
+                        .background(fcaColor(Color(0xFFE9EEF0), FcaColorRole.CHAT_INCOMING), RoundedCornerShape(18.dp))
+                        .padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(proposal.title, style = MaterialTheme.typography.titleMedium)
+                        proposal.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                        if (state.sending && state.pendingRequest?.decision?.let { runCatching { org.json.JSONObject(it).getString("proposal_id") }.getOrNull() } == proposal.id) {
+                            CircularProgressIndicator(Modifier.size(24.dp))
+                        } else if (proposal.state == "pending") {
+                            Button(onClick = { decide(proposal, true) }, colors = ButtonDefaults.buttonColors(containerColor = fcaColor(Color(0xFF243341), FcaColorRole.ACTION), contentColor = fcaColor(Color.White, FcaColorRole.ON_ACTION)), enabled = state.agentEnabled && state.pendingRequest == null,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("אישור") }
+                            OutlinedButton(onClick = { decide(proposal, false) }, enabled = state.agentEnabled && state.pendingRequest == null,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("ביטול") }
+                        } else {
+                            Text(mapOf("completed" to "הפעולה הושלמה", "cancelled" to "ההצעה בוטלה", "expired" to "תוקף ההצעה פג",
+                                "superseded" to "ההצעה הוחלפה", "failed" to "הפעולה לא בוצעה")[proposal.state] ?: "הבקשה בעיבוד")
+                        }
+                    }
+                }
                 if (state.sending) {
                     Text(
                         text = "...",

@@ -13,6 +13,25 @@ protocol ObservableObject: AnyObject {}
     var pause = false
     var continuation: CheckedContinuation<Void, Never>?
     var wrongReply = false
+    var enabled = false
+    var cards: [ChatProposal] = []
+    var durable: [UUID: ChatPendingRecord] = [:]
+    var storageFails = false
+    var submitted: [ChatPendingRecord] = []
+    func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool { enabled }
+    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { cards }
+    func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord? {
+        if storageFails { throw ChatFailure.uncertain }
+        return durable[identity.owner].flatMap { $0.matches(identity) ? $0 : nil }
+    }
+    func chatPersist(identity: ChatIdentity, pending: ChatPendingRecord?) throws {
+        if storageFails { throw ChatFailure.uncertain }
+        durable[identity.owner] = pending
+    }
+    func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage {
+        submitted.append(pending)
+        return try await chatSend(identity: identity, id: pending.id, message: pending.text)
+    }
     func chatHistory(identity: ChatIdentity) async throws -> [ChatMessage] {
         historyCalls += 1
         if pause { await withCheckedContinuation { continuation = $0 } }
@@ -120,6 +139,32 @@ protocol ObservableObject: AnyObject {}
         check(model.error?.kind == .uncertain && model.pending != nil && model.messages.count == 1, "mismatched reply not accepted")
         gateway.chatIdentity = nil; model.synchronize()
         check(model.messages.isEmpty && model.pending == nil && !model.canSend, "logout")
+        let upgraded = MockChat(); upgraded.enabled = true
+        let card = ChatProposal(proposal_id: UUID(), revision: 3, state: "pending",
+            presentation: .init(title: "הזמנה", lines: ["רכב בדיקה", "2031-01-06 17:00–19:00"]), expires_at: "2031-01-01T10:10:00Z")
+        upgraded.cards = [card]
+        let first = ChatModel(gateway: upgraded); first.enter(); await first.waitForOperation()
+        check(first.agentEnabled && first.proposals == [card], "capability and structured card")
+        upgraded.failure = .uncertain
+        check(first.decide(card, approve: true), "structured approval")
+        await first.waitForOperation()
+        let durable = first.pending!.record
+        check(upgraded.durable[durable.owner] == durable && durable.decision?.revision == 3, "persist before uncertain decision")
+        check(!first.decide(card, approve: true), "no concurrent decision")
+        let restarted = ChatModel(gateway: upgraded); restarted.enter()
+        check(restarted.pending?.record == durable, "restart restores exact decision")
+        upgraded.failure = nil
+        check(restarted.retry(), "retry restored decision"); await restarted.waitForOperation()
+        check(upgraded.submitted.suffix(2).allSatisfy { $0 == durable }, "lost response identical payload")
+        check(upgraded.durable[durable.owner] == nil && restarted.pending == nil, "acknowledgment clears exact request")
+        upgraded.storageFails = true; restarted.draft = "בדיקה"
+        let before = upgraded.submitted.count
+        check(!restarted.send() && upgraded.submitted.count == before, "storage failure prevents network")
+        upgraded.storageFails = false
+        let other = ChatIdentity(owner: UUID(), user: 4, family: 8, generation: 1, version: 1)
+        upgraded.durable[durable.owner] = durable; upgraded.chatIdentity = other
+        restarted.enter(); await restarted.waitForOperation()
+        check(restarted.pending == nil && upgraded.durable[durable.owner] == durable, "account switch preserves isolated pending")
         print("Chat checks passed: \(count). Synthetic only; no network or device requests.")
     }
 }

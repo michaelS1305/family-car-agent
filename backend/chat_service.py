@@ -1,4 +1,5 @@
 import json
+import os
 import logging
 import time
 from datetime import datetime, timezone
@@ -62,12 +63,14 @@ def _log_chat_processing_failure(
     try:
         proposed_stage = getattr(error, "chat_stage", stage)
         safe_stage = proposed_stage if type(proposed_stage) is str and proposed_stage in {
-            "gemini_initial_call", "gemini_followup_call", "finalization", "generation",
+            "gemini_initial_call", "gemini_followup_call", "gemini_final_response", "finalization", "generation",
+            "claim", "claim_recovery", "history", "read_tool", "mutation_tool",
+            "temporal_resolution", "proposal_preparation", "confirmation", "response_parsing",
         } else "unknown"
         code = getattr(error, "code", None)
         safe_code = code if type(code) is int and 100 <= code <= 599 else None
         name = type(error).__name__
-        safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError"} else "OtherError"
+        safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError", "ValueError", "ValidationError", "OperationalError", "InterfaceError", "ProposalError", "TemporalClarification"} else "OtherError"
         logger.warning(
         "Chat processing failed operation=process_chat_message stage=%s "
         "exception_class=%s "
@@ -107,14 +110,15 @@ def _active_attempts(conn, user_id):
 def _valid_completed_action(row):
     return (
         row is not None
-        and row[0] in {"create_reservation", "update_reservation", "cancel_reservation"}
+        and row[0] in {"create_reservation", "update_reservation", "cancel_reservation",
+                      "create_maintenance", "update_maintenance", "complete_maintenance", "delete_maintenance"}
         and isinstance(row[1], dict)
         and type(row[1].get("success")) is bool
         and isinstance(row[1].get("code"), str)
     )
 
 
-def _claim_request(current_user, request_id, message, lease_token):
+def _claim_request(current_user, request_id, message, lease_token, *, display_message=None):
     with pool.connection() as conn:
         require_user(conn, current_user.user_id)
         with conn.transaction():
@@ -208,7 +212,7 @@ def _claim_request(current_user, request_id, message, lease_token):
             conn.execute(
                 """INSERT INTO conversation_messages (user_id, role, content, created_at, chat_request_id)
                    VALUES (%s, 'user', %s, %s, %s)""",
-                (current_user.user_id, message, datetime.now(timezone.utc).isoformat(), created[0]),
+                (current_user.user_id, message if display_message is None else display_message, datetime.now(timezone.utc).isoformat(), created[0]),
             )
             return {"outcome": "claimed", "id": created[0]}
 
@@ -591,6 +595,10 @@ def _fallback_for_action(action):
             "create_reservation": "ההזמנה נוצרה בהצלחה.",
             "update_reservation": "ההזמנה עודכנה בהצלחה.",
             "cancel_reservation": "ההזמנה בוטלה בהצלחה.",
+            "create_maintenance": "הטיפול נוסף בהצלחה.",
+            "update_maintenance": "הטיפול עודכן בהצלחה.",
+            "complete_maintenance": "הטיפול סומן כהושלם.",
+            "delete_maintenance": "הטיפול נמחק בהצלחה.",
         }
     else:
         messages = {
@@ -650,10 +658,18 @@ def _finalize_completed_action(
         ) from error
 
 
-def process_chat_message(request_id, message, current_user: CurrentUser):
+def process_chat_message(request_id, message, current_user: CurrentUser, *, agent_protocol=None):
     if current_user.family_id is None:
         raise ChatError(403, "FAMILY_REQUIRED", "המשתמש אינו משויך למשפחה.")
 
+    if agent_protocol == "agent-proposals-v1" and os.getenv("SMART_AGENT_ENABLED", "false").lower() != "true":
+        from agent_proposals import scope
+        with pool.connection() as conn:
+            scope(conn,current_user)
+            cached=conn.execute("SELECT original_message,final_response FROM chat_requests WHERE user_id=%s AND family_id=%s AND request_id=%s AND status='completed'",
+                (current_user.user_id,current_user.family_id,request_id)).fetchone()
+            if cached and cached[0]==message: return cached[1]
+        raise ChatError(503, "AGENT_PROTOCOL_UNAVAILABLE", "השירות המשודרג עדיין אינו זמין.")
     started = time.monotonic()
     lease_token = str(uuid4())
     try:
@@ -707,6 +723,21 @@ def process_chat_message(request_id, message, current_user: CurrentUser):
             completed_action,
         )
 
+    def recover_proposal():
+        if agent_protocol != "agent-proposals-v1": return None
+        from agent_proposals import scope, get
+        with pool.connection() as conn:
+            scope(conn,current_user)
+            row=conn.execute('SELECT proposal_id FROM chat_action_proposals WHERE origin_request_id=%s AND user_id=%s AND family_id=%s',
+                (chat_request_id,current_user.user_id,current_user.family_id)).fetchone()
+            info=get(conn,current_user,row[0]) if row else None
+        if info:
+            response={**_response(request_id,"ההצעה נשמרה. בדקו את הפרטים בכרטיס לפני אישור."),'proposals':[info]}
+            return _finalize_request(chat_request_id,lease_token,current_user,response)
+        return None
+    recovered=recover_proposal()
+    if recovered is not None: return recovered
+
     try:
         history = _load_model_history(current_user)
     except Exception as error:
@@ -717,11 +748,20 @@ def process_chat_message(request_id, message, current_user: CurrentUser):
             chat_request_id,
         )
         raise
+    agent_tools = None
+    if agent_protocol == "agent-proposals-v1":
+        if os.getenv("SMART_AGENT_ENABLED", "false").lower() != "true":
+            raise ChatError(503, "AGENT_PROTOCOL_UNAVAILABLE", "השירות המשודרג עדיין אינו זמין.")
+        from agent_runtime import AgentTools
+        agent_tools = AgentTools(pool, current_user, chat_request_id, lease_token, message)
     mutation_was_executed = False
     gemini_usage = GeminiUsageTotals()
 
     def dispatch_mutation(action_type, arguments):
         nonlocal mutation_was_executed
+        if os.getenv("SMART_AGENT_ENABLED", "false").lower() == "true":
+            return {"success": False, "code": "STRUCTURED_CONFIRMATION_REQUIRED",
+                    "message": "Use a compatible app with explicit approval buttons."}
         if mutation_was_executed:
             return {
                 "success": False,
@@ -750,18 +790,20 @@ def process_chat_message(request_id, message, current_user: CurrentUser):
             usage_accumulator=gemini_usage,
             provider_call=ProviderCalls(pool, chat_request_id, lease_token, request_id, started),
             check_attempt=lambda: _renew_lease(chat_request_id, lease_token),
+            **({"agent_tools": agent_tools} if agent_tools else {}),
         )
         gemini_succeeded = True
         _renew_lease(chat_request_id, lease_token)
-        return _finalize_request(
-            chat_request_id,
-            lease_token,
-            current_user,
-            _response(request_id, reply),
-        )
+        response = _response(request_id, reply)
+        if agent_tools:
+            response["proposals"] = agent_tools.proposals
+        return _finalize_request(chat_request_id, lease_token, current_user, response)
     except IdentityUnavailable:
         raise
     except (CapacityUnavailable, AttemptExpired) as error:
+        if agent_tools and agent_tools.proposals:
+            # Keep an uncertain request retryable; a later lease recovers the durable proposal.
+            pass
         completed_action = _get_completed_action(chat_request_id)
         if completed_action:
             try:
@@ -797,6 +839,9 @@ def process_chat_message(request_id, message, current_user: CurrentUser):
                 request_id,
                 completed_action,
             )
+        if agent_protocol == "agent-proposals-v1":
+            recovered=recover_proposal()
+            if recovered is not None: return recovered
         safe_error = ChatError(
             502,
             "AI_UNAVAILABLE",

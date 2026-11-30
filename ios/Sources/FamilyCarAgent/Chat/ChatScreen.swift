@@ -29,6 +29,7 @@ struct ChatScreen: View {
                                 Button("נסה שוב", action: retryHistory)
                             }
                             ForEach(model.messages) { message in bubble(message) }
+                            ForEach(model.proposals) { proposal in proposalCard(proposal) }
                             if model.sending {
                                 HStack { Spacer(); Text("...").padding(.horizontal, 16).padding(.vertical, 10)
                                     .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18)) }
@@ -125,6 +126,34 @@ struct ChatScreen: View {
                 }.buttonStyle(.plain).disabled(!model.canSend).accessibilityLabel("שלח הודעה")
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
         }
+    }
+    private func proposalCard(_ proposal: ChatProposal) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(proposal.presentation.title).font(.headline)
+            ForEach(Array(proposal.presentation.lines.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.pending?.record.decision?.proposal_id == proposal.id && model.sending {
+                ProgressView("מעבד את הבקשה")
+            } else if proposal.canDecide {
+                // Vertical actions remain readable at narrow widths and large text sizes.
+                Button { model.decide(proposal, approve: true) } label: {
+                    Text("אישור").frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent).tint(FCAColors.color(.primaryAction))
+                Button { model.decide(proposal, approve: false) } label: {
+                    Text("ביטול").frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.bordered).tint(FCAColors.color(.secondaryAction))
+            } else {
+                Text(["completed":"הפעולה הושלמה", "cancelled":"ההצעה בוטלה", "expired":"תוקף ההצעה פג",
+                      "superseded":"ההצעה הוחלפה", "failed":"הפעולה לא בוצעה"][proposal.state] ?? "הבקשה בעיבוד")
+                    .font(.footnote)
+            }
+        }
+        .disabled(model.pending != nil || !model.agentEnabled)
+        .padding(14).foregroundStyle(FCAColors.color(.incomingText))
+        .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18))
+        .frame(maxWidth: 320).frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .contain)
     }
     private func bubble(_ message: ChatMessage) -> some View {
         VStack(alignment: message.role == .user ? .leading : .trailing, spacing: 8) {

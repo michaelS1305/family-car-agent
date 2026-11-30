@@ -63,7 +63,11 @@ class EntryViewModel(private val app: FcaApplication) : AndroidViewModel(app) {
             check(app.auth.owner() == owner && app.store.activeOwner() == owner)
             if (method == "POST") app.push.invalidate()
             JSONObject(app.api.call(owner, "/api/account/deletion" + if (preview) "/preview" else "",
-                method, if (method == "POST") JSONObject().put("confirmation", "DELETE_MY_ACCOUNT") else null))
+                method, if (method == "POST") JSONObject().put("confirmation", "DELETE_MY_ACCOUNT") else null)).also { response ->
+                    if (!preview && response.optString("status") == "completed") {
+                        ChatPendingDisk(app).use { it.eraseConfirmed(owner) }
+                    }
+                }
         }
     }, {
         val owner = app.store.activeOwner()?.takeIf { it == app.auth.owner() }
@@ -165,8 +169,8 @@ class EntryActivity : ComponentActivity() {
             @Suppress("UNCHECKED_CAST")
             override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
                 ChatViewModel(ChatApi(app.api), {
-                    app.store.activeOwner()?.takeIf { it == app.auth.owner() }
-                }) as T
+                    app.store.activeOwner()?.takeIf { it == app.auth.owner() && viewModel.model.screen == EntryScreen.AUTHENTICATED_APP }
+                }, activeFamily = { viewModel.model.authenticatedFamilyId }, pendingStore = ChatPendingDisk(app)) as T
         })[ChatViewModel::class.java]
         val entryModel = viewModel.model
         booking = ViewModelProvider(this, object : ViewModelProvider.Factory {

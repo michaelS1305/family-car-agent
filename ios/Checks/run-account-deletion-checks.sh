@@ -12,7 +12,7 @@ python3 Checks/test-account-deletion.py
 if [[ "$(uname -s)" == Darwin ]]; then
   "${SWIFT_BIN:-$(command -v swiftc)}" -swift-version 6 -warnings-as-errors -D FCA_DELETION_APPLE_CHECKS -lsqlite3 \
     Sources/FamilyCarAgent/Config/AppEnvironment.swift Sources/FamilyCarAgent/Auth/AuthCore.swift \
-    Sources/FamilyCarAgent/Auth/AuthAPI.swift Sources/FamilyCarAgent/Chat/ChatCore.swift \
+    Sources/FamilyCarAgent/Auth/AuthAPI.swift Sources/FamilyCarAgent/Chat/ChatCore.swift Sources/FamilyCarAgent/Chat/ChatPendingDisk.swift \
     Sources/FamilyCarAgent/Family/FamilyCore.swift Sources/FamilyCarAgent/Vehicles/VehiclesCore.swift \
     Sources/FamilyCarAgent/History/HistoryCore.swift Sources/FamilyCarAgent/OfflineEvents/VehicleEventQueue.swift \
     Sources/FamilyCarAgent/Auth/KeychainVault.swift Sources/FamilyCarAgent/Auth/AccountDeletionCleanup.swift \

@@ -274,6 +274,14 @@ class ChatRequest(BaseModel):
 
     request_id: UUID
     message: str
+    agent_protocol: str | None = None
+
+    @field_validator("agent_protocol")
+    @classmethod
+    def supported_agent_protocol(cls, value):
+        if value not in (None, "agent-proposals-v1"):
+            raise ValueError("Unsupported agent protocol")
+        return value
 
     @field_validator("message")
     @classmethod

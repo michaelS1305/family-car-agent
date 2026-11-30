@@ -299,6 +299,7 @@ def load_main_module(environment=None):
                 "vehicle_reference_api": stub_module("vehicle_reference_api", router=Mock()),
                 "vehicle_api": stub_module("vehicle_api", router=Mock()),
                 "device_api": stub_module("device_api", router=Mock()),
+                "agent_api": stub_module("agent_api", router=Mock()),
                 "native_push_api": stub_module("native_push_api", router=Mock()),
                 "native_push_worker": stub_module("native_push_worker", native_lifespan=Mock()),
                 "dotenv": dotenv_stub,
@@ -681,6 +682,7 @@ class ChatRouteTests(unittest.TestCase):
         current_user = CurrentUser(user_id=17, name="מיכאל", family_id=42)
         request = types.SimpleNamespace(
             request_id="request-id",
+            agent_protocol=None,
             message="מי עם הרכב?",
             user_id=999,
             family_id=888,
