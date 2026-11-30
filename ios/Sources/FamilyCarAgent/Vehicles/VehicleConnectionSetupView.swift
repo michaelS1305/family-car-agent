@@ -8,6 +8,7 @@ struct VehicleConnectionSetupView: View {
     let close: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @ObservedObject private var locationPermission = LocationPermissionService.shared
     @State private var presentation = VehicleConnectionPresentation()
     @State private var busy = false
     @State private var message: String?
@@ -21,6 +22,15 @@ struct VehicleConnectionSetupView: View {
                 VStack(spacing: 22) {
                     Text("חיבור וזיהוי אוטומטי").font(.largeTitle.bold()).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
+                    if !locationPermission.ready {
+                        VStack(spacing: 8) {
+                            Text(locationPermission.detail).font(.body)
+                            Text("החזרה אוטומטית דורשת מדידת מיקום קצרה ומדויקת. אפשרו מיקום בעת השימוש באפליקציה ומיקום מדויק בהגדרות האייפון.").font(.caption)
+                            Button("פתיחת הגדרות המיקום") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                            }.buttonStyle(.bordered).frame(minHeight: 44)
+                        }.multilineTextAlignment(.center)
+                    }
                     if presentation.screen == .loading { ProgressView("בודקים את מצב החיבור…") }
                     else if presentation.screen == .selection { selection }
                     else { setup }
@@ -30,6 +40,7 @@ struct VehicleConnectionSetupView: View {
         }.modifier(VehiclesAppearance())
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            locationPermission.refresh()
             // Local reads only: reflect background rejection/logout without starting server verification.
             while !Task.isCancelled {
                 if !busy { await restore() }
@@ -138,23 +149,27 @@ struct VehicleConnectionSetupView: View {
             }
         }
     }
+    // Reuse the validated runtime environment; no cross-environment fallback.
+    private var shortcutEnvironment: AppEnvironment? {
+        (try? VehicleSessionRuntime.shared.get())?.environment
+    }
     private func shortcutCard(action: VehicleConnectionPresentation.ShortcutAction, title: String, description: String) -> some View {
         panel {
             HStack(alignment: .top, spacing: 12) {
                 AppAssetImage(path: "icons/archive/single_car_icon.png", monochromeControl: true).frame(width: 64, height: 64).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 6) {
                     Text(title).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    Text(presentation.shortcutURL(for: action) == nil ? "לא ניתן לזהות את שיטת החיבור לרכב" : "ההתקנה מתבצעת באפליקציית קיצורים").font(.callout).foregroundStyle(ChatStyle.secondary)
+                    Text(presentation.shortcutURL(for: action, environment: shortcutEnvironment) == nil ? "לא ניתן לזהות את שיטת החיבור לרכב" : "ההתקנה מתבצעת באפליקציית קיצורים").font(.callout).foregroundStyle(ChatStyle.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             Text(description).foregroundStyle(ChatStyle.secondary).frame(maxWidth: .infinity, alignment: .leading)
             Button {
-                if let url = presentation.shortcutURL(for: action) { openURL(url) }
+                if let url = presentation.shortcutURL(for: action, environment: shortcutEnvironment) { openURL(url) }
             } label: {
                 Text("הוספת קיצור").font(.headline).foregroundStyle(ChatStyle.secondary)
                     .padding(12).frame(maxWidth: .infinity, minHeight: 48)
                     .overlay(RoundedRectangle(cornerRadius: 12).stroke(ChatStyle.border))
-            }.buttonStyle(.plain).disabled(presentation.shortcutURL(for: action) == nil)
+            }.buttonStyle(.plain).disabled(presentation.shortcutURL(for: action, environment: shortcutEnvironment) == nil)
                 .accessibilityHint("פותח קישור להוספת קיצור; אינו מאשר התקנה או הגדרת אוטומציה")
         }
     }

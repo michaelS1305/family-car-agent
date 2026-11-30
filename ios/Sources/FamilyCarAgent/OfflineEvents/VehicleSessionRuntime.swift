@@ -126,11 +126,19 @@ import Network
         }
         var hasSavedScope: Bool { runtime.sessions.session?.vehicleScope != nil }
         func check() throws {
-            guard !runtime.authorizationStorageFailed, !Task.isCancelled, runtime.identityEpoch == epoch,
-                  runtime.sessions.generation == identity.generation,
-                  let session = runtime.sessions.session, session.owner == identity.owner, session.activated else { throw NativeDeviceSetupError.stale }
+            func reject(_ reason: DeviceSetupDiagnostics.Reason) throws -> Never {
+                DeviceSetupDiagnostics.emit(.setup, reason); throw NativeDeviceSetupError.stale
+            }
+            if runtime.authorizationStorageFailed { try reject(.storage) }
+            if Task.isCancelled { try reject(.cancelled) }
+            if runtime.identityEpoch != epoch { try reject(.epoch) }
+            if runtime.sessions.generation != identity.generation { try reject(.generation) }
+            guard let session = runtime.sessions.session else { try reject(.sessionMissing) }
+            if session.owner != identity.owner { try reject(.owner) }
+            if !session.activated { try reject(.inactive) }
             if let scope = session.vehicleScope {
-                guard scope.user == identity.user, scope.family == identity.family else { throw NativeDeviceSetupError.stale }
+                if scope.user != identity.user { try reject(.user) }
+                if scope.family != identity.family { try reject(.family) }
             }
         }
         private func request<T>(_ operation: (String) async throws -> T) async throws -> T {
@@ -189,7 +197,7 @@ import Network
         guard let s = sessions.session, let scope = s.vehicleScope else { return }
         do { try VehicleEventQueue.revokeAuthorization(directory: VehicleEventQueue.applicationDirectory(), context: context(s)) }
         catch {
-            authorizationStorageFailed = true
+            DeviceSetupDiagnostics.emit(.authorization, .denyBindings); authorizationStorageFailed = true
             invalidate(s)
             throw error
         }
@@ -247,6 +255,48 @@ import Network
               sessions.session?.owner == session.owner, sessions.session?.vehicleScope == scope else { throw AuthFailure.stale }
     }
 
+    struct PreparedReturn {
+        let selection: String
+        let queue: VehicleEventQueue
+        let snapshot: VehicleReturnPreparation
+        let permit: VehicleRecordingPermit
+        let generation: Int
+        let epoch: Int
+    }
+
+    func prepareNativeReturn(selection: String) async throws -> PreparedReturn {
+        let permit = recordingPermit
+        guard let vehicle = try await shortcutVehicles()[selection], let session = sessions.session,
+              let namespace = session.shortcutNamespace else { throw AuthFailure.stale }
+        let queue = try VehicleEventQueue(directory: VehicleEventQueue.applicationDirectory())
+        let snapshot = try await queue.prepareReturn(context(session), vehicle: vehicle, namespace: namespace)
+        return .init(selection: selection, queue: queue, snapshot: snapshot, permit: permit,
+                     generation: sessions.generation, epoch: identityEpoch)
+    }
+
+    func recordNativeReturn(_ prepared: PreparedReturn, location: VehicleLocationEvidence, onCommit: () -> Void) async throws {
+        guard prepared.generation == sessions.generation, prepared.epoch == identityEpoch,
+              let vehicle = try await shortcutVehicles()[prepared.selection], vehicle == prepared.snapshot.vehicle,
+              let session = sessions.session, try context(session) == prepared.snapshot.context,
+              session.shortcutNamespace == prepared.snapshot.namespace else { throw ShortcutQueueError.contextChanged }
+        try Task.checkCancellation()
+        // Actual decision time, after acquisition and local installation revalidation.
+        // enqueue validates the unchanged measurement timestamp against this time again.
+        let event = try await prepared.queue.commitReturn(prepared.snapshot, location: location, permit: prepared.permit)
+        onCommit() // After SQLite COMMIT, before any scheduling or classified processing outcome.
+        do { _ = try attach(prepared.snapshot.context, queue: prepared.queue) }
+        catch { throw ShortcutQueueError.retryStored }
+        guard let sync = coordinator else { throw ShortcutQueueError.retryStored }
+        await sync.wake()
+        do {
+            if let recovery = try await prepared.queue.recovery(prepared.snapshot.context, event: event.id) {
+                if let failure = ReturnRecoveryPolicy.shortcutFailure(recovery) { throw failure }
+                if sync.diagnostic == .storageFailure || sync.diagnostic == .taskConflict { throw ShortcutQueueError.recoveryBlocked }
+            }
+        } catch let failure as ShortcutQueueError { throw failure }
+        catch { throw ShortcutQueueError.retryStored } // The event is already durably committed.
+    }
+
     func recordShortcut(selection: String, kind: QueuedVehicleEvent.Kind, time: Date, location: VehicleLocationEvidence?) async throws {
         let permit = recordingPermit
         guard let vehicle = try await shortcutVehicles()[selection], let session = sessions.session else { throw AuthFailure.stale }
@@ -257,9 +307,15 @@ import Network
         guard let sync = coordinator, transport.identifier == VehicleSyncCoordinator.sessionIdentifier(environment: environment, context: c)
         else { throw AuthFailure.stale }
         guard let namespace = session.shortcutNamespace else { throw AuthFailure.stale }
-        _ = try await queue.recordAuthorizedShortcut(c, vehicle: vehicle, kind: kind, time: time, location: location, namespace: namespace, permit: permit)
+        let event = try await queue.recordAuthorizedShortcut(c, vehicle: vehicle, kind: kind, time: time, location: location, namespace: namespace, permit: permit)
         // Let the coordinator register eligible work before Shortcuts releases the process.
         await sync.wake()
+        if kind == .returning, let recovery = try await queue.recovery(c, event: event.id) {
+            if let failure = ReturnRecoveryPolicy.shortcutFailure(recovery) { throw failure }
+            if sync.diagnostic == .storageFailure || sync.diagnostic == .taskConflict {
+                throw ShortcutQueueError.recoveryBlocked
+            }
+        }
     }
 
     private func context(_ s: AuthSession) throws -> VehicleQueueContext {
@@ -287,18 +343,27 @@ import Network
         let t = try VehicleBackgroundUploadTransport(identifier: id)
         do {
             let sync = try VehicleSyncCoordinator(environment: environment, context: c, queue: queue,
-                authentication: authentication, transport: t, directory: VehicleEventQueue.applicationDirectory())
+                authentication: authentication, transport: t, directory: VehicleEventQueue.applicationDirectory(),
+                metadataTransport: HTTPMetadataTransport(environment: environment))
             t.onCompletion = { [weak sync] in await sync?.receive($0) }
             transport = t; coordinator = sync
             return t
         } catch { t.invalidate(); throw error }
     }
+    func fenceDeletedAccount(_ owner: UUID) {
+        if sessions.session?.owner == owner { invalidate(sessions.session); setup = nil }
+    }
     private func invalidate(_ old: AuthSession?) {
         invalidateRecording()
         identityEpoch += 1
         if let old, let c = try? context(old) {
-            do { try VehicleEventQueue.revokeAuthorization(directory: VehicleEventQueue.applicationDirectory(), context: c) }
-            catch { authorizationStorageFailed = true }
+            do {
+                let directory=try VehicleEventQueue.applicationDirectory()
+                if try !VehicleEventQueue.isDeleted(directory:directory,environment:c.environment,owner:c.owner) {
+                    try VehicleEventQueue.revokeAuthorization(directory:directory,context:c)
+                }
+            }
+            catch { DeviceSetupDiagnostics.emit(.authorization, .invalidation); authorizationStorageFailed = true }
         }
         coordinator?.fence()
         if let transport { transport.invalidate() }

@@ -16,7 +16,7 @@ Production backend remains `https://family-car-agent.onrender.com`, Supabase rem
 `com.familycaragent.app://auth/callback` in **Production Supabase** redirects and verify the
 existing Google OAuth provider configuration. Authentication remains Supabase OAuth/PKCE,
 not Firebase Auth. The website legal/support routes remain intended public destinations.
-Production Maps stays disabled; notification permission, logout, account deletion and vehicle
+Production Maps uses the protected `FCA_ANDROID_PROD_MAPS_API_KEY` input; notification permission, logout, account deletion and vehicle
 identification behavior are unchanged.
 
 ## Branding
@@ -76,12 +76,13 @@ Configure owner approvals for that GitHub environment before use. No workflow wa
 Required GitHub secrets:
 - Existing `FCA_FIREBASE_DEV_GOOGLE_SERVICES_JSON` unchanged.
 - `FIREBASE_PROD_GOOGLE_SERVICES_JSON_B64`: the new approved **raw JSON**, despite the legacy suffix.
-- `FCA_ANDROID_PROD_SUPABASE_PUBLISHABLE_KEY`: actual Production public key (never a service key).
+- Variable `FCA_ANDROID_PROD_SUPABASE_PUBLISHABLE_KEY`: actual Production public key (never a service key).
+- Environment secret `FCA_ANDROID_PROD_MAPS_API_KEY`: existing Android-restricted Production Maps credential.
 - `FCA_ANDROID_UPLOAD_KEYSTORE_B64`: owner-provided upload keystore, Base64.
 - `FCA_ANDROID_KEYSTORE_PASSWORD`, `FCA_ANDROID_KEY_ALIAS`, `FCA_ANDROID_KEY_PASSWORD`.
 
 The keystore is written only to the runner temporary directory, removed on completion, never
-uploaded. Only the AAB is retained for seven days. Owner must supply signing material and verify
+uploaded. Verified APK, sanitized verification report and AAB are retained for seven days. Owner must supply signing material and verify
 Play App Signing, upload certificate, version code/name, store declarations and signing fingerprints.
 No keystore/certificate/password was generated, and no signed AAB or Play publication is claimed.
 
@@ -146,3 +147,31 @@ Ignored local inputs updated: `android/fca.prod.properties` (callback only) and
 - No emulator/device installation, physical launcher inspection or real Push E2E performed.
 - Lint completed: Development 0 errors, 285 warnings, 2 hints; Production 0 errors, 285 warnings, 2 hints. Warnings were not suppressed.
 - `git diff --check` passed.
+
+## Coordinated acceptance build (2026-11-28)
+
+Owner confirmed Google Cloud, OAuth, Supabase, Firebase and Render prerequisites;
+these dashboard values were not independently inspected by Codex. OAuth remains in
+Testing mode; use an authorized test account. Firebase Production remains Spark.
+No Backend deployment or database change is required for this build preparation.
+
+Production is versionName 1.0.0 / versionCode 2. Development versioning is unchanged.
+Production Maps uses its own input; no Dev fallback. Release rejects missing,
+malformed and the CI fixture Maps key. Debug validation uses a fake Maps key only.
+Maps remain a visual preview of server-verified address proposals, not authorization.
+
+The existing protected production-release job builds assembleProdRelease and
+bundleProdRelease together. Before either artifact upload, ci/verify_production_apk.py
+runs apksigner and aapt, verifies the pinned existing certificate, package/version,
+SDK 34/36, non-debuggable state, Firebase/Maps/Backend/Supabase/callback configuration
+and absence of known Dev/CI endpoints. Tool output and credential values are never
+printed. The APK artifact includes production-apk-report.json with SHA-256 and
+source SHA, but no credentials. Static checks do not prove live OAuth/Maps/FCM access.
+
+Merge only after approval. Promote develop to main through existing checks; use the
+post-merge signed APK for the exact approved main SHA, not a PR merge-ref artifact.
+Do not dispatch another build if that artifact exists. No Google Play publication.
+Samsung Galaxy S21/API 35 acceptance requires notifications, Nearby devices, precise
+and background location, a bonded Classic Bluetooth vehicle and Companion association.
+Test locked/background/offline reconnect and account lifecycle; retain findings for
+coordinated correction. Do not reset data to conceal a failure.

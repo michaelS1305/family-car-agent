@@ -43,6 +43,9 @@ val configurations = environments.mapValues { (flavor, _) ->
 // Dev-only Maps credential. Never reuse the backend Geocoding credential.
 val devMapsKey = providers.environmentVariable("FCA_ANDROID_DEV_MAPS_API_KEY").orNull
     ?: configurations.getValue("dev").getProperty("MAPS_API_KEY", "")
+val prodMapsKey = providers.environmentVariable("FCA_ANDROID_PROD_MAPS_API_KEY").orNull
+    ?: configurations.getValue("prod").getProperty("MAPS_API_KEY", "")
+fun validMapsKey(value: String) = value.matches(Regex("AIza[A-Za-z0-9_-]{35}"))
 // Explicit opt-in; signing secrets are supplied only to the release build process.
 val productionRelease = providers.gradleProperty("fcaProductionRelease").orNull == "true"
 fun signingValue(name: String): String = providers.environmentVariable(name).orNull
@@ -72,11 +75,16 @@ android {
             create(flavor) {
                 dimension = "environment"
                 applicationId = env.id
-                if (flavor == "prod" && productionRelease) signingConfig = signingConfigs.getByName("productionUpload")
+                if (flavor == "prod") {
+                    versionCode = 2
+                    versionName = "1.0.0"
+                    if (productionRelease) signingConfig = signingConfigs.getByName("productionUpload")
+                }
                 resValue("string", "app_name", env.label)
                 manifestPlaceholders["oauthScheme"] = env.id
-                buildConfigField("boolean", "ADDRESS_MAPS_ENABLED", (flavor == "dev" && devMapsKey.isNotBlank()).toString())
+                buildConfigField("boolean", "ADDRESS_MAPS_ENABLED", (if (flavor == "dev") devMapsKey.isNotBlank() else validMapsKey(prodMapsKey)).toString())
                 if (flavor == "dev") manifestPlaceholders["devMapsApiKey"] = devMapsKey
+                else manifestPlaceholders["prodMapsApiKey"] = prodMapsKey
                 buildConfigField("String", "FCA_BASE_URL", quoted(env.backend))
                 buildConfigField("String", "SUPABASE_URL", quoted(env.supabase))
                 buildConfigField("String", "OAUTH_CALLBACK_URI", quoted(env.callback))
@@ -98,6 +106,9 @@ androidComponents.onVariants { variant ->
     val validation = tasks.register("validate${suffix}Environment") {
         doLast {
             if (variant.name == "prodRelease") {
+                require(validMapsKey(prodMapsKey) && prodMapsKey != "AIza" + "0".repeat(35)) {
+                    "Production Release requires a non-fixture Production Maps key"
+                }
                 require(productionRelease) { "Production Release requires explicit -PfcaProductionRelease=true and owner-provided signing inputs" }
                 require(!configurations.getValue("prod").getProperty("SUPABASE_PUBLISHABLE_KEY", "").contains("fixture")) {
                     "Production Release cannot use a test configuration fixture"
@@ -117,6 +128,10 @@ androidComponents.onVariants { variant ->
 tasks.register("testEnvironmentConfiguration") {
     doLast {
         var checks = 0
+        check(validMapsKey("AIza" + "A".repeat(35)))
+        listOf("", "invalid", "AIza" + "A".repeat(34), "AIza" + "A".repeat(35) + "\n").forEach {
+            check(!validMapsKey(it)); checks++
+        }
         environments.forEach { (_, env) ->
             fun valid() = Properties().apply {
                 setProperty("FCA_BASE_URL", env.backend)

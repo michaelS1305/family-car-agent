@@ -7,6 +7,7 @@ import subprocess
 import unittest
 
 import yaml
+from component_scope import classify
 
 
 ROOT = Path(__file__).resolve().parent
@@ -37,8 +38,8 @@ class WorkflowChecks(unittest.TestCase):
         for name, workflow in self.workflows.items():
             with self.subTest(workflow=name):
                 self.assertEqual(set(workflow['on']), {'push', 'pull_request', 'workflow_dispatch'})
-                self.assertEqual(workflow['on']['push']['branches'], ['develop', 'main'] if name == 'ios' else ['develop'])
-                self.assertEqual(workflow['on']['pull_request']['branches'], ['main'])
+                self.assertEqual(workflow['on']['push']['branches'], ['develop', 'main'])
+                self.assertEqual(workflow['on']['pull_request']['branches'], ['develop', 'main'])
                 self.assertNotIn('paths', workflow['on']['pull_request'])
                 self.assertNotIn('closed', workflow['on']['pull_request']['types'])
                 self.assertEqual(workflow['permissions'], {'contents': 'read'})
@@ -73,9 +74,41 @@ class WorkflowChecks(unittest.TestCase):
                 context = {'github': {'event_name': event, 'ref': 'refs/heads/' + branch,
                                      'repository': 'michaelS1305/family-car-agent', 'base_ref': base,
                                      'event': {'pull_request': {'draft': draft, 'head': {'repo': {'full_name': 'michaelS1305/family-car-agent' if source == 'repo' else source}, 'ref': head}}}},
+                           'needs': {'scope': {'outputs': {'android_release': 'true', 'ios_release': 'true'}}},
                            'vars': {'FCA_PROD_SIGN_ENABLED': 'true' if enabled else ''}, 'inputs': {flag: manual}}
                 with self.subTest(workflow=name, event=event, head=head, enabled=enabled, source=source, draft=draft):
-                    self.assertEqual(evaluate(expression, context), expected or (name == 'ios' and event == 'push' and branch == 'main' and enabled))
+                    self.assertEqual(evaluate(expression, context), expected or (event == 'push' and branch == 'main' and enabled) or
+                                     (name == 'android' and event == 'workflow_dispatch' and branch == 'main' and manual and enabled))
+
+    def test_android_manual_main_requires_opt_in_trusted_repo_and_validation(self):
+        jobs = self.workflows['android']['jobs']
+        for branch in ('main', 'develop', 'feature', 'refs/tags/main'):
+            for repo in ('michaelS1305/family-car-agent', 'fork/family-car-agent'):
+                for manual in (False, True):
+                    for enabled in (False, True):
+                        context = {
+                            'github': {'event_name': 'workflow_dispatch',
+                                       'ref': 'refs/heads/' + branch, 'repository': repo},
+                            'inputs': {'production_release': manual},
+                            'vars': {'FCA_PROD_SIGN_ENABLED': 'true' if enabled else ''},
+                            'needs': {'scope': {'outputs': {'android_validation': 'true', 'android_release': 'true'}}},
+                        }
+                        main = branch == 'main' and repo == 'michaelS1305/family-car-agent' and manual
+                        with self.subTest(branch=branch, repo=repo, manual=manual, enabled=enabled):
+                            self.assertEqual(evaluate(jobs['android']['if'], context), branch == 'develop' or main)
+                            self.assertEqual(evaluate(jobs['production-release']['if'], context),
+                                             enabled and manual and (branch == 'develop' or main))
+        # GitHub's implicit success() gate must remain: failed/skipped/cancelled
+        # validation cannot schedule signing, even if the event condition is true.
+        self.assertEqual(jobs['production-release']['needs'], ['scope', 'android'])
+        for override in ('always(', 'failure(', 'cancelled(', '!cancelled('):
+            self.assertNotIn(override, jobs['production-release']['if'])
+        script = jobs['required']['steps'][0]['run']
+        for validation in ('failure', 'cancelled', 'skipped'):
+            result = subprocess.run(['bash', '-c', script], capture_output=True,
+                env=dict(os.environ, PRODUCTION='true', SCOPE_RESULT='success', VALIDATE='true',
+                         RELEASE='true', VALIDATION=validation, SIGNING='skipped'))
+            self.assertNotEqual(result.returncode, 0)
 
     def test_testflight_only_uploads_successful_main_artifact(self):
         jobs = self.workflows['ios']['jobs']
@@ -105,7 +138,7 @@ class WorkflowChecks(unittest.TestCase):
             ('ios', 'ios', 'signed_production_ipa', 'ios-production-signing'),
         ]:
             jobs = self.workflows[name]['jobs']
-            self.assertEqual(jobs[signing]['needs'], validation)
+            self.assertEqual(jobs[signing]['needs'], ['scope', validation])
             self.assertEqual(jobs[signing]['environment'], environment)
             gate = jobs['required']
             self.assertEqual(gate['if'], 'always()')
@@ -155,10 +188,10 @@ class WorkflowChecks(unittest.TestCase):
                                           ('ios', 'VALIDATION', 'PRODUCTION_SIGNING')]:
             script = self.workflows[name]['jobs']['required']['steps'][0]['run']
             for result in ('success', 'skipped', 'failure', 'cancelled'):
-                env = dict(os.environ, PRODUCTION='true', SCOPE_RESULT='success', RUN_IOS='true', **{validation: 'success', signing: result})
+                env = dict(os.environ, PRODUCTION='true', SCOPE_RESULT='success', VALIDATE='true', RELEASE='true', DEVELOPMENT_SIGNING='skipped', **{validation: 'success', signing: result})
                 code = subprocess.run(['bash', '-c', script], env=env, capture_output=True).returncode
                 self.assertEqual(code == 0, result == 'success')
-            env = dict(os.environ, PRODUCTION='true', SCOPE_RESULT='success', RUN_IOS='true', **{validation: 'failure', signing: 'success'})
+            env = dict(os.environ, PRODUCTION='true', SCOPE_RESULT='success', VALIDATE='true', RELEASE='true', DEVELOPMENT_SIGNING='skipped', **{validation: 'failure', signing: 'success'})
             self.assertNotEqual(subprocess.run(['bash', '-c', script], env=env, capture_output=True).returncode, 0)
 
     def test_dev_signing_is_automatic_but_never_on_pr(self):
@@ -171,10 +204,218 @@ class WorkflowChecks(unittest.TestCase):
             ('workflow_dispatch', 'refs/heads/develop', True, True, False, True),
             ('workflow_dispatch', 'refs/heads/develop', True, True, True, False),
         ]:
-            context = {'github': {'ref': ref, 'event_name': event},
+            context = {'needs': {'scope': {'outputs': {'ios_release': 'true'}}},
+                       'github': {'ref': ref, 'event_name': event},
                        'vars': {'FCA_DEV_SIGN_ENABLED': 'true' if enabled else ''},
                        'inputs': {'build_signed_ipa': requested, 'build_production_ipa': production}}
             self.assertEqual(evaluate(expression, context), expected)
+
+    def test_scope_job_complete_diff_and_policy_checks(self):
+        for name, workflow in self.workflows.items():
+            self.assertNotIn('paths', workflow['on']['push'])
+            scope = workflow['jobs']['scope']
+            self.assertEqual(scope['steps'][0]['with']['fetch-depth'], '0')
+            self.assertIn('python3 .github/component_scope.py', str(scope))
+            self.assertIn('python3 .github/test_component_scope.py', str(scope))
+            self.assertIn('python3 .github/check_workflows.py', str(scope))
+            self.assertIn(name + '_validation', scope['outputs'])
+            self.assertIn(name + '_release', scope['outputs'])
+
+    def test_required_scope_states(self):
+        for name in ('android', 'ios', 'backend', 'web'):
+            job = self.workflows[name]['jobs']['required' if name in ('android', 'ios') else name]
+            script = job['steps'][0]['run']
+            for scope, validate, validation, release, signing, expected in [
+                ('success', 'false', 'skipped', 'false', 'skipped', True),
+                ('success', 'true', 'success', 'false', 'skipped', True),
+                ('success', 'true', 'failure', 'false', 'skipped', False),
+                ('success', 'true', 'cancelled', 'false', 'skipped', False),
+                ('success', 'true', 'skipped', 'false', 'skipped', False),
+                ('failure', 'false', 'skipped', 'false', 'skipped', False),
+                ('cancelled', 'false', 'skipped', 'false', 'skipped', False),
+                ('success', '', 'skipped', 'false', 'skipped', False),
+                ('success', 'false', 'failure', 'false', 'skipped', False),
+            ]:
+                env = dict(os.environ, SCOPE_RESULT=scope, VALIDATE=validate, VALIDATION=validation,
+                           RELEASE=release, PRODUCTION='true', SIGNING=signing, PRODUCTION_SIGNING=signing, DEVELOPMENT_SIGNING='skipped')
+                self.assertEqual(subprocess.run(['bash', '-c', script], env=env, capture_output=True).returncode == 0, expected)
+
+    def test_unaffected_signing_never_runs(self):
+        for name, signing in [('android', 'production-release'), ('ios', 'signed_production_ipa')]:
+            context = {'needs': {'scope': {'outputs': {name + '_release': 'false'}}},
+                       'vars': {'FCA_PROD_SIGN_ENABLED': 'true'},
+                       'github': {'event_name': 'push', 'ref': 'refs/heads/main',
+                                  'repository': 'michaelS1305/family-car-agent'}}
+            self.assertFalse(evaluate(self.workflows[name]['jobs'][signing]['if'], context))
+
+    def test_dependency_caches_and_retries(self):
+        jobs = self.workflows['android']['jobs']
+        for name in ('android', 'production-release'):
+            java = next(s for s in jobs[name]['steps'] if s.get('uses') == 'actions/setup-java@v5')
+            self.assertEqual(java['with']['cache'], 'gradle')
+            self.assertIn('android/gradle/wrapper/gradle-wrapper.properties', java['with']['cache-dependency-path'])
+        for job in jobs.values():
+            for step in job['steps']:
+                self.assertNotIn('.m2', str(step.get('with', {}).get('path', '')))
+                self.assertFalse(step.get('uses', '').startswith('actions/cache@'))
+        self.assertEqual(str(jobs['android']).count('android_gradle_retry.py'), 3)
+
+    def test_manual_upload_workflow_syntax(self):
+        # Upload-only changes still receive local syntax validation, never an upload/build.
+        workflow = yaml.load((ROOT / 'workflows/ios-testflight-manual.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow['on']), {'workflow_dispatch'})
+        for job in workflow['jobs'].values():
+            for step in job.get('steps', []):
+                if 'run' in step:
+                    subprocess.run(['bash', '-n'], input=step['run'], text=True, check=True, capture_output=True)
+
+    def test_main_signing_rejects_other_repository(self):
+        for name, signing in [('android','production-release'), ('ios','signed_production_ipa')]:
+            context={'github': {'event_name':'push','ref':'refs/heads/main','repository':'untrusted/fork'},
+                     'vars': {'FCA_PROD_SIGN_ENABLED':'true'},
+                     'needs': {'scope': {'outputs': {name+'_release':'true'}}}}
+            self.assertFalse(evaluate(self.workflows[name]['jobs'][signing]['if'],context))
+
+    def test_unexpected_signing_failure_never_passes_noop(self):
+        for name, variable in [('android','SIGNING'),('ios','PRODUCTION_SIGNING'),('ios','DEVELOPMENT_SIGNING')]:
+            script=self.workflows[name]['jobs']['required']['steps'][0]['run']
+            for result in ('failure','cancelled',''):
+                env=dict(os.environ,SCOPE_RESULT='success',VALIDATE='false',VALIDATION='skipped',RELEASE='false',
+                         PRODUCTION='true',SIGNING='skipped',PRODUCTION_SIGNING='skipped',DEVELOPMENT_SIGNING='skipped')
+                env[variable]=result
+                self.assertNotEqual(subprocess.run(['bash','-c',script],env=env,capture_output=True).returncode,0)
+
+    def test_upload_only_scope_to_required_checks_and_no_upload(self):
+        scope=classify(['.github/workflows/ios-testflight-manual.yml'])
+        outputs={f'{c}_{field}':str(state[field]).lower() for c,state in scope.items()
+                 for field in ('validation','release')}
+        for event, ref, base in [('push','refs/heads/main',''), ('push','refs/heads/develop',''),
+                                 ('pull_request','refs/pull/1/merge','main'),
+                                 ('pull_request','refs/pull/1/merge','develop')]:
+            context={'github': {'event_name':event,'ref':ref,'base_ref':base,
+                               'repository':'michaelS1305/family-car-agent',
+                               'event':{'pull_request':{'draft':False,'head':{'ref':'develop',
+                                        'repo':{'full_name':'michaelS1305/family-car-agent'}}}}},
+                     'vars':{'FCA_PROD_SIGN_ENABLED':'true','FCA_DEV_SIGN_ENABLED':'true',
+                             'FCA_TESTFLIGHT_UPLOAD_ENABLED':'true'},
+                     'needs':{'scope':{'result':'success','outputs':outputs}}}
+            for c in ('android','ios','backend','web'):
+                jobs=self.workflows[c]['jobs']
+                validation=c if c in ('android','ios') else c+'_validation'
+                self.assertFalse(evaluate(jobs[validation]['if'],context))
+                for signing in ({'android':['production-release'],
+                                  'ios':['signed_dev_ipa','signed_production_ipa']}.get(c,[])):
+                    self.assertFalse(evaluate(jobs[signing]['if'],context))
+                gate=jobs['required' if c in ('android','ios') else c]['steps'][0]['run']
+                env=dict(os.environ,SCOPE_RESULT='success',VALIDATE=outputs[c+'_validation'],
+                         RELEASE=outputs[c+'_release'],VALIDATION='skipped',SIGNING='skipped',
+                         PRODUCTION_SIGNING='skipped',DEVELOPMENT_SIGNING='skipped',
+                         PRODUCTION=str(base=='main' or ref=='refs/heads/main').lower())
+                self.assertEqual(subprocess.run(['bash','-c',gate],env=env,capture_output=True).returncode,0)
+            context['needs'].update({'ios':{'result':'skipped'},'signed_production_ipa':{'result':'skipped'},
+                                     'required':{'result':'success'}})
+            self.assertFalse(evaluate(self.workflows['ios']['jobs']['testflight']['if'],context))
+
+    def test_verified_cache_restore_verify_save_order_and_key(self):
+        action=yaml.load((ROOT/'actions/prepare-robolectric/action.yml').read_text(),Loader=yaml.BaseLoader)
+        steps=action['runs']['steps']
+        self.assertEqual(action['runs']['using'],'composite')
+        self.assertEqual([s.get('uses') for s in steps], [None,'actions/cache/restore@v4',None,'actions/cache/save@v4'])
+        self.assertNotIn('if',steps[2])  # Cache hit MUST NOT skip digest verification.
+        self.assertIn('prepare_robolectric_runtime.py',steps[2]['run'])
+        self.assertEqual(steps[3]['if'], "steps.verified.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'")
+        self.assertEqual(steps[1]['with']['path'],steps[3]['with']['path'])
+        self.assertNotIn('restore-keys',steps[1]['with'])
+        self.assertEqual(steps[3]['with']['key'],'${{ steps.cache.outputs.cache-primary-key }}')
+        key=steps[1]['with']['key']
+        paths=re.findall(r"'([^']+)'",key)
+        self.assertEqual(paths,['.github/robolectric_runtime.json','.github/prepare_robolectric_runtime.py',
+                                '.github/robolectric-offline.init.gradle','.github/actions/prepare-robolectric/action.yml'])
+        self.assertIn('runner.os',key);self.assertIn('runner.arch',key)
+        # hashFiles fingerprints content, not the branch: manifest/config changes invalidate keys.
+        import hashlib
+        contents=[(ROOT.parent/path).read_bytes() for path in paths]
+        before=hashlib.sha256(b''.join(contents)).hexdigest()
+        for index in range(len(contents)):
+            changed=contents.copy();changed[index]+=b'changed'
+            self.assertNotEqual(before,hashlib.sha256(b''.join(changed)).hexdigest())
+        config=steps[0]['run']
+        self.assertIn('runtime.load_manifest()',config)
+        self.assertIn('runtime.filename(a)',config)
+        self.assertNotIn('glob(',config)  # Never save extra files/checksums/partial downloads.
+
+    def test_cache_config_exports_only_manifest_jars(self):
+        import tempfile
+        import json
+        action=yaml.load((ROOT/'actions/prepare-robolectric/action.yml').read_text(),Loader=yaml.BaseLoader)
+        with tempfile.TemporaryDirectory() as directory:
+            env_path=Path(directory)/'env';output_path=Path(directory)/'output'
+            env=dict(os.environ,RUNNER_TEMP=directory,GITHUB_ENV=str(env_path),GITHUB_OUTPUT=str(output_path))
+            result=subprocess.run(['bash','-e','-c',action['runs']['steps'][0]['run']],
+                                  cwd=ROOT.parent,env=env,capture_output=True,text=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            runtime_dir=Path(directory)/'fca-robolectric-runtime'
+            self.assertEqual(env_path.read_text(),f'FCA_ROBOLECTRIC_RUNTIME_DIR={runtime_dir}\n')
+            artifacts=json.loads((ROOT/'robolectric_runtime.json').read_text())['artifacts']
+            expected=[str(runtime_dir/('android-all-instrumented-'+a['version']+'.jar')) for a in artifacts]
+            self.assertEqual(output_path.read_text().splitlines(),['files<<RUNTIME_FILES',*expected,'RUNTIME_FILES'])
+            key=action['runs']['steps'][1]['with']['key']
+            self.assertNotIn('github.ref',key)  # Same key can restore default-main cache across branches.
+            self.assertNotIn('github.sha',key)
+
+    def test_cache_warming_only_trusted_main_without_build_or_signing(self):
+        workflow=yaml.load((ROOT/'workflows/robolectric-cache.yml').read_text(),Loader=yaml.BaseLoader)
+        self.assertEqual(set(workflow['on']),{'workflow_dispatch'})
+        self.assertEqual(workflow['permissions'],{'contents':'read'})
+        job=workflow['jobs']['warm-cache']
+        for branch in ('main','develop','pull/91/merge'):
+            for repo in ('michaelS1305/family-car-agent','fork/repo'):
+                self.assertEqual(evaluate(job['if'],{'github':{'repository':repo,'ref':'refs/heads/'+branch}}),
+                                 branch=='main' and repo=='michaelS1305/family-car-agent')
+        self.assertEqual(len(job['steps']),2)
+        self.assertEqual(job['steps'][0]['with'],{'ref':'${{ github.sha }}','persist-credentials':'false'})
+        self.assertEqual(job['steps'][1]['uses'],'./.github/actions/prepare-robolectric')
+        for forbidden in ('secrets.', 'gradlew', 'environment:', 'workflow_call', 'production_release'):
+            self.assertNotIn(forbidden,str(workflow))
+
+    def test_verified_runtime_precedes_tests_and_reports_survive_failure(self):
+        steps=self.workflows['android']['jobs']['android']['steps']
+        prepare=next(i for i,s in enumerate(steps) if s.get('name')=='Prepare verified Robolectric SDK runtimes')
+        for i,step in enumerate(steps):
+            if 'android_gradle_retry.py' in step.get('run',''):
+                self.assertLess(prepare,i)
+                self.assertIn('--init-script ../.github/robolectric-offline.init.gradle',step['run'])
+                self.assertIn('--info',step['run'])
+                self.assertNotIn('continue-on-error',step)
+        self.assertNotIn('runner.temp', str(self.workflows['android']['jobs']['android'].get('env', {})))
+        self.assertEqual(steps[prepare]['uses'], './.github/actions/prepare-robolectric')
+        reports=next(s for s in steps if s.get('name')=='Preserve Android test reports')
+        self.assertEqual(reports['if'],'always()')
+        self.assertIn('test-results/**/TEST-*.xml',reports['with']['path'])
+        self.assertIn('reports/tests/**',reports['with']['path'])
+
+    def test_android_production_apk_is_verified_before_publication(self):
+        jobs=self.workflows['android']['jobs']
+        steps=jobs['production-release']['steps']
+        prepare=next(s for s in steps if s.get('name')=='Prepare runner-only Production inputs')
+        self.assertEqual(prepare['env']['PROD_MAPS_KEY'], '${{ secrets.FCA_ANDROID_PROD_MAPS_API_KEY }}')
+        build=next(i for i,s in enumerate(steps) if ':app:assembleProdRelease' in s.get('run',''))
+        self.assertIn(':app:bundleProdRelease', steps[build]['run'])
+        self.assertIn('-PfcaProductionRelease=true', steps[build]['run'])
+        verify=next(i for i,s in enumerate(steps) if s.get('name')=='Verify signed Production APK')
+        self.assertGreater(verify,build)
+        uploads=[(i,s) for i,s in enumerate(steps) if s.get('uses')=='actions/upload-artifact@v4']
+        self.assertEqual(len(uploads),2)
+        for i,s in uploads:
+            self.assertGreater(i,verify)
+            self.assertNotIn('always()',s.get('if',''))
+        self.assertTrue(any('android-production-apk-' in s['with']['name'] and
+                            'production-apk-report.json' in s['with']['path'] for _,s in uploads))
+        self.assertNotIn('FCA_ANDROID_PROD_MAPS_API_KEY',str(jobs['android']))
+        regression=next(s for s in jobs['android']['steps'] if s.get('name')=='Production regression on Development-targeted validation')
+        self.assertEqual(regression['if'], "env.PRODUCTION != 'true'")
+        self.assertIn(':app:testProdDebugUnitTest',regression['run'])
+        self.assertIn(':app:lintProdDebug',regression['run'])
 
 
 if __name__ == '__main__':

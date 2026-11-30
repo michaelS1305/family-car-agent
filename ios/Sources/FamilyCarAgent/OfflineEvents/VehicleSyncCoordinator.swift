@@ -96,6 +96,32 @@ struct VehicleUploadCompletion: Sendable {
     func cancel(_ task: Int64)
 }
 
+@MainActor protocol TakeMetadataTransport: AnyObject {
+    func fetch(_ request: TakeMetadataRequest, device: UUID, token: String) async throws -> TakeMetadataSnapshot
+}
+
+@MainActor final class HTTPMetadataTransport: TakeMetadataTransport {
+    private let environment: AppEnvironment
+    private let session: URLSession
+    init(environment: AppEnvironment) {
+        self.environment=environment
+        let config=URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest=15
+        config.timeoutIntervalForResource=20
+        session=URLSession(configuration:config)
+    }
+    func fetch(_ body: TakeMetadataRequest, device: UUID, token: String) async throws -> TakeMetadataSnapshot {
+        var request=URLRequest(url:environment.backendURL.appendingPathComponent("api/devices/\(device.uuidString)/take-session-metadata"))
+        request.httpMethod="POST"
+        request.setValue("Bearer " + token,forHTTPHeaderField:"Authorization")
+        request.setValue("application/json",forHTTPHeaderField:"Content-Type")
+        request.httpBody=try JSONEncoder().encode(body)
+        let (data,response)=try await session.data(for:request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 131_072 else { throw VehicleQueueError.invalidInput }
+        return try JSONDecoder().decode(TakeMetadataSnapshot.self,from:data)
+    }
+}
+
 /// All public operations enter one FIFO, including callbacks. MainActor alone is
 /// insufficient because queue/auth/getAllTasks calls suspend and allow reentrancy.
 @MainActor final class VehicleSyncCoordinator {
@@ -112,6 +138,10 @@ struct VehicleUploadCompletion: Sendable {
     private var retryTask: Task<Void, Never>?
     private var tail: Task<Void, Never>?
     private var stopped = false
+    private let metadataTransport: (any TakeMetadataTransport)?
+    private var metadataTask: Task<Void,Never>?
+    private var metadataAgain=false
+
 
     static func sessionIdentifier(environment: AppEnvironment, context: VehicleQueueContext) -> String {
         "\(environment.bundleIdentifier).vehicle-sync.v1.\(context.owner.uuidString).\(context.user).\(context.family).\(context.device.uuidString)"
@@ -119,7 +149,7 @@ struct VehicleUploadCompletion: Sendable {
 
     init(environment: AppEnvironment, context: VehicleQueueContext, queue: VehicleEventQueue,
          authentication: any VehicleUploadAuthentication, transport: any VehicleUploadTransport,
-         directory: URL, now: @escaping () -> Date = Date.init,
+         directory: URL, metadataTransport: (any TakeMetadataTransport)? = nil, now: @escaping () -> Date = Date.init,
          retryWait: @escaping @MainActor (TimeInterval) async throws -> Void = { seconds in
              try await Task.sleep(for: .seconds(min(seconds, 86_400)))
          }) throws {
@@ -127,10 +157,11 @@ struct VehicleUploadCompletion: Sendable {
               transport.identifier == Self.sessionIdentifier(environment: environment, context: context) else {
             throw VehicleQueueError.contextUnavailable
         }
+        self.metadataTransport=metadataTransport
         self.context = context; self.environment = environment; self.queue = queue
         auth = authentication; self.transport = transport; self.now = now
         self.retryWait = retryWait
-        files = try VehicleUploadFiles(directory: directory.appendingPathComponent(transport.identifier, isDirectory: true))
+        files = try VehicleUploadFiles(directory: directory.appendingPathComponent(transport.identifier, isDirectory: true), context: context, gateDirectory: queue.directory)
     }
 
     /// Foreground, future BGProcessing and explicit recovery hooks use this method.
@@ -143,7 +174,7 @@ struct VehicleUploadCompletion: Sendable {
     }
 
     /// Immediate scheduling fence; cancellation is not a server-side revocation.
-    func fence() { stopped = true; retryTask?.cancel(); retryTask = nil }
+    func fence() { stopped = true; metadataTask?.cancel(); metadataTask=nil; retryTask?.cancel(); retryTask = nil }
 
     func suspend() async {
         fence()
@@ -177,9 +208,37 @@ struct VehicleUploadCompletion: Sendable {
         guard !stopped, auth.permits(context) else { throw VehicleQueueError.contextUnavailable }
     }
 
+    // Fire-and-forget: neither queue admission nor wake waits for metadata/network.
+    private func requestMetadataRefresh() {
+        guard !stopped, let metadataTransport else { return }
+        if metadataTask != nil { metadataAgain=true; return }
+        metadataTask=Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                var visited = Set<UUID>()
+                for _ in 0..<4 { // At most 256 distinct references per pass; no network in eligibility.
+                    guard let batch=try await queue.metadataBatch(context, excluding:visited) else { break }
+                    visited.formUnion(batch.request.takes.map(\.event_id))
+                    let grant=try await auth.authorization(for:context,forceRefresh:false)
+                    guard !stopped, auth.isCurrent(grant), grant.context == context,
+                          batch.request.takes.allSatisfy({ auth.permitsVehicle($0.vehicle_ref,in:context) }) else { throw VehicleQueueError.contextUnavailable }
+                    let snapshot=try await metadataTransport.fetch(batch.request,device:context.device,token:grant.accessToken)
+                    try Task.checkCancellation()
+                    guard !stopped, auth.isCurrent(grant), auth.permits(context) else { throw VehicleQueueError.contextUnavailable }
+                    try await queue.applyMetadata(context,batch:batch,snapshot:snapshot)
+                }
+            } catch {
+                // Keep evidence and verified cache. Next lifecycle/connectivity wake retries.
+            }
+            metadataTask=nil
+            if metadataAgain && !stopped { metadataAgain=false; requestMetadataRefresh() }
+        }
+    }
+
     private func schedule() async throws {
         retryTask?.cancel(); retryTask = nil
         try await allowed()
+        requestMetadataRefresh()
         let tasks = await transport.allTasks()
         try await allowed()
         let rows = try await queue.records(context)
@@ -191,6 +250,10 @@ struct VehicleUploadCompletion: Sendable {
               try await queue.authorizedVehicles(context).contains(head.event.vehicle) else {
             for task in tasks { transport.cancel(task.identifier) }
             diagnostic = .blocked; return // Preserve the head and sequence; never skip an unbound vehicle.
+        }
+        if head.state == .blocked, let recovery = try await queue.recovery(context, event: head.event.id) {
+            try await scheduleRecovery(head, recovery: recovery, tasks: tasks)
+            return
         }
         // Never register a replacement while any task still exists in this session.
         if !tasks.isEmpty {
@@ -274,6 +337,13 @@ struct VehicleUploadCompletion: Sendable {
     private func consume(_ result: VehicleUploadCompletion) async throws {
         try await allowed()
         let rows = try await queue.records(context)
+        if let head = rows.first(where: { $0.state != .accepted && $0.state != .terminal }),
+           let recovery = try await queue.recovery(context, event: head.event.id),
+           recovery.state == .registered, recovery.task == result.task,
+           recovery.session == transport.identifier, result.tag == Self.recoveryTag(recovery) {
+            try await consumeRecovery(result, head: head, recovery: recovery)
+            return
+        }
         guard let row = rows.first(where: {
             guard let attempt = $0.attempt else { return false }
             return $0.state == .registered && $0.taskIdentifier == result.task
@@ -316,8 +386,166 @@ struct VehicleUploadCompletion: Sendable {
             } else { diagnostic = .blocked }
             return
         }
-        try await queue.recordFailure(context, event: row.event.id, attempt: attempt, failure: .preAdmissionRejection)
+        try await queue.recordFailure(context, event: row.event.id, attempt: attempt, failure: .preAdmissionRejection,
+                                      rejectionCode: status == 409 ? Self.errorCode(result.body) : nil)
         diagnostic = .blocked
+    }
+
+    private static func recoveryTag(_ r: VehicleRecoveryRecord) -> String { (r.reconciliation ? "reconciliation/" : "recovery/") + r.event.uuidString + "/" + r.id.uuidString }
+
+    static func errorCode(_ body: Data) -> String? {
+        struct Envelope: Decodable {
+            struct Detail: Decodable { let code: String }
+            let detail: Detail
+        }
+        guard body.count <= 65_536 else { return nil }
+        return (try? JSONDecoder().decode(Envelope.self, from: body))?.detail.code
+    }
+
+    private func scheduleRecovery(_ head: VehicleQueueRecord, recovery r: VehicleRecoveryRecord,
+                                  tasks: [VehicleUploadTask]) async throws {
+        guard r.state != .blocked else { diagnostic = .blocked; return }
+        if !tasks.isEmpty {
+            guard tasks.count == 1, let task = tasks.first, task.tag == Self.recoveryTag(r),
+                  [.preparing, .registered].contains(r.state),
+                  r.state != .registered || (r.session == transport.identifier && r.task == task.identifier)
+            else {
+                for task in tasks { transport.cancel(task.identifier) }
+                diagnostic = .taskConflict; return // Cancellation is not completion; wait for reconciliation.
+            }
+            if task.state == .cancelling || task.state == .completed { diagnostic = .deferred; return }
+            if r.state == .preparing {
+                try await queue.updateRecovery(context, event: r.event, id: r.id, state: .registered,
+                                               session: transport.identifier, task: task.identifier)
+            }
+            try await allowed()
+            guard auth.permitsVehicle(head.event.vehicle, in: context) else { transport.cancel(task.identifier); return }
+            if task.state == .suspended { transport.resume(task.identifier) }
+            diagnostic = .registered; return
+        }
+        if let deadline = try files.notBefore(r.id), deadline > now() {
+            diagnostic = .deferred; retry(at: deadline); return
+        }
+        let refresh = r.state == .awaitingAuthentication
+        if refresh, try files.refreshExhausted(r.id) { diagnostic = .authenticationRequired; return }
+        let grant: VehicleUploadAuthorization
+        do { grant = try await auth.authorization(for: context, forceRefresh: refresh) }
+        catch {
+            let deadline = now().addingTimeInterval(60)
+            try files.deferUntil(r.id, date: deadline)
+            diagnostic = .authenticationRequired; retry(at: deadline); return
+        }
+        try await allowed()
+        guard grant.context == context, auth.isCurrent(grant), auth.permitsVehicle(head.event.vehicle, in: context),
+              !grant.accessToken.isEmpty, !grant.accessToken.contains("\r"), !grant.accessToken.contains("\n") else {
+            diagnostic = .identityUnavailable; return
+        }
+        guard await transport.allTasks().isEmpty else { diagnostic = .deferred; return }
+        if refresh { try files.reserveRefresh(r.id) }
+        try await queue.updateRecovery(context, event: r.event, id: r.id, state: .preparing)
+        let file = try files.recoveryPayload(r)
+        var request = URLRequest(url: environment.backendURL.appendingPathComponent(
+            "api/devices/\(context.device.uuidString)/events/return/\(r.event.uuidString)/\(r.reconciliation ? "reconciliation" : "recovery")"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer " + grant.accessToken, forHTTPHeaderField: "Authorization")
+        try await allowed()
+        guard auth.isCurrent(grant), auth.permitsVehicle(head.event.vehicle, in: context) else { diagnostic = .identityUnavailable; return }
+        let task = try transport.create(request: request, file: file, tag: Self.recoveryTag(r))
+        do {
+            try await queue.updateRecovery(context, event: r.event, id: r.id, state: .registered,
+                                           session: transport.identifier, task: task.identifier)
+            try await allowed()
+            guard auth.isCurrent(grant), auth.permitsVehicle(head.event.vehicle, in: context) else {
+                transport.cancel(task.identifier); diagnostic = .identityUnavailable; return
+            }
+            transport.resume(task.identifier); diagnostic = .registered
+        } catch { transport.cancel(task.identifier); throw error }
+    }
+
+    private func consumeRecovery(_ result: VehicleUploadCompletion, head: VehicleQueueRecord,
+                                 recovery r: VehicleRecoveryRecord) async throws {
+        let status = result.status ?? 0
+        if result.transportFailed || result.status == nil || status == 429 || (500...599).contains(status) {
+            try await deferRecovery(r, after: result.retryAfter); return
+        }
+        if status == 401 {
+            try await queue.updateRecovery(context, event: r.event, id: r.id, state: .awaitingAuthentication)
+            try await schedule(); return
+        }
+        if Self.isAuthorizationRejection(status: status, body: result.body) {
+            try await queue.updateRecovery(context, event: r.event, id: r.id, state: .blocked, reason: "authorizationRejected")
+            stopped = true; auth.rejectAuthorization(for: context)
+            for task in await transport.allTasks() { transport.cancel(task.identifier) }
+            diagnostic = .blocked; return
+        }
+        if (200...299).contains(status), r.reconciliation {
+            struct Resolution: Decodable {
+                let kind: String
+                let event_id: UUID
+                let reconciliation_id: UUID
+                let operation_id: UUID
+                let device_sequence: Int64
+                let last_processed_sequence: Int64
+                let historical_receipt: VehicleAdmissionReceipt
+                let effective_at: String
+                let session_effect: String
+            }
+            guard result.body.count <= 65_536,
+                  let receipt = try? JSONDecoder().decode(Resolution.self, from: result.body),
+                  receipt.kind == "resolved_current_state", receipt.event_id == r.event,
+                  receipt.device_sequence == head.event.sequence,
+                  receipt.last_processed_sequence == head.event.sequence,
+                  receipt.historical_receipt.kind == "terminal",
+                  receipt.historical_receipt.admission_outcome == "before_finalized_boundary",
+                  receipt.session_effect == "closed_linked_session", !receipt.effective_at.isEmpty else {
+                try await deferRecovery(r, after: nil); return
+            }
+            try await queue.updateRecovery(context, event: r.event, id: r.id, state: .accepted, acknowledgment: String(decoding: result.body, as: UTF8.self))
+            try? files.removeResolved(r.id)
+            try? files.removeResolved(head.event.id)
+            try await schedule(); return
+        }
+        if (200...299).contains(status) {
+            struct Receipt: Decodable {
+                let kind: String
+                let admission_outcome: String
+                let recovery_outcome: String
+                let event_id: UUID
+                let recovery_id: UUID
+                let verified_at: String
+            }
+            guard result.body.count <= 65_536,
+                  let receipt = try? JSONDecoder().decode(Receipt.self, from: result.body),
+                  receipt.kind == "accepted", receipt.admission_outcome == "accepted",
+                  receipt.recovery_outcome == "recovered", receipt.event_id == r.event,
+                  receipt.recovery_id == r.id, !receipt.verified_at.isEmpty else {
+                try await deferRecovery(r, after: nil); return
+            }
+            try await queue.updateRecovery(context, event: r.event, id: r.id, state: .accepted)
+            try? files.removeResolved(r.id)
+            try? files.removeResolved(head.event.id)
+            try await schedule(); return
+        }
+        // Only known safe fresh-evidence refusals permit a NEW explicit attempt.
+        let reconciliationCodes: Set<String> = ["RETURN_RECONCILIATION_NOT_FINALIZED", "RETURN_RECONCILIATION_NOT_ELIGIBLE",
+            "RETURN_RECONCILIATION_SEQUENCE_CONFLICT", "RETURN_RECONCILIATION_EVIDENCE_MISMATCH",
+            "RETURN_RECONCILIATION_IDEMPOTENCY_CONFLICT", "RETURN_RECONCILIATION_VERIFICATION_EXPIRED",
+            "RETURN_RECONCILIATION_STATE_CHANGED", "RETURN_RECONCILIATION_INVALID_CHRONOLOGY"]
+        let known = ReturnRecoveryPolicy.renewable.union(r.reconciliation ? reconciliationCodes : []).union([
+            "RETURN_RECOVERY_LEGACY_UNVERIFIED", "RETURN_RECOVERY_ORDER_CONFLICT",
+            "RETURN_RECOVERY_NOT_ELIGIBLE", "RETURN_RECOVERY_EVIDENCE_MISMATCH", "RETURN_RECOVERY_IDEMPOTENCY_CONFLICT"])
+        let code = status == 409 ? Self.errorCode(result.body) : nil
+        try await queue.updateRecovery(context, event: r.event, id: r.id, state: .blocked,
+            reason: code.flatMap { known.contains($0) ? $0 : nil } ?? "unrecognizedRecoveryRejection")
+        diagnostic = .blocked
+    }
+
+    private func deferRecovery(_ r: VehicleRecoveryRecord, after: String?) async throws {
+        let deadline = Self.retryDate(after, now: now())
+        try files.deferUntil(r.id, date: deadline)
+        try await queue.updateRecovery(context, event: r.event, id: r.id, state: .preparing, reason: "deliveryUnknown")
+        diagnostic = .deferred; retry(at: deadline)
     }
 
     /// FastAPI's documented envelope; neither HTTP status nor arbitrary text is evidence.
@@ -377,23 +605,57 @@ struct VehicleUploadCompletion: Sendable {
 /// Files contain immutable event bodies and cooldown dates only, never headers.
 private struct VehicleUploadFiles {
     let directory: URL
-    init(directory: URL) throws {
+    let context: VehicleQueueContext
+    let gateDirectory: URL
+    init(directory: URL, context: VehicleQueueContext, gateDirectory: URL) throws {
+        self.gateDirectory=gateDirectory
+        self.context = context
         guard directory.isFileURL else { throw VehicleQueueError.invalidInput }
         self.directory = directory
+        try VehicleEventQueue.withAccount(directory:gateDirectory,environment:context.environment,owner:context.owner) {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         #if os(iOS)
         try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication], ofItemAtPath: directory.path)
         var url = directory; var values = URLResourceValues(); values.isExcludedFromBackup = true
         try url.setResourceValues(values)
         #endif
+        }
     }
     func payload(_ event: QueuedVehicleEvent) throws -> URL {
+        try VehicleEventQueue.withAccount(directory: gateDirectory, environment: context.environment, owner: context.owner) {
+            try payloadAuthorized(event)
+        }
+    }
+    private func payloadAuthorized(_ event: QueuedVehicleEvent) throws -> URL {
         let url = directory.appendingPathComponent(event.id.uuidString + ".json")
         // Existing bytes are authoritative for retry, including across app upgrades.
         if FileManager.default.fileExists(atPath: url.path) {
             let data = try Data(contentsOf: url)
             guard data == (try Self.encode(event)) else { throw VehicleQueueError.conflict }
         } else { try write(Self.encode(event), to: url) }
+        return url
+    }
+    func recoveryPayload(_ recovery: VehicleRecoveryRecord) throws -> URL {
+        try VehicleEventQueue.withAccount(directory: gateDirectory, environment: context.environment, owner: context.owner) {
+            try recoveryPayloadAuthorized(recovery)
+        }
+    }
+    private func recoveryPayloadAuthorized(_ recovery: VehicleRecoveryRecord) throws -> URL {
+        let url = directory.appendingPathComponent(recovery.id.uuidString + ".json")
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard try Data(contentsOf: url) == recovery.payload else { throw VehicleQueueError.conflict }
+        } else {
+            // Write a complete protected staging file, then publish it with an
+            // exclusive same-volume link. A crash cannot expose a partial body;
+            // another process cannot overwrite an existing upload's bytes.
+            let staging = directory.appendingPathComponent(UUID().uuidString + ".recovery-staging")
+            defer { try? FileManager.default.removeItem(at: staging) }
+            try write(recovery.payload, to: staging)
+            do { try FileManager.default.linkItem(at: staging, to: url) }
+            catch {
+                guard try Data(contentsOf: url) == recovery.payload else { throw VehicleQueueError.storage }
+            }
+        }
         return url
     }
     private func write(_ data: Data, to url: URL) throws {
@@ -403,7 +665,7 @@ private struct VehicleUploadFiles {
         #endif
     }
     private func retryFile(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".retry") }
-    func deferUntil(_ id: UUID, date: Date) throws { try write(JSONEncoder().encode(date), to: retryFile(id)) }
+    func deferUntil(_ id: UUID, date: Date) throws { try VehicleEventQueue.withAccount(directory: gateDirectory, environment: context.environment, owner: context.owner) { try write(JSONEncoder().encode(date), to: retryFile(id)) } }
     func notBefore(_ id: UUID) throws -> Date? {
         guard FileManager.default.fileExists(atPath: retryFile(id).path) else { return nil }
         return try JSONDecoder().decode(Date.self, from: Data(contentsOf: retryFile(id)))
@@ -414,27 +676,13 @@ private struct VehicleUploadFiles {
         guard try Data(contentsOf: authFile(id)) == Data([1]) else { throw VehicleQueueError.storage }
         return true
     }
-    func reserveRefresh(_ id: UUID) throws { try write(Data([1]), to: authFile(id)) }
+    func reserveRefresh(_ id: UUID) throws { try VehicleEventQueue.withAccount(directory: gateDirectory, environment: context.environment, owner: context.owner) { try write(Data([1]), to: authFile(id)) } }
     func removeResolved(_ id: UUID) throws {
         for file in [directory.appendingPathComponent(id.uuidString + ".json"), retryFile(id), authFile(id)] {
             if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
         }
     }
     static func encode(_ event: QueuedVehicleEvent) throws -> Data {
-        var body: [String: Any] = ["event_id": event.id.uuidString, "vehicle_ref": event.vehicle.uuidString,
-                                   "device_sequence": event.sequence, "occurred_at": timestamp(event.occurredAt)]
-        if event.kind == .returning {
-            guard let cause = event.takeID, let location = event.location else { throw VehicleQueueError.invalidInput }
-            body["take_event_id"] = cause.uuidString; body["latitude"] = location.latitude
-            body["longitude"] = location.longitude; body["accuracy_m"] = location.accuracy
-            body["location_at"] = timestamp(location.measuredAt)
-        }
-        return try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-    }
-    private static func timestamp(_ date: Date) -> String {
-        let value = date.timeIntervalSince1970, seconds = floor(value)
-        let formatter = ISO8601DateFormatter()
-        let base = formatter.string(from: Date(timeIntervalSince1970: seconds)).dropLast()
-        return String(base) + String(format: ".%09dZ", Int((value - seconds) * 1_000_000_000))
+        try VehicleEventWire.encode(event)
     }
 }

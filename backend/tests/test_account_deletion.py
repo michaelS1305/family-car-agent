@@ -112,6 +112,8 @@ class AccountDeletionPostgresTests(unittest.TestCase):
             ADD COLUMN last_attempt_at timestamptz,
             ADD COLUMN failure_category text,
             ADD COLUMN operator_attention boolean NOT NULL DEFAULT false;
+          CREATE TABLE account_deletion_receipts(operation_id uuid PRIMARY KEY, credential_digest bytea NOT NULL CHECK(octet_length(credential_digest)=32),job_ref uuid UNIQUE REFERENCES account_deletion_jobs(job_ref),state text NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','completed')),created_at timestamptz NOT NULL DEFAULT clock_timestamp(),completed_at timestamptz,expires_at timestamptz,
+          CHECK ((state='pending' AND job_ref IS NOT NULL AND completed_at IS NULL AND expires_at IS NULL) OR (state='completed' AND job_ref IS NULL AND completed_at IS NOT NULL AND expires_at IS NOT NULL AND isfinite(completed_at) AND isfinite(expires_at) AND completed_at>=created_at AND expires_at-completed_at=interval '4320 hours')));
           CREATE TABLE auth_identities(user_id uuid REFERENCES auth_users ON DELETE CASCADE,
             provider text,provider_id text,identity_data jsonb);
           CREATE TABLE apple_credential_attempts(generation bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -159,6 +161,10 @@ class AccountDeletionPostgresTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[2] / 'supabase/manual_migrations/2026092001_vehicle_identity_foundation.sql').read_text()
         ddl = source.split('ALTER TABLE public.users ADD CONSTRAINT', 1)[1].split('-- Nullable-first UUID backfill', 1)[0]
         self.query(('ALTER TABLE public.users ADD CONSTRAINT' + ddl).replace('public.', self.schema + '.'))
+        from tests.return_reconciliation_schema import apply
+        apply(self.query, self.schema)
+        migration = (Path(__file__).resolve().parents[2] / 'supabase/manual_migrations/2026112601_join_location_verification.sql').read_text()
+        self.query(migration.replace('public.', self.schema + '.').replace('BEGIN;', '').replace('COMMIT;', ''))
         self.creator = self.person()
         self.family = self.query("INSERT INTO families(name,family_code,created_by_user_id) VALUES('family','abc123',%s) RETURNING id", (self.creator[1],))[0][0]
         self.query('UPDATE users SET family_id=%s WHERE id=%s', (self.family, self.creator[1]))
@@ -368,7 +374,8 @@ class AccountDeletionPostgresTests(unittest.TestCase):
     def test_join_completion_races_last_member_cleanup_without_orphans(self):
         joiner = str(uuid4())
         self.query('INSERT INTO auth_users VALUES(%s)', (joiner,))
-        self.query("INSERT INTO pwa_join_sessions(auth_user_id,family_id,step) VALUES(%s,%s,'user_name')", (joiner,self.family))
+        self.query('UPDATE families SET home_latitude=0,home_longitude=0 WHERE id=%s',(self.family,))
+        self.query("INSERT INTO pwa_join_sessions(auth_user_id,family_id,step,family_name,verified_latitude,verified_longitude,location_verified_at,location_verification_expires_at) VALUES(%s,%s,'user_name','family',0,0,statement_timestamp(),statement_timestamp()+INTERVAL '15 minutes')", (joiner,self.family))
         deletion.confirm(self.pool,self.creator[0])
         barrier = threading.Barrier(2)
         def join():
