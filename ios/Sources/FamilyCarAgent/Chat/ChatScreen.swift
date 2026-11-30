@@ -155,6 +155,7 @@ struct ChatScreen: View {
         }
         .disabled(model.pending != nil || !model.agentEnabled)
         .padding(14).foregroundStyle(FCAColors.color(.incomingText))
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18))
         .frame(maxWidth: 320).frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityElement(children: .contain)

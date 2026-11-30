@@ -154,8 +154,15 @@ def availability(conn,user,arguments):
             budget.check()
             if vehicle is None or vehicle==identity: intervals.append((a,b))
         slots=free_slots(start,end,intervals,timedelta(minutes=q.duration_minutes),budget=budget) if q.duration_minutes else []
+        suggested=[]
+        for a,b in slots[:50]:
+            budget.check()
+            duration=timedelta(minutes=q.duration_minutes)
+            suggested.append((a,a+duration))
+            if b-duration>a: suggested.append((b-duration,b))
         items.append({'vehicle_ref':str(ref),'name':name,'reservation_available':not intervals,
                       'free_intervals':[(a.isoformat(),b.isoformat()) for a,b in slots[:50]],
+                      'suggested_intervals':[(a.isoformat(),b.isoformat()) for a,b in suggested[:50]],
                       'alternatives_has_more':len(slots)>50})
     result = {'items':items,'complete':True,'scope':'scheduled_reservations_only',
             'start':start.isoformat(),'end':end.isoformat(),'does_not_predict_physical_return':True}

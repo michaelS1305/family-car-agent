@@ -12,8 +12,10 @@ class AgentCatalogTests(unittest.TestCase):
         GenerateContentConfig(tools=[{'function_declarations':declarations()}])
     def test_no_model_execution_tool(self):
         names={tool['name'] for tool in declarations()}
-        self.assertIn('prepare_action_proposal',names)
-        self.assertIn('revise_action_proposal',names)
+        from agent_contracts import ACTIONS
+        self.assertTrue({'prepare_'+action for action in ACTIONS} <= names)
+        self.assertNotIn('prepare_action_proposal',names)
+        self.assertNotIn('revise_action_proposal',names)
         self.assertFalse(names & {'approve','execute','decision','create_reservation','delete_maintenance'})
     def test_catalog_matches_reviewed_sources(self):
         subprocess.run([sys.executable,str(Path(__file__).parents[1]/'tools/build_agent_support.py'),'--check'],check=True)

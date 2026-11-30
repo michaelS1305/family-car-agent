@@ -1,3 +1,196 @@
+# Smart Agent reliability correction — 2026-12-01 local checkpoint
+
+This section supersedes earlier implementation-state notes below. Work is directly on
+`develop` in the primary repository, based on `e046805dfa6fbfa0297426b6644544965f993a80`.
+No migration, feature-default change, live configuration change, paid call, push, CI,
+or release build is part of this correction. Earlier isolated-worktree notes are historical.
+
+## Root causes and evidence boundary
+
+Confirmed from code and local reproductions:
+* The generic model-facing proposal contract required internal references and action-specific
+  fields not adequately represented by its shared schema. Maintenance completion/deletion
+  required unnecessary model-coordinated vehicle resolution; updates required complete fields.
+* The temporal parser missed Hebrew connected `בין חמש לשבע בערב`; calendar-range
+  results lacked the `date` key assumed by maintenance preparation (reproduced KeyError).
+* Eight tool rounds ended in an unconditional exception, without a progress-aware outcome.
+* The prior redactor could expose the artificial `(פרט פנימי)` placeholder.
+* Availability alternatives represented whole free windows instead of requested-duration slots.
+
+These explain reproducible failure classes, not the exact unrecorded tool arguments in
+historical requests 68/75. The supplied OtherError cannot establish its original exception.
+Original SDK candidate content was already retained: thought-signature loss is NOT a proven
+root cause. Actual Gemini routing, language coverage and measured cost remain unverified.
+
+## Contracts and deterministic ownership
+
+Gemini selects one of seven `prepare_` functions and supplies exact source-text spans;
+Backend resolves IDs, authorization, dates, conflicts and missing fields. Every field below
+is optional at the model boundary; missing business requirements produce focused clarification.
+Unknown fields, ungrounded strings and model-supplied IDs are rejected. Each also accepts the
+strict boolean `continue_pending`; continuation only reuses validated same-action context.
+
+| Function suffix | Source-text fields |
+|---|---|
+| create_reservation | vehicle, date_expression, time_expression, end_date_expression |
+| update_reservation | target, target_date_expression, vehicle, date_expression, time_expression, end_date_expression |
+| cancel_reservation | target, target_date_expression |
+| create_maintenance | vehicle, description, date_expression |
+| update_maintenance | target, target_date_expression, vehicle, description, date_expression |
+| complete_maintenance | target, target_date_expression, vehicle |
+| delete_maintenance | target, target_date_expression, vehicle |
+
+`target_date_expression` identifies an existing item; `date_expression` changes its date.
+Backend selects a sole eligible active vehicle, never the first ambiguous match. Existing
+items are scoped and permission-checked; partial updates retain unchanged fields. Maintenance
+is date-only. Complete/delete/cancel require no new time. General reservations remain general.
+Existing proposal persistence, revision, 600-second expiry, confirmation endpoint, immutable
+arguments, ledger, deletion integration and committed-result recovery remain authoritative.
+No preparation path executes product mutations. Tests compare product state before approval.
+
+Bounded pending context records action, verified temporal values, selected refs and missing
+fields; subsequent source spans merge only on explicit continuation. Selection is revalidated;
+retired selections do not silently become another vehicle. A new action or read topic clears
+pending business context. DST gaps/ambiguity, conflicting weekday/date and overnight end dates
+remain explicit checks. Same-day conflict alternatives preserve requested duration.
+
+The first call uses ten routing/preparation tools and forced function calling; subsequent
+read work exposes the existing tools. Persisted proposals and business clarifications terminate
+without another model call. Repeated outcomes, repeated invalid arguments and exhausted rounds
+return an explicit safe no-action response. Multiple simultaneous mutation calls are refused.
+Successful read prose still uses existing model/grounding controls; this is not proof against
+all semantic hallucinations or mistaken routing. No hand-written whole-message action regex
+replaces Gemini's interpretation.
+
+Support follow-ups retain the topic: no-CarPlay questions get the approved Bluetooth alternative
+and a descriptive generic Support Center link. Excluded guides remain excluded; website and
+catalog source content are unchanged. Both existing confirmation cards receive only a width fix.
+
+## Diagnostics
+
+`agent_diagnostics.py` allowlists tools, categories and reasons. Business reasons include
+MISSING_DATE, MISSING_TIME_RANGE, AMBIGUOUS_VEHICLE, AMBIGUOUS_TARGET, TARGET_UNAVAILABLE,
+PERMISSION_DENIED, RESERVATION_CONFLICT, CALENDAR_DATE_REQUIRED and NO_PROGRESS.
+Unexpected preparation errors emit APPLICATION_MISSING_FIELD / APPLICATION_TYPE_ERROR /
+APPLICATION_INVARIANT when classifiable, without exception contents or arguments. Existing
+request correlation, provider usage and stage reporting remain; no raw prompts, IDs from
+business payloads, credentials or location evidence are added to diagnostic messages.
+
+## Traceability: all acceptance findings
+
+| Findings | Correction / preserved behavior / remaining acceptance |
+|---|---|
+| AGENT-01,06,25,30,44,48,51,53,55 | Seven source-based preparation contracts, deterministic resolution, calendar-shape guard; all seven PG prepare/approve/retry tests pass. Real-model selection still pending. |
+| AGENT-02,03,09,16,22,26,34,35,49,52 | Backend terminal proposal/clarification responses, initial function route, no-progress handling, concise persisted-card introduction. Read semantics and mistaken model intent require evaluation. |
+| AGENT-04,07,10,27,28,54 | Preserve existing Markdown/date/link rendering and safe text controls; remove internal-detail placeholder; no technical references in new prose. |
+| AGENT-05,37 | Allowlisted stage/tool/reason diagnostics and sanitized application error classes. Historical missing arguments cannot be reconstructed. |
+| AGENT-08 | Existing permissions preserved and deterministic permission refusal tested. |
+| AGENT-11,12,13,14,15,17,38,39 | Bounded support topic/context, approved Bluetooth alternative and generic Support Center; exclusions and drift check preserved. Physical language acceptance pending. |
+| AGENT-18,19,20,21,32,40,41,42,43,45,50 | Server temporal resolution, same-action continuation, sole vehicle, date-only maintenance and operation-specific missing fields; ambiguity and contradictory dates tested. |
+| AGENT-23,24,46,47 | Complete availability, conflict rejection and requested-duration alternatives; no proposal on unresolved conflict. |
+| AGENT-29,31 | Existing timeline/stable proposal placement retained; mobile changes only card width. Existing Chat tests pass; visual device acceptance pending. |
+| AGENT-33,36 | Initial contract reduction, immediate terminal outcomes, bounded repair/progress checks; measured real-model efficiency remains pending. |
+
+## Executed verification
+
+* Disposable PostgreSQL **17.11**, loopback port 55479, synthetic data only. The existing
+  exact Smart Agent migration was applied unchanged to a synthetic predecessor schema.
+  **39 Smart Agent PostgreSQL integration tests passed**: seven actual preparation/execution
+  paths, rollback/idempotency/ownership/deletion, temporal follow-ups, ambiguity/conflicts,
+  and actual chat orchestration with a mocked SDK provider and real capacity/request tables.
+* **252 Backend regression tests passed**, no skips, including local PostgreSQL admission,
+  Recovery/Reconciliation, account deletion/capacity and authentication/family isolation.
+  After final changes, **96 focused Backend tests passed**. These overlap; do not sum them
+  as distinct tests. SDK 2.17.0 serialization and original response parts/signatures exercised.
+* **25 Android Chat tests passed**, zero failures/skips, actual offline Gradle/Robolectric.
+  No APK or signing. Swift Chat **80 checks** and resource checks passed; SwiftUI parsed.
+* Linux Swift real SQLite queue/synchronization scripts passed, including migrations,
+  concurrency/rollback, metadata/backfill, scoped deletion and Recovery/Reconciliation.
+  Native RETURN: **23 lifecycle cases**, permission/recording checks and **5 Python tests** passed.
+  These are not Xcode, UIKit or physical-device verification.
+* Test harness used an in-memory DSN substitution for the existing PostgreSQL fixture's
+  Unix-socket default, retaining loopback/database guards. The checked-in migration was not
+  substituted. Initial test import accidentally attempted DNS resolution of the repository
+  environment's Supabase hostname; DNS failed, no connection or SQL succeeded. Tests were
+  corrected to mock imports or explicitly set the disposable DSN before application imports.
+
+Initial function-schema JSON: baseline **14 tools / 9,320 UTF-8 bytes**, now **10 / 7,405**.
+Full later read schema is **21 / 14,828**: this is a tradeoff, not a claim that all requests
+are smaller. Bytes are not token measurements. All seven synthetic provider fixtures terminate
+in one provider call; no real-model comparison to the observed 36 calls / 154,054 tokens /
+$0.03059188 is valid yet. A synthetic 5,000-session aggregate completed in 254 ms locally.
+
+## Exact changed files
+
+- `android/app/src/main/java/il/fca/companion/ui/ChatScreen.kt`
+- `backend/SMART_AGENT_UPGRADE.md`
+- `backend/agent_diagnostics.py`
+- `backend/agent_evaluation.py`
+- `backend/agent_evaluation_budget.py`
+- `backend/agent_proposals.py`
+- `backend/agent_reads.py`
+- `backend/agent_response.py`
+- `backend/agent_runtime.py`
+- `backend/agent_support.py`
+- `backend/agent_time.py`
+- `backend/agent_workflow.py`
+- `backend/ai_service.py`
+- `backend/chat_service.py`
+- `backend/tests/test_agent_acceptance.py`
+- `backend/tests/test_agent_catalog.py`
+- `backend/tests/test_agent_postgres.py`
+- `backend/tests/test_agent_workflow.py`
+- `backend/tools/agent_evaluation_cases.json`
+- `ios/Sources/FamilyCarAgent/Chat/ChatScreen.swift`
+
+Final Python syntax, support catalog drift check and `git diff --check` passed.
+Changed-file credential-pattern review found no high-confidence secret material; this is not
+a comprehensive historical secret audit. The disposable PostgreSQL container was stopped
+and removed after testing. No live database connection or successful live SQL occurred.
+
+## Separately approved real-model evaluation — not executed
+
+Use existing `tools/agent_evaluation_cases.json` plus its `round2_priority` sequence, first
+seven mutations, then natural/explicit temporal, maintenance follow-up, conflicts and support.
+Use synthetic future dates relative to the actual request reference; frozen-clock cases remain
+local fixtures. Never seed the real user's account or replay real private messages into fixtures.
+
+1. Obtain separate paid-execution approval and reviewed cumulative prior spending. **2 ILS is
+   the total budget, not fresh remaining credit.** Review current official model prices and FX
+   with a conservative margin; uncertain prior charges remain reserved. No price/FX default is
+   silently selected. Do not place a key or budget ledger in Git.
+2. Prepare only the verified disposable PG17 fixture (127.0.0.1:55479/fca_agent_disposable)
+   including predecessor/capacity schema and synthetic user/family named Synthetic. Explicitly
+   set DATABASE_URL before importing services; process-only SMART_AGENT_ENABLED=true is required.
+3. Construct the existing durable EvaluationBudget with reviewed prices/FX and prior spending;
+   `reconcile_prior_spend` only increases recorded spend. Reuse its durable ledger across runs.
+4. Call `agent_evaluation.run_case` with a fresh request UUID and separately approved flag. It
+   uses actual chat orchestration, permit accounting, persistence/finalization and usage, and
+   never approves a proposal. BudgetedGenerate reserves every attempt before the SDK call,
+   disables automatic network retries, bounds input to 48,000 serialized UTF-8 bytes and output
+   to 2,048 tokens, timeout <=30 seconds. Failed/uncertain calls are never refunded.
+5. Record actual provider calls/tokens/thinking/cache/latency, tool selection, clarification,
+   persisted proposal, grounding and cost; stop on exhausted budget or incorrect mutation
+   proposal. Verify the output cap/pricing also cover thinking under the current provider API
+   before execution. Do not substitute mock success for this acceptance gate.
+6. Only after evaluation and owner approval: one coordinated develop CI cycle, signed Dev IPA,
+   then physical acceptance. No new migration/configuration is required for this correction;
+   SMART_AGENT_ENABLED's existing default remains false and owner's live setting is untouched.
+
+Primary references reviewed: [function calling](https://ai.google.dev/gemini-api/docs/function-calling),
+[thought signatures](https://ai.google.dev/gemini-api/docs/thought-signatures),
+[Python SDK](https://googleapis.github.io/python-genai/),
+[model](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite),
+[pricing](https://ai.google.dev/gemini-api/docs/pricing).
+Some current documentation describes Interactions; implementation deliberately retains the
+installed generateContent API and original SDK candidate parts. No model/API migration.
+
+**Readiness:** local review and separately approved evaluation; not a claim of physical or
+real-model acceptance, and not permission to push or release. Remaining limits: language/router
+quality, real token/cost/latency evidence, Xcode compilation and mobile visual/device acceptance.
+
+---
+
 # Smart agent upgrade — local implementation, disabled pending review
 
 Worktree: `family-bot-agent-smart-agent-upgrade`; branch `codex/smart-agent-upgrade`.

@@ -281,6 +281,8 @@ def generate_agent_response(
     }
 
     evidence_repair_attempted = False
+    seen_outcomes = set()
+    invalid_repairs = 0
     for round_index in range(MAX_TOOL_ROUNDS):
         if check_attempt is not None:
             check_attempt()
@@ -297,8 +299,9 @@ def generate_agent_response(
                 contents=contents,
                 config={
                     "system_instruction": SYSTEM_INSTRUCTION if agent_tools is None else __import__("agent_runtime").INSTRUCTION,
-                    "tools": [{"function_declarations": TOOL_DECLARATIONS if agent_tools is None else __import__("agent_runtime").declarations()}],
+                    "tools": [{"function_declarations": TOOL_DECLARATIONS if agent_tools is None else __import__("agent_runtime").declarations(initial=round_index==0)}],
                     "automatic_function_calling": {"disable": True},
+                    **({'tool_config':{'function_calling_config':{'mode':'ANY'}}} if agent_tools is not None and round_index==0 else {}),
                 },
             )
         except Exception as error:
@@ -316,11 +319,15 @@ def generate_agent_response(
                 for part in parts
                 if _value(part, "function_call") is not None
             ]
+            if agent_tools is not None:
+                from agent_workflow import NAMES
+                if sum(_value(_value(part,'function_call'),'name') in NAMES for part in function_parts)>1:
+                    return 'אפשר להכין הצעה אחת בכל פעם. באיזו פעולה להתחיל?' if __import__('re').search(r'[\u0590-\u05ff]',text) else 'I can prepare one proposal at a time. Which action should I start with?'
             if not function_parts:
                 reply = (getattr(response, "text", None) or "").strip()
                 if agent_tools is not None:
                     from agent_response import grounded,unsupported_action_claim
-                    if not agent_tools.proposals and unsupported_action_claim(reply):
+                    if not agent_tools.proposals and (round_index==0 or unsupported_action_claim(reply)):
                         if not evidence_repair_attempted and round_index < MAX_TOOL_ROUNDS-1:
                             evidence_repair_attempted = True
                             contents.append(response.candidates[0].content)
@@ -341,7 +348,8 @@ def generate_agent_response(
             function_call = _value(part, "function_call")
             name = _value(function_call, "name")
             raw_arguments = _value(function_call, "args")
-            arguments = dict(raw_arguments) if isinstance(raw_arguments, dict) else {}
+            arguments = dict(raw_arguments) if isinstance(raw_arguments, dict) else ({} if raw_arguments is None else raw_arguments)
+            if agent_tools is None and not isinstance(arguments,dict): arguments={}
             try:
                 if agent_tools is not None:
                     result = agent_tools.dispatch(name, arguments)
@@ -356,13 +364,35 @@ def generate_agent_response(
             except Exception as error:
                 _annotate_chat_error(
                     error,
-                    "mutation_tool" if name in mutation_names else "read_tool",
+                    "proposal_preparation" if agent_tools is not None and name in __import__('agent_workflow').NAMES else "mutation_tool" if name in mutation_names else "read_tool",
                 )
                 raise
-            function_responses.append({"function_response": {"name": name, "response": {"result": json.loads(json.dumps(result, default=str))}}})
+            if agent_tools is not None:
+                from agent_response import grounded
+                from agent_workflow import question
+                if result.get('workflow_terminal') or agent_tools.proposals:
+                    return grounded(agent_tools, result.get('clarification',''))
+                if result.get('code') in ('INVALID_MODEL_ARGUMENTS','INVALID_TOOL_ARGUMENTS','TEMPORAL_SOURCE_MISMATCH'):
+                    invalid_repairs+=1
+                meaningful={k:v for k,v in result.items() if k not in ('temporal_ref','reference_at')}
+                signature=json.dumps([name,meaningful],sort_keys=True,default=str)
+                if signature in seen_outcomes or invalid_repairs>=2:
+                    from agent_diagnostics import emit
+                    emit(agent_tools.chat_id,name,'clarification',agent_tools.request_id,'NO_PROGRESS')
+                    return question('NO_PROGRESS',text)
+                seen_outcomes.add(signature)
+            call_id=_value(function_call,'id')
+            function_responses.append({"function_response": {"name": name,
+                **({'id':call_id} if isinstance(call_id,str) and call_id else {}),
+                "response": {"result": json.loads(json.dumps(result, default=str))}}})
         if agent_tools is not None and agent_tools.proposals:
             from agent_response import grounded
             return grounded(agent_tools,'')
         contents.append({"role": "user", "parts": function_responses})
 
+    if agent_tools is not None:
+        from agent_workflow import question
+        from agent_diagnostics import emit
+        emit(agent_tools.chat_id,'unknown','clarification',agent_tools.request_id,'NO_PROGRESS')
+        return question('NO_PROGRESS',text)
     raise RuntimeError("Gemini exceeded the maximum number of tool rounds")

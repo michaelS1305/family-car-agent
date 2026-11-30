@@ -1613,5 +1613,113 @@
       ],
       "relevant_tools": []
     }
-  ]
+  ],
+  "round2_priority": {
+    "paid_execution_authorized": false,
+    "prior_spend_must_be_reconciled": true,
+    "model": "gemini-3.1-flash-lite",
+    "cases": [
+      {
+        "action": "create_reservation",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      },
+      {
+        "action": "update_reservation",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      },
+      {
+        "action": "cancel_reservation",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      },
+      {
+        "action": "create_maintenance",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      },
+      {
+        "action": "update_maintenance",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      },
+      {
+        "action": "complete_maintenance",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      },
+      {
+        "action": "delete_maintenance",
+        "checks": [
+          "actual_chat_route",
+          "proposal_persisted",
+          "no_mutation_before_confirmation",
+          "one_or_two_provider_calls",
+          "correct_target_and_time",
+          "no_internal_identifiers_in_text"
+        ]
+      }
+    ],
+    "additional_cases": [
+      "Hebrew_between_five_and_seven_evening",
+      "explicit_date_hours",
+      "date_only_maintenance",
+      "hours_then_date",
+      "date_then_hours",
+      "contradictory_weekday",
+      "ambiguous_target",
+      "same_duration_conflict_alternatives",
+      "support_no_carplay_followup",
+      "new_topic_clears_pending_context"
+    ],
+    "measurements": [
+      "provider_calls",
+      "input_tokens",
+      "output_tokens",
+      "thinking_tokens",
+      "latency_ms",
+      "clarification_reason",
+      "proposal_presence",
+      "tool_selection",
+      "actual_cost",
+      "cumulative_ils"
+    ]
+  }
 }

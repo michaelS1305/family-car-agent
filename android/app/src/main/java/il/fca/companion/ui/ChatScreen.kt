@@ -367,7 +367,7 @@ internal fun ChatScreen(
                     }
                     }
                 state.proposals.filter { it.originRequestId == timeline[index].message.requestId && !message.fromUser }.forEach { proposal ->
-                    Column(Modifier.align(Alignment.End).widthIn(max = 320.dp)
+                    Column(Modifier.align(Alignment.End).widthIn(max = 320.dp).fillMaxWidth()
                         .background(fcaColor(Color(0xFFE9EEF0), FcaColorRole.CHAT_INCOMING), RoundedCornerShape(18.dp))
                         .padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(proposal.title, style = MaterialTheme.typography.titleMedium)

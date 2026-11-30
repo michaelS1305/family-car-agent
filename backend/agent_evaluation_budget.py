@@ -35,3 +35,21 @@ class EvaluationBudget:
         except BaseException:
             self.conn.execute('ROLLBACK');raise
     def close(self):self.conn.close()
+
+    def reconcile_prior_spend(self,reviewed_total_micro_ils):
+        """Monotonic top-up to an owner-reviewed cumulative spend/reservation floor.
+
+        Never deletes or refunds existing reservations, including uncertain calls.
+        The owner must reconcile invoices/previous physical tests before execution.
+        """
+        if type(reviewed_total_micro_ils)!=int or not 0<=reviewed_total_micro_ils<=2_000_000:
+            raise ValueError('REVIEWED_PRIOR_SPEND_REQUIRED')
+        self.conn.execute('BEGIN IMMEDIATE')
+        try:
+            spent=self.conn.execute('SELECT coalesce(sum(micro_ils),0) FROM reserved').fetchone()[0]
+            if spent<reviewed_total_micro_ils:
+                from uuid import uuid4
+                self.conn.execute('INSERT INTO reserved VALUES(?,?)',('prior-'+str(uuid4()),reviewed_total_micro_ils-spent))
+            self.conn.execute('COMMIT')
+        except BaseException:
+            self.conn.execute('ROLLBACK');raise

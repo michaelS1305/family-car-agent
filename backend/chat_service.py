@@ -72,19 +72,21 @@ def _log_chat_processing_failure(
         safe_code = code if type(code) is int and 100 <= code <= 599 else None
         name = type(error).__name__
         safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError", "ValueError", "ValidationError", "OperationalError", "InterfaceError", "ProposalError", "TemporalClarification"} else "OtherError"
-        from agent_diagnostics import TOOLS
+        from agent_diagnostics import TOOLS,REASONS
         tool=getattr(error,'chat_tool',None)
         tool=tool if type(tool) is str and tool in TOOLS else 'unknown'
         category=getattr(error,'chat_failure_category',None)
         category=category if category in ('database_timeout','database_failure','validation_failure','application_failure') else 'unknown'
+        reason=getattr(error,'chat_failure_reason',None)
+        reason=reason if type(reason) is str and reason in REASONS else 'UNCLASSIFIED'
         logger.warning(
         "Chat processing failed operation=process_chat_message stage=%s "
-        "exception_class=%s tool=%s failure_category=%s "
+        "exception_class=%s tool=%s failure_category=%s failure_reason=%s "
         "provider_status=%s request_id=%s chat_request_id=%s "
         "gemini_model=%s gemini_api_key_configured=%s safe_message=%s",
         safe_stage,
         safe_class,
-        tool, category,
+        tool, category, reason,
         safe_code,
         request_id,
         chat_request_id,

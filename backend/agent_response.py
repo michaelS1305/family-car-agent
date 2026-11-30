@@ -11,11 +11,13 @@ def plain(text):
 
 def grounded(tools,reply):
     if tools.proposals:
-        return 'בדקו את הפרטים בכרטיס. הפעולה תבוצע רק לאחר לחיצה על אישור.'
+        return 'אפשר לאשר בכרטיס.'
     if tools.outcomes and tools.outcomes[-1][1].get('clarification'):
         return tools.outcomes[-1][1]['clarification']
     support=next((result for name,result in reversed(tools.outcomes) if name=='lookup_support'),None)
     if support:
+        if support.get('topic')=='automatic_connection':
+            return support['answer']+'\n[מרכז התמיכה]('+support['support_url']+')'
         links=[]
         for item in support.get('items',[]):
             if item.get('url') and not item.get('requires_support'):
@@ -34,7 +36,7 @@ def grounded(tools,reply):
         lines=[]
         for item in availability['items']:
             lines.append(plain(item['name'])+(': פנוי להזמנה בטווח שנבדק.' if item['reservation_available'] else ': קיימת הזמנה חופפת בטווח שנבדק.'))
-            for first,last in item['free_intervals']:
+            for first,last in item.get('suggested_intervals',item['free_intervals']):
                 a,b=datetime.fromisoformat(first).astimezone(ZONE),datetime.fromisoformat(last).astimezone(ZONE)
                 lines.append(display_day(a.date())+' '+a.strftime('%H:%M')+'–'+(display_day(b.date())+' ' if b.date()!=a.date() else '')+b.strftime('%H:%M'))
             if item['alternatives_has_more']: lines.append('קיימים חלונות נוספים; אפשר לצמצם את טווח החיפוש.')
@@ -54,7 +56,8 @@ def grounded(tools,reply):
     for name in TOOLS: reply=reply.replace(name,'הבדיקה')
     reply=re.sub(r'\b[A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+\b','פרטי הבדיקה',reply)
     reply=re.sub(r'\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b','פרטי הבדיקה',reply)
-    reply=re.sub(r'\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b','פרט פנימי',reply)
+    reply=re.sub(r'\(?\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b\)?','',reply)
+    reply=reply.replace('(פרט פנימי)','').replace('(פרטי הבדיקה)','')
     from agent_time import validate_calendar_claims,TemporalClarification
     try:
         validate_calendar_claims(reply,tools.reference)

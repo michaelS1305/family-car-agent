@@ -63,7 +63,10 @@ class AgentPostgresTests(unittest.TestCase):
             UNIQUE(chat_request_id));
           CREATE TABLE conversation_messages(id serial PRIMARY KEY,user_id integer REFERENCES users,role text,content text,created_at text,
             chat_request_id bigint REFERENCES chat_requests);
-          CREATE TABLE gemini_call_permits(permit_id uuid PRIMARY KEY,chat_request_id bigint REFERENCES chat_requests,attempt_token uuid,expires_at timestamptz);
+          CREATE TABLE gemini_capacity_policies(capacity_pool text PRIMARY KEY,max_concurrency integer NOT NULL);
+          INSERT INTO gemini_capacity_policies VALUES('gemini-default',2);
+          CREATE TABLE gemini_call_permits(permit_id uuid PRIMARY KEY,chat_request_id bigint REFERENCES chat_requests,attempt_token uuid,
+            capacity_pool text DEFAULT 'gemini-default',acquired_at timestamptz DEFAULT clock_timestamp(),expires_at timestamptz);
         ''')
         # Reproduce broad creator defaults. The migration must strip all defaults,
         # including PostgreSQL 17 MAINTAIN, before granting service_role only CRUD.
@@ -107,6 +110,155 @@ class AgentPostgresTests(unittest.TestCase):
         with self.pg.connect(DSN) as conn:
             self.proposals.scope(conn,self.user)
             return self.proposals.prepare(conn,self.user,rid,{'action':'create_reservation','vehicle_ref':str(self.vehicle),'temporal_ref':str(uuid4())},self.temporal)
+
+    def business(self,action,message,args,reference=None,via_model=False):
+        from agent_runtime import AgentTools
+        rid,token=self.request()
+        tools=AgentTools(self.database.pool,self.user,rid,token,message)
+        if reference: tools.reference=reference
+        if via_model:
+            from google.genai import types
+            from unittest.mock import Mock
+            from tests.test_family_isolation import load_ai_service
+            response=types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role='model',parts=[types.Part(function_call=types.FunctionCall(name='prepare_'+action,args=args),thought_signature=b'synthetic-signature')]))])
+            model=Mock();model.generate_content.return_value=response
+            service=load_ai_service(self.database,model)
+            service.generate_agent_response(message,self.user,[],Mock(side_effect=AssertionError('no direct execution')),agent_tools=tools)
+            self.assertEqual(model.generate_content.call_count,1)
+            self.assertEqual(model.generate_content.call_args.kwargs['config']['tool_config']['function_calling_config']['mode'],'ANY')
+            return tools.outcomes[-1][1]
+        return tools.dispatch('prepare_'+action,args)
+
+    def test_round2_all_seven_business_paths_execute_once(self):
+        cases=[
+            ('create_reservation','תזמין 06/01/2031 בין חמש לשבע בערב',{'date_expression':'06/01/2031','time_expression':'בין חמש לשבע בערב'}),
+            ('update_reservation','תשנה לשמונה עד עשר בערב',{'time_expression':'לשמונה עד עשר בערב'}),
+            ('cancel_reservation','בטל את ההזמנה',{}),
+            ('create_maintenance','תוסיף טיפול שנתי ל 12/01/2031',{'description':'טיפול שנתי','date_expression':'12/01/2031'}),
+            ('update_maintenance','שנה ל 13/01/2031',{'date_expression':'13/01/2031'}),
+            ('complete_maintenance','סמן טיפול שנתי שבוצע',{'target':'טיפול שנתי'}),
+            ('delete_maintenance','מחק טיפול שנתי',{'target':'טיפול שנתי'})]
+        for action,message,args in cases:
+            with self.subTest(action=action):
+                before=self.conn.execute('SELECT count(*) FROM chat_tool_actions').fetchone()[0]
+                before_reservations=self.conn.execute('SELECT reservation_ref,start_time,end_time,status FROM reservations WHERE user_id=%s ORDER BY id',(self.uid,)).fetchall()
+                before_maintenance=self.conn.execute('SELECT maintenance_ref,description,scheduled_date,completed FROM vehicle_maintenance WHERE created_by_user_id=%s ORDER BY id',(self.uid,)).fetchall()
+                p=self.business(action,message,args,via_model=True)
+                self.assertEqual(p.get('state'),'pending',p)
+                self.assertEqual(p['presentation']['action'],action)
+                self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_tool_actions').fetchone()[0],before)
+                self.assertEqual(before_reservations,self.conn.execute('SELECT reservation_ref,start_time,end_time,status FROM reservations WHERE user_id=%s ORDER BY id',(self.uid,)).fetchall())
+                self.assertEqual(before_maintenance,self.conn.execute('SELECT maintenance_ref,description,scheduled_date,completed FROM vehicle_maintenance WHERE created_by_user_id=%s ORDER BY id',(self.uid,)).fetchall())
+                if action=='create_reservation':
+                    self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
+                if action=='update_maintenance': self.assertEqual(p['presentation']['details']['description'],'טיפול שנתי')
+                first=self.decide(p);self.assertTrue(first['success'],first)
+                if action=='update_maintenance':
+                    self.assertEqual(self.conn.execute('SELECT description,scheduled_date::text FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone(),('טיפול שנתי','2031-01-13'))
+                if action=='complete_maintenance':
+                    self.assertTrue(self.conn.execute('SELECT completed FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0])
+                self.assertEqual(first,self.decide(p))
+                self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_tool_actions WHERE proposal_id=%s',(p['proposal_id'],)).fetchone()[0],1)
+        self.assertEqual(self.conn.execute('SELECT status,start_time,end_time FROM reservations WHERE user_id=%s',(self.uid,)).fetchone(),('cancelled','2031-01-06T20:00:00','2031-01-06T22:00:00'))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0],0)
+
+    def test_round2_followup_persistence_and_topic_switch(self):
+        reference=datetime(2031,1,5,12,tzinfo=timezone.utc)
+        missing=self.business('create_reservation','תזמין למחר',{'date_expression':'מחר'},reference)
+        self.assertEqual(missing['code'],'MISSING_TIME_RANGE')
+        p=self.business('create_reservation','משש עד שמונה בערב',{'continue_pending':True,'time_expression':'משש עד שמונה בערב'},reference+timedelta(days=1))
+        self.assertEqual(p['presentation']['details']['start_time'],'2031-01-06T18:00:00')
+        missing=self.business('create_maintenance','תוסיף טיפול שמן',{'description':'טיפול שמן'})
+        self.assertEqual(missing['code'],'MISSING_DATE')
+        # A new unrelated action cannot inherit the previous description/date.
+        missing=self.business('create_reservation','תזמין רכב',{})
+        self.assertEqual(missing['code'],'MISSING_DATE')
+
+    def test_round2_context_before_missing_vehicle_and_then_resolution(self):
+        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Other car')",(self.family,))
+        missing=self.business('create_maintenance','הוסף טיפול שנתי ב 06/01/2031',{'description':'טיפול שנתי','date_expression':'06/01/2031'})
+        self.assertEqual(missing['code'],'AMBIGUOUS_VEHICLE')
+        p=self.business('create_maintenance','Synthetic car',{'continue_pending':True,'vehicle':'Synthetic car'})
+        self.assertEqual(p['state'],'pending');self.assertEqual(p['presentation']['details']['scheduled_date'],'2031-01-06')
+
+    def test_round2_conflict_alternatives_exact_duration(self):
+        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
+        self.conn.execute("INSERT INTO reservations(user_id,vehicle_id,start_time,end_time,status) VALUES(%s,%s,'2031-01-06T17:00:00','2031-01-06T19:00:00','active')",(self.uid,vehicle))
+        result=self.business('create_reservation','תזמין 06/01/2031 בין חמש לשבע בערב',{'date_expression':'06/01/2031','time_expression':'בין חמש לשבע בערב'})
+        self.assertEqual(result['code'],'RESERVATION_CONFLICT')
+        context=self.conn.execute('SELECT context FROM chat_context WHERE user_id=%s',(self.uid,)).fetchone()[0]
+        slots=context['pending_business']['alternatives']
+        self.assertEqual(len(slots),2)
+        for a,b in slots:self.assertEqual(datetime.fromisoformat(b)-datetime.fromisoformat(a),timedelta(hours=2))
+        self.assertIn('15:00–17:00',result['clarification']);self.assertIn('19:00–21:00',result['clarification'])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_action_proposals WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
+
+    def test_round2_wrong_reference_shape_is_clarification_not_keyerror(self):
+        from agent_runtime import AgentTools
+        rid,token=self.request();tools=AgentTools(self.database.pool,self.user,rid,token,'השבוע')
+        temporal=tools.dispatch('resolve_calendar_range',{'expression':'השבוע'})
+        result=tools.dispatch('prepare_action_proposal',{'action':'create_maintenance','vehicle_ref':str(self.vehicle),'description':'Synthetic','temporal_ref':temporal['temporal_ref']})
+        self.assertEqual(result['code'],'CALENDAR_DATE_REQUIRED')
+
+    def test_round2_no_cross_family_or_model_identity_selection(self):
+        bad=self.business('create_maintenance','הוסף טיפול',{'vehicle_ref':str(uuid4()),'description':'טיפול'})
+        self.assertEqual(bad['code'],'INVALID_MODEL_ARGUMENTS')
+        self.conn.execute('UPDATE families SET created_by_user_id=NULL WHERE id=%s',(self.family,))
+        denied=self.business('create_maintenance','הוסף טיפול',{'description':'טיפול'})
+        self.assertEqual(denied['code'],'PERMISSION_DENIED')
+
+    def test_round2_pending_vehicle_cannot_silently_change(self):
+        result=self.business('create_reservation','תזמין ל 06/01/2031',{'date_expression':'06/01/2031'})
+        self.assertEqual(result['code'],'MISSING_TIME_RANGE')
+        self.conn.execute('UPDATE vehicles SET retired_at=clock_timestamp() WHERE vehicle_ref=%s',(self.vehicle,))
+        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Replacement')",(self.family,))
+        result=self.business('create_reservation','בין 17:00 ל 19:00',{'continue_pending':True,'time_expression':'בין 17:00 ל 19:00'})
+        self.assertEqual(result['code'],'VEHICLE_UNAVAILABLE')
+
+    def test_round2_hours_before_date_and_overnight(self):
+        missing=self.business('create_reservation','תזמין בין 23:00 ל 01:00',{'time_expression':'בין 23:00 ל 01:00'})
+        self.assertEqual(missing['code'],'MISSING_DATE')
+        result=self.business('create_reservation','מ 06/01/2031 עד 07/01/2031',{'continue_pending':True,'date_expression':'06/01/2031','end_date_expression':'07/01/2031'})
+        self.assertEqual(result['state'],'pending')
+        self.assertEqual(result['presentation']['details']['end_time'],'2031-01-07T01:00:00')
+
+    def test_round2_description_only_update_preserves_calendar(self):
+        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
+        self.conn.execute("INSERT INTO vehicle_maintenance(vehicle_id,description,scheduled_date,created_by_user_id) VALUES(%s,'Old','2031-01-06',%s)",(vehicle,self.uid))
+        p=self.business('update_maintenance','שנה ל החלפת שמן',{'description':'החלפת שמן'})
+        self.assertEqual(p['state'],'pending');self.assertEqual(p['presentation']['details']['scheduled_date'],'2031-01-06')
+        self.assertTrue(self.decide(p)['success'])
+
+    def test_round2_real_read_topic_switch_clears_pending_business(self):
+        from agent_runtime import AgentTools
+        self.business('create_maintenance','הוסף טיפול שמן',{'description':'טיפול שמן'})
+        rid,token=self.request();tools=AgentTools(self.database.pool,self.user,rid,token,'מי עם הרכב?')
+        self.assertTrue(tools.dispatch('read_information',{})['read_ready'])
+        result=self.business('create_maintenance','06/01/2031',{'continue_pending':True,'date_expression':'06/01/2031'})
+        self.assertEqual(result['code'],'INVALID_MODEL_ARGUMENTS')
+
+    def test_round2_actual_chat_route_budget_adapter_mocked_provider(self):
+        import chat_service,ai_service,tempfile
+        from unittest.mock import Mock,patch
+        from google.genai import types
+        from agent_evaluation import BudgetedGenerate
+        from agent_evaluation_budget import EvaluationBudget
+        response=types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role='model',parts=[types.Part(function_call=types.FunctionCall(name='prepare_create_maintenance',args={'description':'טיפול שנתי','date_expression':'06/01/2031'}))]))])
+        external=Mock(return_value=response) # No real provider is authorized or invoked.
+        with tempfile.TemporaryDirectory() as temp:
+            budget=EvaluationBudget(Path(temp)/'budget.sqlite',environment='development',input_usd_per_million=1,output_usd_per_million=1,usd_ils=4,quoted_at=datetime.now(timezone.utc))
+            try:
+                guarded=BudgetedGenerate(external,budget,paid_execution_approved=True)
+                rid=uuid4()
+                with patch.dict(os.environ,{'SMART_AGENT_ENABLED':'true'}),patch.object(ai_service.client.models,'generate_content',guarded):
+                    result=chat_service.process_chat_message(rid,'תוסיף טיפול שנתי ל 06/01/2031',self.user,agent_protocol='agent-proposals-v1')
+                    replay=chat_service.process_chat_message(rid,'תוסיף טיפול שנתי ל 06/01/2031',self.user,agent_protocol='agent-proposals-v1')
+                self.assertEqual(result,replay)
+                self.assertEqual(len(result['proposals']),1);self.assertEqual(external.call_count,1)
+                self.assertEqual(budget.conn.execute('SELECT count(*) FROM reserved').fetchone()[0],1)
+                self.assertEqual(self.conn.execute('SELECT count(*) FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0],0)
+                self.assertEqual(self.conn.execute('SELECT count(*) FROM gemini_call_permits').fetchone()[0],0)
+            finally:budget.close()
 
     def decide(self,proposal,fail=False):
         from agent_contracts import Decision

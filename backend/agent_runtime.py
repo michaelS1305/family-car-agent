@@ -18,7 +18,7 @@ READ_MODELS={'list_reservations':ReservationQuery,'list_maintenance':Maintenance
              'check_reservation_availability':AvailabilityQuery}
 
 
-def declarations():
+def declarations(initial=False):
     tools=[{'name':'get_family_context','description':'Authorized family information; never admin mutation.',
             'parameters':object_schema({'include_address':{'type':'boolean','description':'Only true when the user specifically asks for the family home address.'}})},
            {'name':'list_vehicles','description':'Active authorized vehicles and actual state, not scheduled availability.',
@@ -44,10 +44,20 @@ def declarations():
             schema['required']=['temporal_ref' if value=='interval' else value for value in schema.get('required',[])]
         tools.append({'name':name,'description':'Authorized bounded data. Respect completeness and coverage; no mutation.', 'parameters':schema})
     tools.append({'name':'lookup_support','description':'Approved FCA support content and links only; ask platform when needed.', 'parameters':object_schema({'query':{'type':'string'},'platform':{'type':'string','enum':['ios','android']}},('query',))})
+    tools.extend([
+        {'name':'read_information','description':'Route a question about existing vehicle/family data or analytics. Not for creating/changing/cancelling anything.',
+         'parameters':object_schema({})},
+        {'name':'conversation_reply','description':'Greeting, genuinely unsupported request, or request too vague to identify any action. Never use instead of a supported preparation tool.',
+         'parameters':object_schema({'kind':{'type':'string','enum':['greeting','unsupported','clarify_request']}},('kind',))},
+    ])
+    from agent_workflow import declarations as business_declarations
+    tools=[tool for tool in tools if tool['name'] not in ('prepare_action_proposal','revise_action_proposal')]
+    if initial:
+        tools=[tool for tool in tools if tool['name'] in ('read_information','conversation_reply','lookup_support')]
     # SDK JSON-schema entry point preserves strict Pydantic schemas without lossy conversion.
     for tool in tools:
         tool['parameters_json_schema']=tool.pop('parameters')
-    return tools
+    return tools + business_declarations()
 
 INSTRUCTION = '''You are FCA's family vehicle assistant. Reply naturally in the user's language.
 Answer the actual question briefly in plain language; no repeated greetings, names, apologies or unrelated details.
@@ -62,11 +72,11 @@ Select the sole eligible vehicle only when unambiguous; otherwise clarify. Never
 Resolve Hebrew/English temporal expressions using exact spans and the temporal tool. Other languages require
 explicit supported dates/clarification. Never invent ISO dates. Retain the existing proposal's absolute dates.
 All reservation and maintenance writes are proposals only. No text, including yes, authorizes execution.
-When required details are known, call prepare_action_proposal immediately. NEVER ask permission to prepare it.
+For mutations call the action-specific prepare tool DIRECTLY with exact source expressions, even if some fields are missing. Backend resolves entities and dates; do not chain read/temporal tools to prepare a mutation. Use continue_pending only for a direct follow-up of the same saved pending action. Updates omit unchanged fields. Maintenance requires a date only; completion/deletion need only a target. Never ask for vehicle if the Backend can resolve it. When required details are known, prepare immediately. NEVER ask permission to prepare it.
 The card itself is the confirmation request. Never ask for textual confirmation before or after preparing it.
-Never say a card exists unless prepare_action_proposal or revise_action_proposal returned persisted evidence.
+Never say a card exists unless an action-specific preparation tool returned persisted evidence.
 Only authenticated structured UI approval executes. Explain proposed versus completed versus failed truthfully.
-A proposal requires the exact vehicle, absolute date, weekday and applicable times. Ask only for missing details.
+The Backend owns authoritative dates, identifiers and required fields. Never construct internal references for mutation tools.
 Only own reservations may be changed. Maintenance mutations use the application's creator permissions.
 No vehicle, family administration, device, TAKE, RETURN, Recovery or Reconciliation mutations are available.
 Maintenance scheduled dates are not completion dates; deleted records and completion dates may be unavailable.
@@ -107,12 +117,18 @@ class AgentTools:
         except ReservationValidationError as error:
             result={'success':False,'clarification_required':True,'code':error.code,'clarification':error.message}
         except Exception as error:
+            from agent_diagnostics import failure_reason
             error.chat_tool=name if type(name) is str and name in TOOLS else 'unknown'
             error.chat_failure_category=category(error)
-            emit(self.chat_id,name,error.chat_failure_category,self.request_id)
+            error.chat_failure_reason=failure_reason(error)
+            emit(self.chat_id,name,error.chat_failure_category,self.request_id,error.chat_failure_reason)
             raise
+        from agent_workflow import NAMES,question
+        if name in NAMES and result.get('clarification_required') and result.get('code') not in ('INVALID_MODEL_ARGUMENTS','INVALID_TOOL_ARGUMENTS'):
+            result['workflow_terminal']=True
+            result.setdefault('clarification',question(result.get('code'),self.message))
         self.outcomes.append((name,result))
-        emit(self.chat_id,name,'clarification' if result.get('clarification_required') else 'success',self.request_id)
+        emit(self.chat_id,name,'clarification' if result.get('clarification_required') else 'success',self.request_id,result.get('code'))
         return result
 
     def _dispatch(self,name,arguments):
@@ -125,6 +141,23 @@ class AgentTools:
             revision,context=conn.execute('SELECT revision,context FROM chat_context WHERE user_id=%s AND family_id=%s FOR UPDATE',
                                           (self.user.user_id,self.user.family_id)).fetchone()
             if revision != self.revision: raise ProposalError('CONVERSATION_CONTEXT_CHANGED')
+            from agent_workflow import NAMES,run
+            if name in NAMES:
+                return run(self,conn,context,NAMES[name],arguments)
+            if name=='read_information':
+                if arguments: raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+                context.pop('pending_business',None)
+                self._save(conn,context)
+                return {'read_ready':True,'instruction':'Use the appropriate authorized read tools to answer the current question.'}
+            if name=='conversation_reply':
+                if set(arguments)!={'kind'} or arguments['kind'] not in ('greeting','unsupported','clarify_request'):
+                    raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+                messages={'greeting':('איך אפשר לעזור עם רכבי המשפחה?','How can I help with your family vehicles?'),
+                    'unsupported':('אפשר לעזור במידע על הרכבים, בהזמנות ובטיפולים. איזו פעולה מתאימה לך?','I can help with vehicle information, reservations and maintenance. What would you like to do?'),
+                    'clarify_request':('מה תרצה לבדוק או לשנות?','What would you like to check or change?')}
+                import re
+                context.pop('pending_business',None);self._save(conn,context)
+                return {'workflow_terminal':True,'clarification':messages[arguments['kind']][0 if re.search(r'[\u0590-\u05ff]',self.message) else 1]}
             if name=='revise_action_proposal':
                 allowed={'proposal_ref','temporal_ref','vehicle_ref','description'}
                 if set(arguments)-allowed or len(arguments)<2: raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
@@ -186,7 +219,12 @@ class AgentTools:
             if name=='lookup_support':
                 if set(arguments)-{'query','platform'} or 'query' not in arguments: raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
                 from agent_support import lookup
-                return lookup(**arguments)
+                prior=context.get('support_topic')
+                result=lookup(**arguments,previous_topic=prior)
+                context['support_topic']=result.get('topic')
+                context.pop('pending_business',None)
+                self._save(conn,context)
+                return result
             if name=='get_family_context':
                 if set(arguments)-{'include_address'} or type(arguments.get('include_address',False)) is not bool: raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
                 return self._remember_result(conn,context,agent_reads.family(conn,self.user,arguments.get('include_address',False)))
@@ -242,7 +280,7 @@ class AgentTools:
             pending=conn.execute("SELECT proposal_id,revision,presentation FROM chat_action_proposals WHERE user_id=%s AND family_id=%s AND status='pending' AND expires_at>clock_timestamp()",
                 (self.user.user_id,self.user.family_id)).fetchone()
         return {'reference_at':self.reference.isoformat(),'timezone':'Asia/Jerusalem',
-                'conversation_context':self.context,
+                'conversation_context':{k:v for k,v in self.context.items() if k in ('pending_business','support_topic','recent_entities')},
                 'pending_proposal':{'proposal_ref':str(pending[0]),'revision':pending[1],'presentation':pending[2]} if pending else None}
 
     def _save(self,conn,context):

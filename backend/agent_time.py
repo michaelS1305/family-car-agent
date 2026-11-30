@@ -55,6 +55,9 @@ def weekday_name(expression):
 
 def resolve_day(expression, reference):
     text = normalized(expression)
+    text = re.sub(r'^(?:בתאריך|לתאריך|on|for)\s+','',text)
+    text = re.sub(r'^[בל]-?(?=\d)','',text)
+    text = re.sub(r'^ל(?=מחר|היום|יום )','',text)
     local = reference.astimezone(ZONE)
     if text in DAYS:
         return local.date() + timedelta(days=DAYS[text])
@@ -102,6 +105,7 @@ def resolve_clock(expression):
     if text.startswith('בשעה '): text = text[5:]
     if text.startswith('at '): text = text[3:]
     if text.startswith('מ') and (text[1:] in HOURS or re.fullmatch(r'\d{1,2}(?::\d{2})?',text[1:])): text=text[1:]
+    if text.startswith('ל') and (text[1:] in HOURS or re.fullmatch(r'\d{1,2}(?::\d{2})?',text[1:])): text=text[1:]
     if text.startswith('ב') and text[1:] in HOURS: text = text[1:]
     minute = 0
     for suffix, minutes in ((' וחצי',30),(' and a half',30),(' ורבע',15)):
@@ -160,7 +164,7 @@ def resolve(message, reference, *, day, start=None, end=None, end_day=None, dura
     # Slash dates are day/month only when the actual source is Hebrew; standalone
     # locale-ambiguous English dates remain a clarification, never a model guess.
     def source_day(span):
-        if re.search(r'[\u0590-\u05ff]', message) and re.fullmatch(r'\d{1,2}/\d{1,2}/\d{4}',span):
+        if re.search(r'[\u0590-\u05ff]', message) and re.search(r'\d{1,2}/\d{1,2}/\d{4}$',span):
             return resolve_day(span.replace('/','.'),reference)
         return resolve_day(span,reference)
     resolved_day = source_day(day)
@@ -195,9 +199,9 @@ def resolve(message, reference, *, day, start=None, end=None, end_day=None, dura
     # A trailing period applies to both ends of a single explicitly linked range.
     # It is not borrowed from an unrelated sentence or an earlier conversation.
     start_clock = start
-    linked = re.search(re.escape(start)+r'\s+(?:עד|until|to)\s+'+re.escape(end),message)
+    linked = re.search(re.escape(start)+r'\s*(?:(?:עד|until|to|and)\s+|ל\s*|[-–]\s*)'+re.escape(end),message)
     if linked and not re.search(r'בבוקר|בערב|בצהריים|אחר הצהריים|\bam\b|\bpm\b',start):
-        suffix = re.search(r'( בערב| בבוקר| בצהריים| אחר הצהריים| am| pm)$',end)
+        suffix = re.search(r'( בערב| בבוקר| בצהריים| אחר הצהריים| am| pm| in the morning| in the evening| in the afternoon)$',end)
         if suffix: start_clock += suffix[1]
     first = wall_instant(resolved_day, resolve_clock(start_clock))
     last_day = source_day(exact_span(message,end_day)) if end_day else resolved_day
@@ -239,3 +243,33 @@ def calendar_range(expression, reference):
     else:
         raise TemporalClarification()
     return wall_instant(first, time()), wall_instant(last, time())
+
+
+def resolve_business_time(message, reference, day=None, time_expression=None, retained=None, date_only=False,retained_end_date=None):
+    """Source-grounded expressions; retained evidence is server-owned only."""
+    validate_calendar_claims(message, reference)
+    if day:
+        base = resolve(message, reference, day=day)
+    elif retained:
+        base = dict(retained)
+    else:
+        raise TemporalClarification('MISSING_DATE')
+    if date_only:
+        return {k:v for k,v in base.items() if k in ('date','weekday','display_date','reference_at','timezone')}
+    if not time_expression:
+        if all(k in base for k in ('start_time','end_time')): return base
+        raise TemporalClarification('MISSING_TIME_RANGE')
+    expression = exact_span(message, time_expression).strip()
+    match = re.fullmatch(r'(?:בין |between |from )?(.+?)\s+(?:עד|until|to|and)\s+(.+)', expression)
+    if not match:
+        match = re.fullmatch(r'בין (.+?)\s+ל\s*(.+)', expression)
+    if not match:
+        match = re.fullmatch(r'(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})',expression)
+    if match:
+        first,last=match.groups()
+        source=message+'\n'+base['date']+('\n'+retained_end_date if retained_end_date else '')
+        return resolve(source, reference,day=base['date'],start=first,end=last,end_day=retained_end_date)
+    duration = re.fullmatch(r'(.+?) (?:החל מ|starting at )(.+)', expression)
+    if duration:
+        return resolve(message+'\n'+base['date'],reference,day=base['date'],start=duration[2],duration=duration[1])
+    raise TemporalClarification('INVALID_TIME_RANGE')

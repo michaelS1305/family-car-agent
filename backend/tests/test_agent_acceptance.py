@@ -107,7 +107,7 @@ class GroundingTests(unittest.TestCase):
                 tools.dispatch=dispatch
                 result=service.generate_agent_response('synthetic',SimpleNamespace(family_id=1,name='synthetic'),[],Mock(side_effect=AssertionError('no execution')),agent_tools=tools)
                 self.assertEqual(model.generate_content.call_count,1)
-                self.assertIn('רק לאחר',result)
+                self.assertEqual('אפשר לאשר בכרטיס.',result)
 
     def test_false_proposal_claim_requests_evidence_without_executing(self):
         from types import SimpleNamespace,ModuleType

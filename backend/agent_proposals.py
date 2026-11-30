@@ -74,6 +74,7 @@ def prepare(conn, user, request_id, arguments, temporal):
                 raise ProposalError('TIME_RANGE_REQUIRED')
             values.update(start_time=temporal['start_time'], end_time=temporal['end_time'])
         else:
+            if not temporal.get('date'): raise ProposalError('CALENDAR_DATE_REQUIRED')
             values['scheduled_date'] = temporal['date']
     if action == 'create_reservation' and not values.get('vehicle_ref'):
         vehicles = conn.execute('SELECT vehicle_ref FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id',
