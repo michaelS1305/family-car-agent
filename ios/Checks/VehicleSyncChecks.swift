@@ -513,5 +513,85 @@ private actor SyncSessionExchange: AuthTransport {
         await recovery.coordinator.receive(recovery.transport.finish(2, body: accepted))
         recovery.coordinator.fence()
         print("PASS: automatic cooldown retry, preserved event identity, logout fence and offline JWT refresh recovery")
+
+        // RETURN recovery uses a separate durable request, never a replacement event.
+        func rejectedReturn(code: String = "RETURN_OUTSIDE_HOME") async throws -> (SyncFixture, QueuedVehicleEvent) {
+            let f = try await fixture()
+            let take = try await f.take()
+            await f.coordinator.wake()
+            await f.coordinator.receive(f.transport.finish(1, body: accepted))
+            f.clock.addTimeInterval(10)
+            let event = try await f.queue.enqueueReturn(f.context, vehicle: take.vehicle, occurredAt: f.clock,
+                takeID: take.id, location: .init(latitude: 32, longitude: 34, accuracy: 10, measuredAt: f.clock))
+            await f.coordinator.wake()
+            await f.coordinator.receive(f.transport.finish(2, status: 409, body: "{\"detail\":{\"code\":\"\(code)\"}}"))
+            return (f, event)
+        }
+        func explicitReturn(_ f: SyncFixture, _ e: QueuedVehicleEvent) async throws {
+            f.clock.addTimeInterval(1)
+            let duplicate = try await f.queue.recordShortcut(f.context, vehicle: e.vehicle, kind: .returning,
+                time: f.clock, location: .init(latitude: 32.1, longitude: 34.1, accuracy: 10, measuredAt: f.clock))
+            precondition(duplicate == e)
+        }
+        let (rf, returning) = try await rejectedReturn()
+        let queued = try await rf.queue.enqueueTake(rf.context, vehicle: returning.vehicle, occurredAt: rf.clock.addingTimeInterval(1))
+        try await explicitReturn(rf, returning)
+        guard let initial = try await rf.queue.recovery(rf.context, event: returning.id) else { preconditionFailure() }
+        try await explicitReturn(rf, returning)
+        let repeated = try await rf.queue.recovery(rf.context, event: returning.id)
+        precondition(repeated?.id == initial.id && repeated?.payload == initial.payload)
+        let reopened = try VehicleEventQueue(directory: rf.root.appendingPathComponent("db"))
+        let durable = try await reopened.recovery(rf.context, event: returning.id)
+        precondition(durable?.payload == initial.payload)
+        let body = try JSONSerialization.jsonObject(with: initial.payload) as! [String: Any]
+        let originalBytes = try JSONSerialization.data(withJSONObject: body["original_return"]!, options: [.sortedKeys])
+        precondition(originalBytes == rf.transport.created[1].bytes)
+        await rf.coordinator.wake()
+        precondition(rf.transport.created.last!.request.url!.path.hasSuffix("/events/return/\(returning.id.uuidString)/recovery"))
+        let recoveryTask = rf.transport.created.last!.task
+        try rf.restoreCoordinator() // Existing task must be reattached, not duplicated.
+        await rf.coordinator.wake()
+        precondition(rf.transport.created.count == 3)
+        await rf.coordinator.receive(rf.transport.finish(recoveryTask.identifier, status: nil, failed: true))
+        rf.clock.addTimeInterval(180) // Server might have committed before timeout; replay even after expiry.
+        try rf.restoreCoordinator()
+        await rf.coordinator.wake()
+        precondition(rf.transport.created.count == 4 && rf.transport.created[3].bytes == initial.payload)
+        let receipt = "{\"kind\":\"accepted\",\"admission_outcome\":\"accepted\",\"recovery_outcome\":\"recovered\",\"event_id\":\"\(returning.id)\",\"recovery_id\":\"\(initial.id)\",\"verified_at\":\"2026-11-22T14:40:00+00:00\"}"
+        await rf.coordinator.receive(rf.transport.finish(4, body: receipt))
+        let rows = try await rf.queue.records(rf.context)
+        precondition(rows[1].event == returning && rows[1].state == .accepted && rows[2].event == queued)
+        precondition(rows.map { $0.event.sequence } == [1, 2, 3] && rf.transport.created.count == 5)
+        rf.coordinator.fence()
+
+        for code in ["RETURN_OUTSIDE_HOME", "RETURN_HOME_UNAVAILABLE", "RETURN_RECOVERY_VERIFICATION_EXPIRED",
+                     "RETURN_RECOVERY_ORDER_CONFLICT", "RETURN_RECOVERY_LEGACY_UNVERIFIED", "UNKNOWN"] {
+            let (f, e) = try await rejectedReturn()
+            try await explicitReturn(f, e)
+            let first = try await f.queue.recovery(f.context, event: e.id)!
+            await f.coordinator.wake()
+            await f.coordinator.receive(f.transport.finish(3, status: 409, body: "{\"detail\":{\"code\":\"\(code)\"}}"))
+            await f.coordinator.wake() // Never creates fresh evidence on its own.
+            precondition(f.transport.created.count == 3)
+            if ReturnRecoveryPolicy.renewable.contains(code) {
+                try await explicitReturn(f, e)
+                let next = try await f.queue.recovery(f.context, event: e.id)!
+                precondition(next.id != first.id && next.payload != first.payload)
+            } else {
+                do { try await explicitReturn(f, e); preconditionFailure("Unexpected eligibility") }
+                catch ShortcutQueueError.legacyReturn { precondition(code == "RETURN_RECOVERY_LEGACY_UNVERIFIED") }
+                catch ShortcutQueueError.recoveryBlocked { precondition(code != "RETURN_RECOVERY_LEGACY_UNVERIFIED") }
+            }
+            let saved = try await f.queue.records(f.context)
+            precondition(saved.count == 2 && saved[1].event == e && saved[1].state == .blocked)
+            f.coordinator.fence()
+        }
+        let (legacy, legacyEvent) = try await rejectedReturn(code: "UNKNOWN")
+        do { try await explicitReturn(legacy, legacyEvent); preconditionFailure("Legacy must not be inferred") }
+        catch ShortcutQueueError.legacyReturn {}
+        let legacyAttempt = try await legacy.queue.recovery(legacy.context, event: legacyEvent.id)
+        precondition(legacyAttempt == nil)
+        legacy.coordinator.fence()
+        print("PASS: RETURN recovery identity, restart, uncertain retry, expiry, refusal, legacy and queued TAKE")
     }
 }
