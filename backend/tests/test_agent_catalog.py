@@ -17,6 +17,35 @@ class AgentCatalogTests(unittest.TestCase):
         self.assertFalse(names & {'approve','execute','decision','create_reservation','delete_maintenance'})
     def test_catalog_matches_reviewed_sources(self):
         subprocess.run([sys.executable,str(Path(__file__).parents[1]/'tools/build_agent_support.py'),'--check'],check=True)
+    def test_equivalent_line_endings_produce_identical_complete_catalogs(self):
+        from tools import build_agent_support as builder
+        from unittest.mock import patch
+        original=Path.read_bytes
+        def source(path, ending):
+            raw=original(path)
+            return raw.replace(b'\r\n',b'\n').replace(b'\n',ending)
+        with patch.object(Path,'read_bytes',lambda path:source(path,b'\n')):
+            lf=builder.build()
+        with patch.object(Path,'read_bytes',lambda path:source(path,b'\r\n')):
+            crlf=builder.build()
+        self.assertEqual(lf,crlf)
+        import json
+        self.assertEqual(lf,json.loads(builder.DEST.read_text(encoding='utf-8')))
+
+    def test_meaningful_content_drift_is_still_detected(self):
+        from tools import build_agent_support as builder
+        from unittest.mock import patch
+        baseline=builder.build()
+        original=Path.read_bytes
+        def changed(path):
+            raw=original(path)
+            return raw+b'\n// changed support instructions\n' if path.name=='VehicleGuides.tsx' else raw
+        with patch.object(Path,'read_bytes',changed):
+            altered=builder.build()
+        self.assertNotEqual(baseline['sources']['VehicleGuides.tsx'],altered['sources']['VehicleGuides.tsx'])
+        self.assertNotEqual(baseline,altered)
+        self.assertEqual(baseline['items'],altered['items'])
+
     def test_support_is_bounded_and_only_owned_urls(self):
         for platform in (None,'ios','android'):
             result=lookup('אייפון חיבור רכב הזמנה',platform)

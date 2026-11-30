@@ -10,10 +10,17 @@ ROOT=Path(__file__).resolve().parents[2]
 DEST=ROOT/'backend/agent_support_catalog.json'
 EXCLUDED_PATHS={'/support/settings/iphone','/support/bookings/chat'}
 
+def normalize_source(raw):
+    # Normalize transport line endings only. Preserve all other content bytes,
+    # including BOM, spaces and trailing newlines, for meaningful drift detection.
+    return raw.replace(b'\r\n', b'\n').replace(b'\r', b'\n')
+
+
 def build():
     sources={};items=[]
     def read(name):
-        raw=(ROOT/'website/src'/name).read_bytes();sources[name]=hashlib.sha256(raw).hexdigest()
+        raw=normalize_source((ROOT/'website/src'/name).read_bytes())
+        sources[name]=hashlib.sha256(raw).hexdigest()
         return raw.decode('utf-8-sig')
     text=read('faqData.ts')
     match=re.fullmatch(r'\s*export const faqEntries = (\[.*\]) as const\s*',text,re.S)
