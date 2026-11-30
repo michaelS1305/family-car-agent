@@ -123,4 +123,77 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn('stage=unknown',logs.output[0])
         self.assertNotIn('Authorization',logs.output[0])
 
+
+class BudgetTests(unittest.TestCase):
+    def test_row_and_group_limits_fail_without_partial_results(self):
+        from unittest.mock import patch
+        from agent_analytics import AnalyticsLimit
+        row=dict(member_ref='a',member_name='a',started_at=NOW,ended_at=NOW+timedelta(hours=1))
+        with patch('agent_analytics.monotonic_time.monotonic',return_value=0):
+            for rows in ((row for _ in range(50001)), ({**row,'member_ref':str(i)} for i in range(501))):
+                with self.assertRaises(AnalyticsLimit): summarize(rows,NOW,NOW+timedelta(days=1),NOW)
+            self.assertEqual(len(summarize(({**row,'member_ref':str(i)} for i in range(500)),NOW,NOW+timedelta(days=1),NOW)['items']),500)
+
+    def test_deadline_crossed_inside_final_row_is_rejected(self):
+        from unittest.mock import patch
+        from agent_analytics import AnalyticsLimit
+        clock=[0]
+        class LateRow(dict):
+            def __getitem__(self,key):
+                clock[0]=3
+                return super().__getitem__(key)
+        row=LateRow(member_ref='a',member_name='a',started_at=NOW,ended_at=NOW+timedelta(hours=1))
+        with patch('agent_analytics.monotonic_time.monotonic',side_effect=lambda:clock[0]):
+            with self.assertRaises(AnalyticsLimit): summarize([row],NOW,NOW+timedelta(days=1),NOW)
+
+    def test_expired_budget_rejects_empty_results_and_free_slots(self):
+        from unittest.mock import patch
+        from agent_analytics import ProcessingBudget,AnalyticsLimit
+        with patch('agent_analytics.monotonic_time.monotonic',return_value=0):budget=ProcessingBudget()
+        with patch('agent_analytics.monotonic_time.monotonic',return_value=3):
+            with self.assertRaises(AnalyticsLimit):summarize([],NOW,NOW+timedelta(hours=1),NOW,budget=budget)
+            with self.assertRaises(AnalyticsLimit):free_slots(NOW,NOW+timedelta(hours=1),[],timedelta(minutes=1),budget=budget)
+
+    def test_free_slots_rejects_expiry_during_iteration(self):
+        from unittest.mock import patch
+        from agent_analytics import AnalyticsLimit
+        clock=[0]
+        def intervals():
+            yield NOW,NOW+timedelta(minutes=1)
+            clock[0]=3
+        with patch('agent_analytics.monotonic_time.monotonic',side_effect=lambda:clock[0]):
+            with self.assertRaises(AnalyticsLimit):free_slots(NOW,NOW+timedelta(hours=1),intervals(),timedelta(minutes=1))
+
+    def test_analytics_rejects_expiry_during_final_sort(self):
+        from unittest.mock import patch
+        from agent_analytics import AnalyticsLimit
+        clock=[0]
+        def late_sort(*args,**kwargs):
+            result=sorted(*args,**kwargs);clock[0]=3;return result
+        with patch('agent_analytics.monotonic_time.monotonic',side_effect=lambda:clock[0]), patch('agent_analytics.sorted',side_effect=late_sort,create=True):
+            with self.assertRaises(AnalyticsLimit):summarize([],NOW,NOW+timedelta(hours=1),NOW)
+
+    def test_availability_rejects_record_and_vehicle_overflow(self):
+        from unittest.mock import Mock,patch
+        from agent_analytics import AnalyticsLimit
+        from agent_proposals import ProposalError
+        from agent_reads import availability
+        arguments={'interval':{'start':NOW,'end':NOW+timedelta(hours=1)},'duration_minutes':10}
+        for cars,rows,error in [([None]*501,[],AnalyticsLimit),([], [None]*50001,ProposalError)]:
+            conn=Mock();conn.execute.side_effect=[Mock(fetchall=lambda:cars),Mock(fetchall=lambda:rows)]
+            with patch('agent_analytics.monotonic_time.monotonic',return_value=0):
+                with self.assertRaises(error):availability(conn,Mock(family_id=1),arguments)
+
+    def test_availability_checks_final_deadline_after_fetch(self):
+        from unittest.mock import Mock,patch
+        from agent_analytics import AnalyticsLimit
+        from agent_reads import availability
+        conn=Mock();clock=[0]
+        def execute(*args):
+            clock[0]=4
+            return Mock(fetchall=lambda:[])
+        conn.execute.side_effect=execute
+        with patch('agent_analytics.monotonic_time.monotonic',side_effect=lambda:clock[0]):
+            with self.assertRaises(AnalyticsLimit):availability(conn,Mock(family_id=1),{'interval':{'start':NOW,'end':NOW+timedelta(hours=1)},'duration_minutes':10})
+
 if __name__=='__main__': unittest.main()

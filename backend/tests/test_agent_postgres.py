@@ -362,4 +362,21 @@ class AgentPostgresTests(unittest.TestCase):
             self.assertEqual(client.post('/api/chat/agent/decisions',json={**body,'decision':'approve','user_id':999}).status_code,422)
             self.assertEqual(client.get('/api/chat/agent/proposals').status_code,200)
 
+
+    def test_committed_evidence_restricts_parent_deletion_and_survives_rollback(self):
+        p=self.propose();result=self.decide(p)
+        origin=self.conn.execute('SELECT origin_request_id FROM chat_action_proposals WHERE proposal_id=%s',(p['proposal_id'],)).fetchone()[0]
+        for table,column,value in [('chat_action_proposals','proposal_id',p['proposal_id']),('chat_requests','id',origin)]:
+            with self.assertRaises(self.pg.errors.ForeignKeyViolation):
+                with self.pg.connect(DSN) as conn:
+                    conn.execute('DELETE FROM '+table+' WHERE '+column+'=%s',(value,))
+            self.assertEqual(self.decide(p),result)
+        with self.assertRaises(RuntimeError):
+            with self.pg.connect(DSN) as conn:
+                conn.execute('DELETE FROM chat_tool_actions WHERE proposal_id=%s',(p['proposal_id'],))
+                conn.execute('DELETE FROM chat_requests WHERE id=%s',(origin,))
+                raise RuntimeError('rollback after explicit ledger cleanup')
+        self.assertEqual(self.decide(p),result)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],1)
+
 if __name__=='__main__':unittest.main()

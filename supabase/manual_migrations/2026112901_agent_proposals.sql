@@ -30,7 +30,9 @@ CREATE TABLE public.chat_context (
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY(user_id,family_id)
 );
-ALTER TABLE public.chat_tool_actions ADD COLUMN proposal_id uuid REFERENCES public.chat_action_proposals(proposal_id) ON DELETE CASCADE;
+-- Preserve committed evidence against direct proposal or indirect origin deletion.
+-- Authoritative account deletion explicitly removes ledgers before requests.
+ALTER TABLE public.chat_tool_actions ADD COLUMN proposal_id uuid REFERENCES public.chat_action_proposals(proposal_id) ON DELETE RESTRICT;
 CREATE UNIQUE INDEX chat_action_proposal_once ON public.chat_tool_actions(proposal_id) WHERE proposal_id IS NOT NULL;
 ALTER TABLE public.chat_tool_actions DROP CONSTRAINT chat_tool_actions_type_check;
 ALTER TABLE public.chat_tool_actions ADD CONSTRAINT chat_tool_actions_type_check CHECK (action_type IN

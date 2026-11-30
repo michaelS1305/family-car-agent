@@ -5,7 +5,7 @@ operations inspect the complete authorized range before claiming completeness.
 """
 from datetime import datetime, timedelta, timezone
 from agent_contracts import ReservationQuery, MaintenanceQuery, HistoryQuery, AnalyticsQuery, AvailabilityQuery
-from agent_analytics import summarize, validate_horizon, free_slots
+from agent_analytics import summarize, validate_horizon, free_slots, ProcessingBudget, AnalyticsLimit
 from agent_time import ZONE
 from agent_proposals import ProposalError
 
@@ -84,6 +84,7 @@ def maintenance(conn,user,arguments):
 
 
 def usage(conn,user,arguments,aggregate=False):
+    budget = ProcessingBudget() if aggregate else None
     q=(AnalyticsQuery if aggregate else HistoryQuery).model_validate(arguments)
     start,end=q.interval.start,q.interval.end
     if aggregate: validate_horizon(start,end)
@@ -109,15 +110,18 @@ def usage(conn,user,arguments,aggregate=False):
     # Server cursor streams all matching sessions; aggregate never sees a page-only sample.
     with conn.cursor(name='agent_analytics') as cursor:
         cursor.execute(sql,params)
-        return summarize((dict(zip(keys,row)) for row in cursor),start,end,as_of,q.group_by,q.bucket)
+        return summarize((dict(zip(keys,row)) for row in cursor),start,end,as_of,q.group_by,q.bucket,budget=budget)
 
 
 def availability(conn,user,arguments):
+    budget = ProcessingBudget()
     q=AvailabilityQuery.model_validate(arguments)
     start,end=q.interval.start,q.interval.end
     validate_horizon(start,end,days=30)
     cars=conn.execute('''SELECT id,vehicle_ref,display_name FROM vehicles WHERE family_id=%s AND retired_at IS NULL
-        AND (%s::uuid IS NULL OR vehicle_ref=%s) ORDER BY id''',(user.family_id,q.vehicle_ref,q.vehicle_ref)).fetchall()
+        AND (%s::uuid IS NULL OR vehicle_ref=%s) ORDER BY id LIMIT 501''',(user.family_id,q.vehicle_ref,q.vehicle_ref)).fetchall()
+    budget.check()
+    if len(cars)>500: raise AnalyticsLimit()
     local_start=start.astimezone(ZONE).replace(tzinfo=None);local_end=end.astimezone(ZONE).replace(tzinfo=None)
     rows=conn.execute('''SELECT r.vehicle_id,r.start_time,r.end_time FROM reservations r JOIN users u ON u.id=r.user_id
         WHERE u.family_id=%s AND r.status='active' AND r.start_time::timestamp<%s AND r.end_time::timestamp>%s LIMIT 50001''',
@@ -126,18 +130,25 @@ def availability(conn,user,arguments):
     occupied=[]
     if len(rows)>50000: raise ProposalError('COMPLETE_DATASET_LIMIT_EXCEEDED')
     for vehicle,a,b in rows:
+        budget.check()
         a,b=datetime.fromisoformat(a),datetime.fromisoformat(b)
         # Historical naive DST ambiguity cannot be silently treated as complete.
         occupied.append((vehicle,wall_instant(a.date(),a.time()),wall_instant(b.date(),b.time())))
     items=[]
     for identity,ref,name in cars:
-        intervals=[(a,b) for vehicle,a,b in occupied if vehicle is None or vehicle==identity]
-        slots=free_slots(start,end,intervals,timedelta(minutes=q.duration_minutes)) if q.duration_minutes else []
+        budget.check()
+        intervals=[]
+        for vehicle,a,b in occupied:
+            budget.check()
+            if vehicle is None or vehicle==identity: intervals.append((a,b))
+        slots=free_slots(start,end,intervals,timedelta(minutes=q.duration_minutes),budget=budget) if q.duration_minutes else []
         items.append({'vehicle_ref':str(ref),'name':name,'reservation_available':not intervals,
                       'free_intervals':[(a.isoformat(),b.isoformat()) for a,b in slots[:50]],
                       'alternatives_has_more':len(slots)>50})
-    return {'items':items,'complete':True,'scope':'scheduled_reservations_only',
+    result = {'items':items,'complete':True,'scope':'scheduled_reservations_only',
             'start':start.isoformat(),'end':end.isoformat(),'does_not_predict_physical_return':True}
+    budget.check()
+    return result
 
 
 def latest_usage(conn,user,vehicle_ref=None):

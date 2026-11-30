@@ -43,6 +43,8 @@ jobs:
           python3 -m pip install PyYAML==6.0.3
           python3 .github/test_component_scope.py
           python3 .github/check_workflows.py
+      - name: Verify reviewed support catalog
+        run: python3 backend/tools/build_agent_support.py --check
 
   web_validation:
     needs: scope

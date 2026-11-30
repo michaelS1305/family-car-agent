@@ -21,6 +21,10 @@ class ScopeTests(unittest.TestCase):
                                 ('website/src/Contact.tsx','web'), ('backend/tests/test_worker.py','backend')]:
             with self.subTest(path=path): self.assert_scope([path], [component], [component])
 
+    def test_support_sources_do_not_require_backend_or_mobile_builds(self):
+        for name in ('faqData.ts','BookingGuides.tsx','SettingsGuides.tsx','VehicleGuides.tsx'):
+            self.assert_scope(['website/src/'+name], ['web'], ['web'])
+
     def test_shared_api(self):
         self.assert_scope(['backend/auth.py'], ['backend','android','ios','web'], ['backend'])
         self.assert_scope(['backend/contact_api.py'], ['backend','web'], ['backend'])

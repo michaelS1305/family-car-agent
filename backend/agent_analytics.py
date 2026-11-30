@@ -33,17 +33,31 @@ class AnalyticsLimit(ValueError):
     code = 'COMPLETE_DATASET_LIMIT_EXCEEDED'
 
 
-def summarize(rows, start, end, as_of, group_by='member', bucket=None):
+class ProcessingBudget:
+    """Whole read-operation wall-clock budget; SQL statement timeout is separate."""
+    def __init__(self):
+        self.deadline = monotonic_time.monotonic() + 3
+
+    def check(self):
+        if monotonic_time.monotonic() >= self.deadline:
+            raise AnalyticsLimit()
+
+
+def summarize(rows, start, end, as_of, group_by='member', bucket=None, *, budget=None):
     validate_horizon(start,end)
-    deadline = monotonic_time.monotonic()+3
+    budget = budget or ProcessingBudget()
+    budget.check()
     groups = {}
     incomplete = 0
     def item(key, label, period):
+        budget.check()
+        if (key,period) not in groups and len(groups) >= 500: raise AnalyticsLimit()
         return groups.setdefault((key,period), {'ref':key,'name':label,'period':period,
             'usage_count':0,'completed_count':0,'completed_duration_seconds':0,
             'possession_seconds':0,'open_count':0,'provisional_seconds':0,'closure_reasons':{}})
     for index,row in enumerate(rows):
-        if index>=50000 or monotonic_time.monotonic()>deadline: raise AnalyticsLimit()
+        budget.check()
+        if index>=50000: raise AnalyticsLimit()
         began, ended = row['started_at'], row['ended_at']
         if not began or began.utcoffset() is None or (ended and (ended.utcoffset() is None or ended < began)):
             incomplete += 1
@@ -58,9 +72,11 @@ def summarize(rows, start, end, as_of, group_by='member', bucket=None):
             periods = []
             day = bucket_start(start.astimezone(ZONE).date(),bucket)
             while wall_instant(day,time()) < end:
+                budget.check()
                 periods.append(day)
                 day = next_bucket(day,bucket)
         for period in periods:
+            budget.check()
             low = max(start,wall_instant(period,time())) if period else start
             high = min(end,wall_instant(next_bucket(period,bucket),time())) if period else end
             started_here = low <= began < high
@@ -82,26 +98,42 @@ def summarize(rows, start, end, as_of, group_by='member', bucket=None):
     if len(groups)>500: raise AnalyticsLimit()
     results = list(groups.values())
     for out in results:
+        budget.check()
         count = out['completed_count']
         out['average_completed_seconds'] = out.pop('completed_duration_seconds')/count if count else None
     for period in {out['period'] for out in results}:
+        budget.check()
         selected = [out for out in results if out['period']==period]
         for metric in ('usage_count','possession_seconds'):
             values = sorted({out[metric] for out in selected},reverse=True)
-            for out in selected: out[metric+'_rank'] = values.index(out[metric])+1
-    return {'items':sorted(results,key=lambda out:(out['period'] or '',out['ref'])),
+            for out in selected:
+                budget.check()
+                out[metric+'_rank'] = values.index(out[metric])+1
+    result = {'items':sorted(results,key=lambda out:(out['period'] or '',out['ref'])),
             'as_of':as_of.isoformat(),'complete':incomplete==0,'invalid_sessions':incomplete,
             'measure':'recorded_possession_not_driving',
             'coverage':'Retained recorded sessions only; deleted or missing evidence cannot be reconstructed.'}
+    budget.check()
+    return result
 
 
-def free_slots(start,end,intervals,duration):
+def free_slots(start,end,intervals,duration, *, budget=None):
+    budget = budget or ProcessingBudget()
+    budget.check()
     validate_horizon(start,end,days=30)
     if duration <= timedelta() or duration > end-start: raise ValueError('INVALID_DURATION')
-    occupied = sorted((max(start,a),min(end,b)) for a,b in intervals if a < end and b > start)
+    occupied = []
+    for index,(a,b) in enumerate(intervals):
+        budget.check()
+        if index >= 50000: raise AnalyticsLimit()
+        if a < end and b > start: occupied.append((max(start,a),min(end,b)))
+    occupied.sort()
+    budget.check()
     free=[]; position=start
     for a,b in occupied:
+        budget.check()
         if a > position and a-position >= duration: free.append((position,a))
         position=max(position,b)
     if end-position >= duration: free.append((position,end))
+    budget.check()
     return free

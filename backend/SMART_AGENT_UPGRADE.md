@@ -219,3 +219,232 @@ reported as fixed by the agent changes.
 - `ios/Sources/FamilyCarAgent/Chat/ChatPendingDisk.swift`
 - `ios/Sources/FamilyCarAgent/Chat/ChatScreen.swift`
 - `supabase/manual_migrations/2026112901_agent_proposals.sql`
+
+## Focused pre-deployment review — 2026-11-30 (no live approval)
+
+Status: NOT READY for live migration/enablement pending approval of the focused
+corrections below. Only this document and read-only verification SQL changed.
+Application code and migration SQL are unchanged.
+
+### Confirmed findings and proposed corrections
+
+1. **High: completed-ledger deletion is not protected.** Migration lines 7/33
+   allow origin request -> proposal -> completed action cascade. A real PG17
+   transaction deleting either parent removed an existing completed ledger row;
+   each experiment rolled back. No normal age-based proposal/request deletion
+   job was found, so this is a demonstrated schema hazard, not a claim that
+   Production has already lost evidence. Request final_response may independently
+   recover some acknowledgments, but must not substitute for action evidence.
+   Minimal proposal: change the new ledger proposal FK to ON DELETE RESTRICT.
+   Retain origin CASCADE only if the ledger RESTRICT is verified to block its
+   transitive deletion. Existing authoritative account deletion already explicitly
+   deletes ledgers before requests (account_deletion.py:128-137). Test direct parent
+   deletion, lost response, concurrent deletion and the real deletion worker with
+   the new migration together. Do not add TTL deletion before retry semantics are approved.
+2. **Medium: processing limits are not a strict end-to-end budget.** The 50,001st
+   session and 501st aggregate group raise without returning partial output. The
+   group check occurs after accumulation; the three-second check is only between
+   input rows. A deterministic injected clock crossing the deadline inside the
+   last row still returned complete=True (full data, but budget violated). Period
+   expansion, ranking/serialization and availability processing lack final/shared
+   deadline checks. statement_timeout=5s is per SQL statement/FETCH, not a total
+   request deadline, and is set in _dispatch only. Propose early group-allocation
+   checks, inner-loop/final deadline checks, and bounded availability processing.
+   Preserve all-or-error results; never truncate aggregates and label them complete.
+3. **Medium: website-only CI does not enforce support drift.** The catalog unit
+   test invokes --check, but component_scope.py marks website-only changes as Web,
+   not Backend. Propose a small dependency-free --check invocation in existing
+   scope/policy validation (or exact source-path impact mapping), with regression
+   coverage. No workflow change made in this review.
+4. **Deployment prerequisite: actual SQL role is not established by source.**
+   database.py uses DATABASE_URL without SET ROLE. The migration comment naming
+   service_role is an intended role, not proof of the live login. Run the extended
+   read-only SQL using the Backend's actual session and separately as owner; never
+   share its DSN. RLS/no policies denies ordinary roles even with CRUD grants;
+   owner/superuser/BYPASSRLS can bypass. REVOKE on anon/authenticated/PUBLIC does
+   not revoke inherited/custom-role grants, and existing default grants to
+   service_role can leave extra TRUNCATE/REFERENCES/TRIGGER rights. Check effective
+   privileges, owner, memberships, defaults, column grants and policies before
+   deciding whether migration privilege hardening is necessary. No live role or
+   grant verification has been performed.
+
+### Exact retention behavior and proposed operating policy
+
+| Record | Current implemented behavior | Safe policy pending approval |
+|---|---|---|
+| Pending proposal | Exact 600-second validity; reads compute expiry; account-scoped bounded update marks expired, at most 50 per call; preparation also expires/supersedes prior pending | Expiry is not deletion |
+| Terminal proposal (all states) | No age-based deletion/retention TTL; retains arguments/snapshot/presentation | Retain while account/family exists; do not independently purge completed-action parents |
+| Structured context | One row per user/family, last 10 temporal references and 32 entity references; no time TTL; ordinary logout does not delete server context | Retain bounded current context until account/family deletion; optional future inactivity TTL needs explicit semantics |
+| Originating request | No age-based deletion job found; messages/results remain, including proposal recovery association | Keep with proposals and action evidence; no independent request TTL |
+| Decision request | Same request store, canonical decision and cached response retained without TTL | Keep for exact request-ID/payload acknowledgment, including when flag disabled |
+| Action ledger | No age-based deletion job found; unique request/proposal keys; current new FK can cascade-delete | Retain until authoritative account/family deletion; RESTRICT accidental parent deletion |
+
+Thus current retention is **indefinite while the account/family survives**, not
+10 minutes and not 180 days (180 days belongs to account deletion receipts).
+This has storage/privacy implications; no arbitrary finite TTL is proposed here
+because mobile pending delivery currently has no matching maximum retry horizon.
+Existing Gemini cleanup deletes expired capacity permits only. The account deletion
+worker fences identities, drains uncertain work, deletes actions/messages/requests,
+then users/family; new proposals/context cascade with those identities. Deleting a
+user intentionally ends their chat recovery rights. Logout and family switching
+are not authoritative account deletion. External operator SQL/cron jobs cannot be
+ruled out from this repository; owner must inspect applicable live jobs privately.
+
+### Legacy/mobile and mixed-version deployment
+
+- Updated Backend + enabled flag: even legacy /api/chat without agent_protocol
+  cannot execute model reservation mutations; dispatcher returns
+  STRUCTURED_CONFIRMATION_REQUIRED. Text confirmation is insufficient. Reads and
+  already committed-result replay remain available. Legacy UI cannot render the
+  new approval flow and must use a compatible application for upgraded chat writes.
+- Flag disabled: legacy chat keeps its old reservation mutation behavior; new
+  upgraded requests are rejected with 503. Exact already-completed upgraded
+  requests/decisions replay their cached response. Merely prepared, unexecuted
+  proposals cannot be newly approved while disabled.
+- Old workers cannot enforce the new flag/structured guard. A mixed old/new fleet
+  is NOT a safe enablement state. Deploy schema, deploy/drain every old API worker,
+  verify compatible versions/capabilities everywhere, then explicitly enable.
+  A single capabilities response is not fleet-wide proof. Disablement is not a
+  rollback to old binaries: retain compatible result readers and maintenance-ledger
+  understanding. Mobile keeps uncertain 404/422 delivery for recovery rather than
+  silently falling back to legacy writes. The flag is an initiation gate, not a
+  transactional emergency abort of work already in flight.
+- Two in-memory tests exercised actual process_chat_message/dispatch_mutation with
+  a mocked provider: enabled legacy made zero mutation calls; disabled made one.
+  No paid model requests or live server calls occurred.
+
+### PostgreSQL 17 and formerly skipped tests
+
+Actual PostgreSQL 17.11 (server_version_num 170011), existing local postgres:17
+image, disposable container fca-agent-review-pg17. Only loopback port 55479 was
+published; no host source/config directories or live credentials were mounted.
+Database/port/version/user verified before test SQL. The 22-test Smart Agent suite
+executed the exact repository migration against its synthetic predecessor schema.
+The test harness changed only the fixed socket transport to verified loopback in
+memory; production files and test source files were not changed. **22/22 passed**.
+This verifies PG17 compatibility, not live Supabase role/default-grant parity.
+The extended owner verification SQL ran in a read-only transaction: 18 result sets.
+
+The previous 29 skips were exactly the 23 AccountDeletionPostgresTests and six
+PostgresConcurrencyTests listed below. Their decorators require
+GEMINI_TEST_DATABASE_URL; it was unset during the earlier run. They require an
+isolated loopback PostgreSQL database named test_gemini, a test role allowed to
+create/drop per-test schemas, and pinned Backend dependencies. They reject remote
+hosts. A separate synthetic test_gemini database in the same disposable PG17
+instance was used now: **29/29 passed, zero skipped**. External Auth/provider
+responses are mocked; database transactions/locking are real. These legacy tests
+use their own fixtures; they do not prove the complete new-migration account
+worker integration identified above.
+
+Formerly skipped exact test IDs:
+- `test_account_deletion.AccountDeletionPostgresTests.test_ordinary_fk_safe_cleanup_and_preservation`
+- `test_account_deletion.AccountDeletionPostgresTests.test_successor_is_min_remaining_id`
+- `test_account_deletion.AccountDeletionPostgresTests.test_last_member_deletes_family_and_pending_other_join_state`
+- `test_account_deletion.AccountDeletionPostgresTests.test_deletion_preserves_unattributable_dormant_legacy_events`
+- `test_account_deletion.AccountDeletionPostgresTests.test_legacy_events_cannot_resurrect_driver_after_deletion`
+- `test_account_deletion.AccountDeletionPostgresTests.test_completed_history_does_not_pair_across_logical_reset`
+- `test_account_deletion.AccountDeletionPostgresTests.test_gemini_retention_blocks_all_cleanup`
+- `test_account_deletion.AccountDeletionPostgresTests.test_geocoding_retention_blocks_unmapped_deletion`
+- `test_account_deletion.AccountDeletionPostgresTests.test_rollback_keeps_creator_user_and_draining_job`
+- `test_account_deletion.AccountDeletionPostgresTests.test_duplicate_confirmation_and_concurrent_workers`
+- `test_account_deletion.AccountDeletionPostgresTests.test_concurrent_creator_and_successor_deletion`
+- `test_account_deletion.AccountDeletionPostgresTests.test_confirmation_waits_for_inflight_mutation_then_fences_continuation`
+- `test_account_deletion.AccountDeletionPostgresTests.test_shortcut_and_auth_only_paths_gated`
+- `test_account_deletion.AccountDeletionPostgresTests.test_auth_failure_retry_restart_and_absence_not_proxy_response`
+- `test_account_deletion.AccountDeletionPostgresTests.test_preview_consequences_are_server_derived`
+- `test_account_deletion.AccountDeletionPostgresTests.test_join_completion_races_last_member_cleanup_without_orphans`
+- `test_account_deletion.AccountDeletionPostgresTests.test_creator_operations_race_confirmation_with_consistent_lock_order`
+- `test_account_deletion.AccountDeletionPostgresTests.test_carplay_inflight_write_finishes_before_confirmation_then_is_erased`
+- `test_account_deletion.AccountDeletionPostgresTests.test_uncertain_extension_wins_over_cleanup_expiry_observation`
+- `test_account_deletion.AccountDeletionPostgresTests.test_gemini_finish_can_release_while_gated_and_no_new_admission`
+- `test_account_deletion.AccountDeletionPostgresTests.test_post_provider_chat_mutation_and_finalization_are_fenced`
+- `test_account_deletion.AccountDeletionPostgresTests.test_auth_http_is_outside_transaction_and_lost_response_is_recoverable`
+- `test_account_deletion.AccountDeletionPostgresTests.test_unmapped_stale_auth_is_gated_after_job_removed`
+- `test_gemini_capacity.PostgresConcurrencyTests.test_concurrent_admission_rate_no_rejected_rows`
+- `test_gemini_capacity.PostgresConcurrencyTests.test_concurrent_max_two_attempts_and_same_id_replay`
+- `test_gemini_capacity.PostgresConcurrencyTests.test_concurrent_finalization_only_after_third_mutation`
+- `test_gemini_capacity.PostgresConcurrencyTests.test_no_completed_action_cannot_start_fourth_attempt`
+- `test_gemini_capacity.PostgresConcurrencyTests.test_concurrent_permits_expiry_ownership_and_uncertainty`
+- `test_gemini_capacity.PostgresConcurrencyTests.test_cleanup_rechecks_expiry_after_concurrent_uncertain_retention`
+
+### Support maintenance and history inspection
+
+The local --check passed against all four source-file hashes. On a guide update:
+review changed FAQ/guide content, keep affected contradictory topics excluded,
+regenerate via backend/tools/build_agent_support.py, review the catalog diff and
+run --check plus catalog tests in the same change. Removing exclusions requires
+owner-reviewed replacement content; regeneration alone does not approve it.
+Website-only edits currently need this explicit manual check until the CI gap is
+corrected. Backend lookup uses the committed snapshot, not runtime website reads.
+
+All five local-only commits were inspected, including the original snapshot AND
+its revert, plus merge deltas (195 distinct changed blobs). No committed real
+credential, private key, environment file, local database or sensitive log was
+identified. Three scanner matches were reviewed: a repeated-character synthetic
+Maps key already in remote CI fixtures, a secret-variable expression (not its
+value), and a private-key header assertion (not key material). This is a focused
+content/pattern review, not a mathematical guarantee that arbitrary text cannot
+encode a secret. The revert does not erase its parent's content. The protected
+.git/consolidation-20261130 archive is outside Git's tracked trees and was not
+staged; do not publish that archive.
+
+No push, commit, deployment, live SQL, release build or paid Gemini call occurred.
+Approval is requested for the ledger FK safeguard, strict processing-budget
+correction, and website-source drift CI coverage before implementation.
+
+## Approved corrections implemented — 2026-11-30
+
+This section supersedes the three open correction findings above. No live approval
+is implied. Retention until applicable account/family deletion is owner-approved;
+structured context remains bounded without a separate TTL and proposal validity
+remains exactly 600 seconds. Security/privacy retention review is still deferred.
+
+- Corrected the not-yet-live migration: ledger -> proposal is ON DELETE RESTRICT.
+  Origin request -> proposal stays CASCADE, but cannot transitively erase committed
+  ledger evidence. Existing account deletion explicitly deletes ledger rows first.
+  Tests cover direct/indirect refusal, rollback, subsequent committed-action replay,
+  and the actual deletion worker for a member and last family member. Other member
+  evidence survives. No schema/data repair or new orphan-permitting FK was added.
+- Shared monotonic ProcessingBudget starts at the aggregate/availability read,
+  includes fetching, and expires at >=3 seconds. Checks occur in record, bucket,
+  group creation, rank, vehicle/interval/free-slot loops and immediately before
+  returning the completed result. Group 501 is rejected before allocation. Reads
+  reject more than 50,000 records; availability also rejects more than 500 vehicle
+  output groups. Existing explicit alternatives_has_more behavior is unchanged.
+  Timeout/limit failures never return a partial aggregate as complete.
+- The unchanged five-second PostgreSQL statement_timeout applies individually to
+  SQL statements/FETCH. The three-second read budget is cooperative: it cannot
+  interrupt a blocked SQL call or native sort instantly, but rejects the result at
+  the next check and before return. It is not a three-second HTTP response SLA.
+- Existing Web CI scope now runs the dependency-free catalog --check, including
+  website-only changes. No new workflow, website content change, Backend/mobile
+  scope expansion, signing change or automatic upload was added. Scope regression
+  tests explicitly keep the four guide/FAQ paths Web-only. All scope failures feed
+  the existing required check.
+
+Verification after corrections:
+- PostgreSQL 17.11, isolated loopback Docker instance, synthetic data only: 23/23
+  dedicated Smart Agent tests passed against the corrected migration (Unix socket
+  test transport adapted to verified loopback in memory, test source unchanged).
+- 31/31 real PostgreSQL deletion/capacity tests passed: all previously skipped 29
+  plus two new tests using the actual deletion orchestration and new migration in
+  each isolated test schema (namespace substitution only). External Auth mocked.
+- 101/101 focused Backend tests passed, including seven new limit/deadline tests.
+- 18/18 component scope tests and 23/23 workflow policy tests passed in WSL.
+  Initial Windows execution could not initialize the temporary Git fixture and
+  execute Bash correctly; no failing assertions were weakened, Linux rerun passed.
+- Support catalog --check, Python syntax and git diff --check passed.
+
+Changed files for this correction checkpoint (including preceding approved review
+SQL/documentation): .github/check_workflows.py, .github/test_component_scope.py,
+.github/workflows/web.yml, backend/AGENT_MIGRATION_VERIFICATION.sql,
+backend/SMART_AGENT_UPGRADE.md, backend/agent_analytics.py, backend/agent_reads.py,
+backend/tests/test_agent_foundation.py, backend/tests/test_agent_postgres.py,
+backend/tests/test_agent_deletion.py, and
+supabase/manual_migrations/2026112901_agent_proposals.sql.
+
+Remaining release gates: actual Backend role/effective grants verification by the
+owner, fleet-wide compatible Backend deployment before enabling the feature,
+Apple/device acceptance and separately approved paid model evaluation. No mobile
+code changed in this correction and no mobile/release build was triggered. The
+feature remains disabled by default. Local checkpoint only; no push or live action.
