@@ -41,21 +41,27 @@ REASONS=REASONS | {'TARGET_CHANGED'}
 
 def decision(stage, code=None, count=None):
     bucket='none' if count==0 else 'one' if count==1 else 'multiple' if type(count) is int and 1<count<=500 else 'limit' if type(count) is int else 'unknown'
-    logger.info('operation=agent_decision stage=%s reason=%s candidates=%s',
-                stage if stage in {'temporal','candidates','continuation','terminal'} else 'unknown',
-                code if code in REASONS else 'UNCLASSIFIED',bucket)
+    try:
+        logger.info('operation=agent_decision stage=%s reason=%s candidates=%s',
+                    stage if stage in {'temporal','candidates','continuation','terminal'} else 'unknown',
+                    code if code in REASONS else 'UNCLASSIFIED',bucket)
+    except Exception:
+        pass
 
 
-def validation(stage, field, expected, value, reason):
+def validation(stage, field, expected, value, reason, *, present=True):
     """Only finite categories; neither values nor unknown field names are emitted."""
     fields={'vehicle','target','target_date_expression','description','date_expression',
             'time_expression','end_date_expression','continue_pending'}
     actual={str:'string',bool:'boolean',dict:'object',list:'array',int:'number',float:'number',type(None):'null'}.get(type(value),'other')
-    shape='null' if value is None else 'empty' if type(value) is str and not value.strip() else 'oversized' if type(value) is str and len(value)>500 else 'present'
-    logger.info('operation=agent_validation stage=%s field=%s expected=%s actual=%s shape=%s reason=%s',
-                stage if stage in {'shape','grounding','temporal','candidates','continuation'} else 'unknown',
-                field if field in fields else 'unknown', expected if expected in {'string','boolean','object'} else 'unknown',
-                actual,shape,reason if reason in {'unknown_field','type','source_mismatch','normalization_mismatch','stale_context','invalid_continuation'} else 'unknown')
+    shape='omitted' if not present else 'null' if value is None else 'empty' if type(value) is str and not value.strip() else 'oversized' if type(value) is str and len(value)>500 else 'present'
+    try:
+        logger.info('operation=agent_validation stage=%s field=%s expected=%s actual=%s shape=%s reason=%s',
+                    stage if stage in {'shape','grounding','temporal','candidates','continuation'} else 'unknown',
+                    field if field in fields else 'unknown', expected if expected in {'string','boolean','object'} else 'unknown',
+                    actual,shape,reason if reason in {'unknown_field','type','source_mismatch','normalization_mismatch','stale_context','invalid_continuation','optional','missing'} else 'unknown')
+    except Exception:
+        pass
 
 def failure_reason(error):
     if isinstance(error,KeyError): return 'APPLICATION_MISSING_FIELD'

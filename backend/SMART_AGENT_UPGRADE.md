@@ -1,3 +1,385 @@
+# Final evidence-driven acceptance report — 2026-12-01
+
+This is the current implementation/verification state; it supersedes the historical sections below. Local review only. No publication or deployment is authorized by this report.
+
+## Evidence and checkpoints
+
+- Original baseline: `b58e48397611143ab91d2e050f403e4def91575e`.
+- Tests-only checkpoint: `8423d08ec3710a6e98a07ad96731f7bb873d2e6c`.
+- Implementation checkpoint: `8b9238020208654de5731f825b0056aa14e46977`.
+- Captured continuation correction: `c32fa9ad7ec2e42350f0484d781551c23f0d6fe3`.
+- Captured AM/PM correction: `bd6d7499b5fbf2dedc59d31c7b449c2d2e548f53`.
+- Final documentation/diagnostic-test checkpoint is the commit containing this section (obtain its exact SHA with `git rev-parse HEAD`).
+- Original diagnostic files remain unchanged. Protected consolidated evidence: `C:\Projects\family-bot-agent\.git\agent-correction-final-summary.json`.
+- Frozen fixture SHA-256: `e166fa5d1b38a105ee0d3485094892cd3490cd79d16e07ad9eb68eeb4e8a7225`.
+- Tests-only test-file SHA-256: `d92669d854b021f2e69f767c6c8f844f8e465dfcc86cfd0acba64ccd335ad806`.
+- The only change to that frozen test file is its clock patch target: `reservation_rules.local_now` replaces the unused `agent_proposals.local_now`. No captured argument, expected product assertion, test removal or skip changed. This makes historical fixture dates stable on later days.
+
+Baseline proof: A/B/D/E/G failed **PROPOSAL_PERSISTED** assertions; C/F/H passed. Twelve initial failures also included the independent matching/maqaf/context/read/UI regressions; the separately run malformed-response assertion failed as well. The tests-only checkpoint intentionally contains those failures.
+
+## Captured A–H before/after
+
+All rows now persist the correct pending proposal with unchanged product rows and no action-ledger execution. Historical secondary repair calls are preserved in the JSON fixture but are not forced after a correct first-call terminal result.
+
+| Case | Actual first provider arguments | Baseline | Corrected requirement |
+|---|---|---|---|
+| A | `{"target": "החלפת שמן", "vehicle": "יונדאי"}` | Fail | Complete existing maintenance, no new date/time |
+| B | `{"time_expression": "17:00 ל 19:00", "date_expression": "02/12/2026", "vehicle": "יונדאי"}` | Fail | 02/12/2026 17:00–19:00 |
+| C | `{"target_date_expression": "מחר"}` | Pass | Cancel unique owned reservation tomorrow |
+| D | `{"time_expression": "17:00-19:00", "date_expression": "מחר"}` | Fail | Tomorrow 17:00–19:00; sole vehicle |
+| E | `{"target": "החלפת שמן", "vehicle": "יונדאי", "date_expression": "יום שני הקרוב"}` | Fail | Existing maintenance moved to 07/12/2026; title preserved |
+| F | `{"target": "החלפת השמן", "vehicle": "יונדאי"}` | Pass | Delete existing maintenance, no new date/time |
+| G | `{"time_expression": "8 עד 10 בערב", "date_expression": "מחר"}` | Fail | Existing tomorrow reservation changed to 20:00–22:00; identity/date preserved |
+| H | `{"description": "החלפת שמן", "date_expression": "06/12/2026", "vehicle": "יונדאי"}` | Pass | New maintenance 06/12/2026; date only |
+
+## Source integration and safety
+
+- `backend/agent_evidence.py`: bounded spans, pairwise supported Hebrew prefixes, deterministic date/interval equivalence returning original source. Numeric model values cannot override source hours. New descriptions remain literal. Unsupported/ambiguous input fails explicitly.
+- `backend/agent_workflow.py:92`: field-specific grounding and retained provenance. Invalid replacement fields are removed; trustworthy fields survive. `:150` handles same-action continuation, original date reference, scoped entity selection and current target snapshots. Generic cancellation qualifiers are parsed separately; target ownership is still server-controlled.
+- `backend/agent_time.py:248`: range separators, Unicode whitespace/maqaf and AM/PM endpoints; existing Jerusalem clock, DST and overnight guards remain authoritative.
+- `backend/agent_runtime.py`: bounded natural maintenance selector resolution and current-request/current-action read evidence. Current rows and label hashes are rechecked; stale/cross-request references cannot substitute selectors. Generic sole-vehicle selection is an independent product default, not trust in a read name.
+- `backend/agent_response.py:12`: malformed preparation cannot become an unrelated model-authored question. `agent_diagnostics.py` emits fixed field/type/shape/stage/reason and candidate buckets, and logging failures cannot change business decisions.
+- `ios/Sources/FamilyCarAgent/Chat/ChatScreen.swift:145`: approval foreground explicitly uses the existing `onPrimaryAction` token. No other mobile behavior/layout changes.
+- Authentication, account/family scoping, creator restrictions, owned reservations, structured approval, immutable proposal evidence, 600-second expiry, single pending proposal, execution revalidation, transaction/ledger atomicity, RESTRICT retention and deletion fencing remain unchanged and regression-covered.
+- No schema or external configuration change is required. `SMART_AGENT_ENABLED` default remains false. No live flag was changed.
+
+## Actual paid attempts (all disclosed)
+
+All requests used actual application orchestration, Gemini 3.1 Flash-Lite, google-genai 2.17.0 and isolated synthetic PG17 state. No paid proposal was approved. Successful preparation did not modify reservations or maintenance. Latencies below are provider-call totals, not Production or physical-device latency.
+
+| Case | Result | Calls | Input/output tokens | Provider ms | New reservation ILS |
+|---|---|---:|---:|---:|---:|
+| cancel_reservation | Pass | 1 | 2396/23 | 738 | 0.048354 |
+| complete_maintenance | Pass | 1 | 2406/30 | 1018 | 0.048446 |
+| I | Failed, preserved and corrected | 2 | 5035/68 | 2496 | 0.098064 |
+| I2 | Failed, preserved and corrected | 2 | 5038/69 | 2024 | 0.098064 |
+| I3 | Pass | 1 | 2626/33 | 1071 | 0.049436 |
+| J | Pass | 1 | 2419/39 | 919 | 0.048542 |
+| L | Pass | 1 | 2407/36 | 957 | 0.048372 |
+| create_maintenance | Pass | 1 | 2414/47 | 1335 | 0.048436 |
+| create_reservation | Pass | 1 | 2402/39 | 1248 | 0.048410 |
+| delete_maintenance | Pass | 1 | 2400/30 | 1141 | 0.048398 |
+| explicit_reservation | Pass | 1 | 2421/56 | 1242 | 0.048432 |
+| update_maintenance | Pass | 1 | 2409/41 | 1036 | 0.048488 |
+| update_reservation | Pass | 1 | 2404/47 | 1117 | 0.048422 |
+
+All seven mutation types and the explicit reservation variant passed in one call at `8b92380`. Later code corrections were confined to the newly observed continuation and AM/PM representation gaps; final deterministic tests replay all eight frozen mutations unchanged. No later unresolved mutation failure is being hidden by an earlier success.
+Case I first failed when Gemini repeated tomorrow and omitted the continuation flag; I2 exposed normalized `6:00 PM - 8:00 PM`. Both actual payloads were preserved, reproduced and tested before correction. I3 verified the real follow-up after the already-successful first turn was seeded through actual Backend dispatch (not another paid first turn). The full two-turn real sequence was not repeated after the final parser fix.
+J conflict alternatives and L weekday/date contradiction passed real-provider verification. K support follow-up and M permission/topic switching remain deterministic-only in this round because the remaining safe budget was insufficient. No attempt was refunded or silently repeated.
+
+### Exact synthetic messages and SDK-returned payloads
+
+**cancel_reservation** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תבטל את ההזמנה שלי למחר
+
+```json
+[
+  {
+    "name": "prepare_cancel_reservation",
+    "args": {
+      "target_date_expression": "מחר"
+    }
+  }
+]
+```
+
+**complete_maintenance** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תסמן את טיפול החלפת השמן של היונדאי כטיפול שבוצע
+
+```json
+[
+  {
+    "name": "prepare_complete_maintenance",
+    "args": {
+      "target": "החלפת שמן",
+      "vehicle": "יונדאי"
+    }
+  }
+]
+```
+
+**I** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תזמין לי את הרכב מחר
+- משש עד שמונה בערב
+
+```json
+[
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "date_expression": "2026-12-02"
+    }
+  },
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "date_expression": "מחר",
+      "time_expression": "18:00-20:00"
+    }
+  }
+]
+```
+
+**I2** — source `c32fa9ad7ec2e42350f0484d781551c23f0d6fe3`
+
+- תזמין לי את הרכב מחר
+- משש עד שמונה בערב
+
+```json
+[
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "date_expression": "מחר"
+    }
+  },
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "time_expression": "6:00 PM - 8:00 PM",
+      "date_expression": "2026-12-02"
+    }
+  }
+]
+```
+
+**I3** — source `bd6d7499b5fbf2dedc59d31c7b449c2d2e548f53`
+
+- משש עד שמונה בערב
+
+```json
+[
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "continue_pending": true,
+      "time_expression": "משש עד שמונה בערב"
+    }
+  }
+]
+```
+
+**J** — source `bd6d7499b5fbf2dedc59d31c7b449c2d2e548f53`
+
+- אני צריך את הרכב מחר לשעתיים החל מחמש בערב, אם הוא תפוס תציע לי שעות חלופיות
+
+```json
+[
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "date_expression": "מחר",
+      "time_expression": "17:00-19:00"
+    }
+  }
+]
+```
+
+**L** — source `bd6d7499b5fbf2dedc59d31c7b449c2d2e548f53`
+
+- הוסף טיפול ביום חמישי, 06/12/2026
+
+```json
+[
+  {
+    "name": "prepare_create_maintenance",
+    "args": {
+      "description": "טיפול",
+      "date_expression": "06/12/2026"
+    }
+  }
+]
+```
+
+**create_maintenance** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תוסיף לי טיפול החלפת שמן ליונדאי בתאריך 06/12/2026
+
+```json
+[
+  {
+    "name": "prepare_create_maintenance",
+    "args": {
+      "description": "החלפת שמן",
+      "date_expression": "06/12/2026",
+      "vehicle": "יונדאי"
+    }
+  }
+]
+```
+
+**create_reservation** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תזמין לי את הרכב למחר בין חמש לשבע בערב
+
+```json
+[
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "date_expression": "מחר",
+      "time_expression": "17:00-19:00"
+    }
+  }
+]
+```
+
+**delete_maintenance** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תמחק את טיפול החלפת השמן של היונדאי
+
+```json
+[
+  {
+    "name": "prepare_delete_maintenance",
+    "args": {
+      "vehicle": "יונדאי",
+      "target": "החלפת שמן"
+    }
+  }
+]
+```
+
+**explicit_reservation** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תזמין לי את היונדאי בתאריך 02/12/2026 בין 17:00 ל 19:00
+
+```json
+[
+  {
+    "name": "prepare_create_reservation",
+    "args": {
+      "date_expression": "02/12/2026",
+      "time_expression": "17:00 עד 19:00",
+      "vehicle": "יונדאי"
+    }
+  }
+]
+```
+
+**update_maintenance** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תשנה את התאריך של טיפול החלפת השמן של היונדאי ליום שני הקרוב
+
+```json
+[
+  {
+    "name": "prepare_update_maintenance",
+    "args": {
+      "target": "החלפת שמן",
+      "date_expression": "יום שני הקרוב",
+      "vehicle": "יונדאי"
+    }
+  }
+]
+```
+
+**update_reservation** — source `8b9238020208654de5731f825b0056aa14e46977`
+
+- תשנה את ההזמנה שלי למחר לשמונה עד עשר בערב
+
+```json
+[
+  {
+    "name": "prepare_update_reservation",
+    "args": {
+      "date_expression": "2026-12-02",
+      "time_expression": "20:00-22:00"
+    }
+  }
+]
+```
+
+## Budget
+
+- Original cumulative reservation: **1.767540 ILS** (including the owner-approved 1 ILS prior allocation, not an invoice).
+- New calls: **15**, input **36,777**, output **558** tokens; thinking/cache fields absent and remain unknown, no cache discount assumed.
+- New estimated token cost: **USD 0.01003125 / ILS 0.032671781250**, not a provider invoice.
+- New conservative reservations: **0.729864 ILS**; cumulative **2.497404 ILS**; safe remaining **0.002596 ILS**.
+- Conditional extension actually needed: **0.497404 ILS**, recorded per call in `approved_extensions` in the SAME ledger. Original allowance was insufficient after the first four mandatory checks. Each extension recorded the named case and exact required ceiling; absolute 2.50 ILS was never exceeded.
+- Ledger: `C:\Projects\family-bot-agent\.git\agent-evaluation-budget.sqlite3`. No reset/refund/replacement.
+- Rates verified 2026-12-01: [official Gemini pricing](https://aistudio.google.com/docs/pricing), input $0.25/output $1.50 per million; [BOI](https://www.boi.org.il/en/economic-roles/financial-markets/exchange-rates/) USD 3.2570 ILS. Reservations retain FX 4, 2× margin, 48,000 input-byte bound, 2,048 output-token bound, 30-second timeout and one network attempt.
+
+## Verification results and limits
+
+- Existing Smart Agent PostgreSQL: **39 passed, 0 failed, 0 skipped**; exact migration applied only to disposable PostgreSQL 17.11. All seven execution paths, approval/idempotency, concurrent approval, rollback, lost response, expiry, disabled recovery, deletion locks and ledger retention covered.
+- Final expanded frozen/security/conversation suite: **47 passed, 0 failed, 0 skipped** (46 before the final logging-transport test). Frozen cases are included, not counted again.
+- Existing Backend unit suites: **75 passed**. Final combined unit invocation: **80 passed**, including five checks already counted in the expanded suite; do not add those five twice.
+- Existing account-deletion + RETURN reconciliation PostgreSQL: **26 passed**, including the two deletion tests initially skipped in the unit-only run.
+- Authentication/RETURN/Recovery/API/projection regressions: **83 passed**.
+- Native Push offline runner: **157 discovered, 77 passed, 80 database-dependent skipped**. No claim that those 80 ran. Initial restricted-process invocation stalled; privileged local retry with a hard timeout completed, retaining its explicit external-I/O prohibition.
+- Android Chat: **25 passed**, actual offline Gradle/Robolectric; no APK, signing or release build.
+- Swift Chat: **80 checks passed**. Real SQLite queue and synchronization suites passed, including migration, account isolation, sequence/causality, process-crash recovery, Recovery/Reconciliation and session metadata. Native RETURN: **23 acquisition scenarios**, permission/diagnostic checks and **5 companion tests passed**.
+- Support catalog drift, Chat resources, Python compilation and `git diff --check` passed. No website content changed.
+- The original physical reports are historical observations; their exact provider arguments were never captured. This round does not retroactively prove those historical payloads.
+- No Xcode compilation, signed artifact, real iPhone/Android visual test or live Backend deployment occurred. SQLite suite notes that a total durable fence-write failure cannot be inferred after a fresh process; this pre-existing limitation was not changed.
+- Initial test-invocation issues (restricted loopback, Windows text encoding, required test DB name) were corrected without weakening guards. The frozen test harness clock target correction is documented above.
+
+## AGENT-01–60 traceability
+
+Grouped root causes do not mean 60 independent defects. Every finding remains represented.
+
+| Findings | Status | Evidence / remaining gate |
+|---|---|---|
+| AGENT-01, AGENT-55, AGENT-56 | Corrected and independently verified | A/B/D/E/G captured failures now pass; seven real-provider mutations succeed. |
+| AGENT-06, AGENT-25, AGENT-30, AGENT-44 | Previously resolved and regression-protected | Maintenance creation positive control H remains successful. |
+| AGENT-48, AGENT-50, AGENT-51, AGENT-53 | Corrected and independently verified | Existing maintenance targets resolve without requesting new hours; A/E/F and paid checks. |
+| AGENT-02, AGENT-03, AGENT-26 | Previously resolved and regression-protected | Structured approval only; actual PG execution/idempotency and mobile Chat checks. |
+| AGENT-09, AGENT-17, AGENT-22, AGENT-49, AGENT-52, AGENT-57 | Corrected and independently verified | Malformed output, stale context and continuation have Backend-owned responses; no invented missing-vehicle question. |
+| AGENT-04, AGENT-07, AGENT-10, AGENT-27, AGENT-28, AGENT-54 | Historical cause unproven, relevant behavior protected | Existing response redaction/rendering regressions; no reconstruction of historical provider arguments. |
+| AGENT-05, AGENT-37 | Corrected and independently verified | Allowlisted validation/field/type/shape/reason, candidate buckets and terminal diagnostics; no raw values. |
+| AGENT-08 | Confirmed mechanism corrected; physical acceptance pending | Role-specific permission wording tested locally; no paid permission case remained affordable. |
+| AGENT-11, AGENT-12, AGENT-13, AGENT-14, AGENT-15, AGENT-38, AGENT-39 | Previously resolved and regression-protected | Approved catalog, Bluetooth follow-up, descriptive Support Center link, exclusions and drift check; K real-provider follow-up unverified. |
+| AGENT-16, AGENT-35 | Corrected and independently verified | Natural read selector path; seven mutations terminate in one model call without repair reads. |
+| AGENT-18, AGENT-20 | Previously resolved and regression-protected | Contradictory weekday/date remains explicit; deterministic and real L pass. |
+| AGENT-19, AGENT-21, AGENT-32, AGENT-41, AGENT-45, AGENT-58 | Corrected and independently verified | Hebrew ranges, maqaf, numeric/AM-PM equivalence, date-only semantics and existing DST guards. |
+| AGENT-40 | Previously resolved and regression-protected | Sole active vehicle resolved server-side; multiple vehicles remain ambiguous. |
+| AGENT-42, AGENT-43 | Corrected and independently verified | Verified partial context retained; two newly captured continuation failures fixed and deterministic replay passes; real follow-up passes. |
+| AGENT-23, AGENT-24, AGENT-46, AGENT-47 | Previously resolved and regression-protected | Complete conflict checks and duration-matched alternatives; J verified locally and with real provider. |
+| AGENT-29, AGENT-31 | Previously resolved and regression-protected | Timeline/card position unchanged; Android/Swift Chat tests pass; physical visual acceptance still required. |
+| AGENT-33, AGENT-34, AGENT-36 | Corrected and independently verified | Measured one-call successful mutations; existing provider bounds/zero-model approval paths preserved. |
+| AGENT-59 | Confirmed mechanism corrected; physical acceptance pending | Explicit onPrimaryAction label color, static pairing test; no physical visual claim. |
+| AGENT-60 | Corrected and independently verified | Generic reservation noun and independently resolved temporal qualifiers no longer filter as vehicle names; C and additional PG tests. |
+
+## Exact changed files
+
+- `backend/SMART_AGENT_UPGRADE.md`
+- `backend/agent_diagnostics.py`
+- `backend/agent_evidence.py`
+- `backend/agent_response.py`
+- `backend/agent_runtime.py`
+- `backend/agent_time.py`
+- `backend/agent_workflow.py`
+- `backend/tests/agent_provider_regressions.json`
+- `backend/tests/test_agent_evidence_security.py`
+- `backend/tests/test_agent_postgres.py`
+- `backend/tests/test_agent_provider_regressions.py`
+- `ios/Sources/FamilyCarAgent/Chat/ChatScreen.swift`
+
+## Original evidence hash verification
+
+| Evidence file | SHA-256 |
+|---|---|
+| `agent-case-a-evidence.json` | `cbed9a40d5c80e5e614a2bfe2af944c13e6a04d10a44b50301d5b84ec6784178` |
+| `agent-case-b-evidence.json` | `d3d09343b0644de0b4db7399a7fead53fce499e6de2343a1cebb94ac27ac2afb` |
+| `agent-case-c-evidence.json` | `8f1cded6db80c05514ec527abd46f3e0d39d2d38186cb07cc17c50d501a7b16b` |
+| `agent-case-d-evidence.json` | `b5395fe37ac67bdbe522ae342ce1fb8a25cbf1996f889466dcc80a7f7ed9fc59` |
+| `agent-case-e-evidence.json` | `13c4419234db001dfcd44da9f5bc3a6b81f19c53349f5a84ddec06a4981ea17c` |
+| `agent-case-f-evidence.json` | `97cf05d69f0f8d7a5b731220fd82a3541be8e1ca90e9f2aad4bbba6a7270f862` |
+| `agent-case-g-evidence.json` | `179c5ac4a35818f97c88900cbeac4ee69e248c65c7adcf9d22d9f792bb3440d3` |
+| `agent-case-h-evidence.json` | `8da0f9ecbda4f6227e9c7653a75edd6c979c8b29c8229ac4e3770f7c77d82548` |
+| `agent-cases-im-local-evidence.json` | `63c7eb06c32d1a571b042e10e51e605c36a495bee3025686bfa7defe0c88212e` |
+| `agent-final-boundary-evidence.json` | `d7168466e7c0de2ab08d9db632f07a50a364daed42dab1d48241b87b5146f94a` |
+| `agent-cases-abcd-summary.json` | `119dbe2961562244670a5ee147867ba8d3024f98a2ab1d74a8b5771bd9e53056` |
+
+## Review/release assessment
+
+Local implementation and mandatory seven-operation real-model acceptance are complete. Ready for owner review of the local checkpoints, not an assertion of full release readiness. Subsequent explicit approval is required for push/CI, full Xcode compilation, signed Development artifacts, manual Development Backend deployment and physical acceptance. K/M real-provider checks need additional budget authorization; physical approval-label appearance remains unverified. No new migration is needed. No main/Production changes, live database access, push, CI/CD, deployment or paid calls beyond the approved cap occurred.
+
+---
 # Evidence-driven correction — 2026-12-01 (local, not released)
 
 This section supersedes earlier implementation-state notes. Baseline:

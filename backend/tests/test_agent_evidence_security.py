@@ -53,6 +53,36 @@ class EvidenceSecurityTests(CapturedProviderTests):
             r=self.call('list_maintenance','מה הטיפולים?',{'vehicle_ref':str(ref)})
             self.assertFalse(r.get('items'))
 
+    def test_read_evidence_cannot_cross_requests(self):
+        self.t.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'מזדה')",(self.t.family,))
+        one=self.tools('תזמין את הרכב מחר בין 17:00 ל 19:00')
+        self.dispatch(one,'prepare_create_reservation',{'date_expression':'מחר','time_expression':'17:00 ל 19:00'})
+        self.dispatch(one,'list_vehicles',{})
+        two=self.tools('תזמין את הרכב מחר בין 17:00 ל 19:00')
+        r=self.dispatch(two,'prepare_create_reservation',{'vehicle':'יונדאי','date_expression':'מחר','time_expression':'17:00 ל 19:00'})
+        self.assertEqual(r['code'],'INVALID_MODEL_ARGUMENTS')
+
+    def test_same_request_read_is_revalidated(self):
+        self.t.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'מזדה')",(self.t.family,))
+        one=self.tools('תזמין את הרכב מחר בין 17:00 ל 19:00')
+        self.dispatch(one,'prepare_create_reservation',{'date_expression':'מחר','time_expression':'17:00 ל 19:00'})
+        self.dispatch(one,'list_vehicles',{})
+        self.t.conn.execute("UPDATE vehicles SET display_name='שם שונה' WHERE id=%s",(self.vid,))
+        r=self.dispatch(one,'prepare_create_reservation',{'vehicle':'יונדאי','date_expression':'מחר','time_expression':'17:00 ל 19:00'})
+        self.assertEqual(r['code'],'INVALID_MODEL_ARGUMENTS')
+
+    def test_changed_pending_target_requires_new_request(self):
+        first=self.call('prepare_update_maintenance','תשנה את טיפול החלפת השמן',{'target':'החלפת שמן'})
+        self.assertEqual(first['code'],'MISSING_CHANGES')
+        self.t.conn.execute("UPDATE vehicle_maintenance SET description='החלפת בלמים' WHERE maintenance_ref=%s",(self.maintenance,))
+        result=self.call('prepare_update_maintenance','למחר',{'continue_pending':True,'date_expression':'מחר'})
+        self.assertEqual(result['code'],'TARGET_CHANGED')
+
+    def test_explicit_false_never_infers_continuation(self):
+        self.call('prepare_create_reservation','תזמין מחר',{'date_expression':'מחר'})
+        result=self.call('prepare_create_reservation','משש עד שמונה בערב',{'continue_pending':False,'time_expression':'18:00-20:00'})
+        self.assertNotEqual(result.get('code'),'PROPOSAL_PERSISTED')
+
     def test_invalid_and_different_action_continuation(self):
         r=self.call('prepare_create_reservation','משש עד שמונה בערב',{'continue_pending':True,'time_expression':'משש עד שמונה בערב'})
         self.assertEqual(r['code'],'INVALID_CONTINUATION')
@@ -164,3 +194,17 @@ class TemporalEvidenceTests(unittest.TestCase):
         with self.assertLogs('fca.agent.tools',level='INFO') as logs:
             validation('grounding','private_field','string','private-secret-value','normalization_mismatch')
         self.assertNotIn('private',str(logs.output))
+
+    def test_diagnostics_shape_categories_and_transport_failure(self):
+        from agent_diagnostics import validation,decision
+        from unittest.mock import patch
+        with self.assertLogs('fca.agent.tools',level='INFO') as logs:
+            validation('shape','time_expression','string',None,'missing',present=False)
+            validation('shape','time_expression','string',None,'optional')
+            validation('shape','time_expression','string','','source_mismatch')
+            validation('shape','time_expression','string','x'*501,'source_mismatch')
+        for kind in ('omitted','null','empty','oversized'):
+            self.assertIn('shape='+kind,str(logs.output))
+        with patch('agent_diagnostics.logger.info',side_effect=RuntimeError('synthetic failure')):
+            validation('shape','vehicle','string',None,'missing')
+            decision('terminal','INVALID_MODEL_ARGUMENTS')

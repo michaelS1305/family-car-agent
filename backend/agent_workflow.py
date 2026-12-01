@@ -140,7 +140,8 @@ def verified_fields(tools, conn, context, action, arguments, continuing=False):
                         except (ValueError,TemporalClarification): pass
         if source is None:
             invalid=True
-            validation('grounding',key,'string',value,'normalization_mismatch')
+            reason='type' if type(value) is not str else 'source_mismatch' if key=='description' else 'normalization_mismatch'
+            validation('grounding',key,'string',value,reason)
         else:
             fields[key]=source.strip()
             evidence[key]={'source':source,'kind':provenance,'reference_at':tools.reference.isoformat()}
@@ -180,6 +181,10 @@ def run(tools,conn,context,action,arguments):
         if code=='TEMPORAL_CLARIFICATION_REQUIRED':
             code='MISSING_DATE' if 'maintenance' in action or not pending.get('temporal') else 'INVALID_TIME_RANGE'
         pending['missing']=code
+        missing={'MISSING_DATE':'date_expression','MISSING_TIME_RANGE':'time_expression','MISSING_DESCRIPTION':'description'}.get(code)
+        if missing:
+            from agent_diagnostics import validation
+            validation('shape',missing,'string',arguments.get(missing),'missing',present=missing in arguments)
         decision('terminal',code)
         if values or pending.get('temporal'):
             context['pending_business']=pending
