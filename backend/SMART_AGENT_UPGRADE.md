@@ -1,3 +1,62 @@
+# Evidence-driven correction — 2026-12-01 (local, not released)
+
+This section supersedes earlier implementation-state notes. Baseline:
+`b58e48397611143ab91d2e050f403e4def91575e`; tests-only checkpoint: `8423d08`.
+Original A–H evidence and the eleven-file diagnostic manifest were verified intact.
+Only synthetic messages, reference clocks, tool names and arguments were copied to
+`tests/agent_provider_regressions.json` (SHA-256
+`e166fa5d1b38a105ee0d3485094892cd3490cd79d16e07ad9eb68eeb4e8a7225`).
+
+Before implementation, A/B/D/E/G failed the persisted-proposal requirement and
+C/F/H passed. Additional failing requirements covered generic cancellation,
+maqaf, retained partial evidence, natural read selectors, stale-context wording,
+malformed-output wording and the approval foreground. The checkpoint intentionally
+contained failing tests. Assertions/payloads remain unchanged. One harness-only
+correction targets `reservation_rules.local_now` rather than an unused module
+attribute, so frozen dates remain reproducible after the capture day.
+
+## Corrected mechanisms
+
+* `agent_evidence.py` verifies bounded linguistic/temporal equivalence and returns
+  original source expressions. No fuzzy distance, model-authored identity or
+  date is authoritative. New descriptions remain literal. Existing selectors use
+  pairwise explicit Hebrew prefixes, not unconditional removal of initial letters.
+* `agent_time.py` normalizes whitespace/maqaf and accepts linked ranges without
+  requiring the word 'between'. Independent source resolution must agree with
+  normalized hours/dates; final business parsing still enforces DST/chronology.
+* `agent_workflow.py` retains only verified fields and provenance, clears invalid
+  replacement fields, resolves sole vehicles and generic cancellation qualifiers,
+  separates target dates from explicit replacement dates, and rechecks current
+  targets. Distinct continuation/stale/permission responses avoid invented questions.
+* `agent_runtime.py` explicitly resolves natural maintenance-read selectors, keeps
+  internal UUID validation and scopes reads. Read evidence is bounded to the current
+  request/action with a current-label hash; historical recent-entity lists alone
+  cannot authorize normalized selectors. All execution still revalidates snapshots.
+* `agent_response.py` prevents malformed preparation output from becoming an
+  unrelated model-authored clarification. Diagnostics emit allowlisted categories
+  only. iOS approval text explicitly uses `onPrimaryAction`; layout unchanged.
+
+## Local verification before paid acceptance
+
+* 39 existing PostgreSQL 17.11 tests passed, zero skips (actual migration in disposable DB).
+* 39 frozen/conversational/adversarial checks passed, zero skips; includes A–H and I–M.
+* 75 Backend unit checks passed; two account-deletion integration checks initially
+  skipped without their DSN, then executed in the 26-test deletion/reconciliation
+  PostgreSQL suite, all passed. These are not counted twice.
+* 83 authentication/RETURN/Recovery/API/projection regressions passed.
+* Android: 25 Chat tests passed through offline Gradle/Robolectric; no signing/APK.
+* Swift: 80 Chat checks passed on Linux; resources and catalog drift checks passed.
+  This is not Xcode or physical-device visual acceptance.
+* Initial harness issues (Windows UTF-8 mode, restricted loopback permission and
+  legacy integration DB name guard) were corrected in test invocation, not security guards.
+* One existing test now expects the intentional `INVALID_CONTINUATION` category.
+
+No migration, feature-default change, live DB/configuration access, push, CI or
+release build. Original evidence and durable budget ledger remain under `.git`.
+Real-provider acceptance results will be appended after the committed local gate.
+
+---
+
 # Smart Agent reliability correction — 2026-12-01 local checkpoint
 
 This section supersedes earlier implementation-state notes below. Work is directly on

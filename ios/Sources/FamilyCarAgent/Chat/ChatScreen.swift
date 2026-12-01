@@ -142,7 +142,8 @@ struct ChatScreen: View {
             } else if proposal.canDecide {
                 // Vertical actions remain readable at narrow widths and large text sizes.
                 Button { model.decide(proposal, approve: true) } label: {
-                    Text("אישור").frame(maxWidth: .infinity, minHeight: 44)
+                    Text("אישור").foregroundStyle(FCAColors.color(.onPrimaryAction))
+                        .frame(maxWidth: .infinity, minHeight: 44)
                 }.buttonStyle(.borderedProminent).tint(FCAColors.color(.primaryAction))
                 Button { model.decide(proposal, approve: false) } label: {
                     Text("ביטול").frame(maxWidth: .infinity, minHeight: 44)

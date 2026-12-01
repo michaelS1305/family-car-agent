@@ -259,10 +259,13 @@ def resolve_business_time(message, reference, day=None, time_expression=None, re
     if not time_expression:
         if all(k in base for k in ('start_time','end_time')): return base
         raise TemporalClarification('MISSING_TIME_RANGE')
-    expression = exact_span(message, time_expression).strip()
+    expression = normalized(exact_span(message, time_expression)).replace('־', '').replace('—', '–')
+    # Parsing normalization must also be present in the evidence handed to the
+    # strict lower-level resolver; it changes separators, never measurements.
+    message = normalized(message).replace('־', '').replace('—', '–')
     match = re.fullmatch(r'(?:בין |between |from )?(.+?)\s+(?:עד|until|to|and)\s+(.+)', expression)
     if not match:
-        match = re.fullmatch(r'בין (.+?)\s+ל\s*(.+)', expression)
+        match = re.fullmatch(r'(?:בין )?(.+?)\s+ל\s*(.+)', expression)
     if not match:
         match = re.fullmatch(r'(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})',expression)
     if match:

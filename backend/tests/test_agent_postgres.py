@@ -235,7 +235,7 @@ class AgentPostgresTests(unittest.TestCase):
         rid,token=self.request();tools=AgentTools(self.database.pool,self.user,rid,token,'מי עם הרכב?')
         self.assertTrue(tools.dispatch('read_information',{})['read_ready'])
         result=self.business('create_maintenance','06/01/2031',{'continue_pending':True,'date_expression':'06/01/2031'})
-        self.assertEqual(result['code'],'INVALID_MODEL_ARGUMENTS')
+        self.assertEqual(result['code'],'INVALID_CONTINUATION')
 
     def test_round2_actual_chat_route_budget_adapter_mocked_provider(self):
         import chat_service,ai_service,tempfile

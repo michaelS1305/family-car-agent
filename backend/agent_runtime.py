@@ -38,6 +38,9 @@ def declarations(initial=False):
     ])
     for name,model in READ_MODELS.items():
         schema=model.model_json_schema()
+        if name=='list_maintenance':
+            schema['properties']['vehicle']={'type':'string','maxLength':500,'description':'Vehicle name from the current request. Backend resolves it; do not invent UUIDs.'}
+            schema['properties']['vehicle_ref']={'type':'string','description':'Server-issued vehicle reference; legacy natural selectors are verified against the current message.'}
         if 'interval' in schema.get('properties',{}):
             schema['properties'].pop('interval')
             schema['properties']['temporal_ref']=REF
@@ -234,6 +237,22 @@ class AgentTools:
                 return self._remember_result(conn,context,(agent_reads.vehicles if name=='list_vehicles' else agent_reads.latest_usage)(conn,self.user,ref))
             if name in READ_MODELS:
                 args=dict(arguments)
+                if name=='list_maintenance':
+                    from agent_evidence import selector_span, matches
+                    selector=args.pop('vehicle',None)
+                    if selector is not None and 'vehicle_ref' in args:
+                        raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
+                    if selector is None and args.get('vehicle_ref'):
+                        try: UUID(args['vehicle_ref'])
+                        except (ValueError,TypeError,AttributeError): selector=args.pop('vehicle_ref')
+                    if selector is not None:
+                        if type(selector) is not str or len(selector)>500 or not selector_span(self.message,selector):
+                            raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
+                        cars=conn.execute('SELECT vehicle_ref,display_name FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 501',(self.user.family_id,)).fetchall()
+                        if len(cars)>500: raise ProposalError('COMPLETE_DATASET_LIMIT_EXCEEDED')
+                        selected=[row for row in cars if matches(selector,row[1])]
+                        if len(selected)!=1: raise ProposalError('AMBIGUOUS_VEHICLE' if selected else 'VEHICLE_UNAVAILABLE')
+                        args['vehicle_ref']=str(selected[0][0])
                 if 'interval' in args: raise ProposalError('TEMPORAL_REFERENCE_REQUIRED',422)
                 ref=args.pop('temporal_ref',None)
                 if ref:
@@ -261,6 +280,20 @@ class AgentTools:
                     item={'kind':key,'ref':str(row[key])}
                     recent=[old for old in recent if old!=item]+[item]
         context['recent_entities']=recent[-32:]
+        # Separate same-request evidence from long-lived UI/entity context.
+        # A hash detects any current-row change without retaining names.
+        import hashlib
+        evidence=[]
+        for row in rows[:32]:
+            if row.get('vehicle_ref'):
+                current=conn.execute('SELECT display_name FROM vehicles WHERE vehicle_ref=%s AND family_id=%s AND retired_at IS NULL',
+                                     (row['vehicle_ref'],self.user.family_id)).fetchone()
+                if current:
+                    evidence.append({'kind':'vehicle_ref','ref':str(row['vehicle_ref']),
+                                     'label_hash':hashlib.sha256(current[0].encode()).hexdigest()})
+        context['read_evidence']={'request':str(self.request_id),
+                                 'action':context.get('pending_business',{}).get('action'),
+                                 'items':evidence}
         self._save(conn,context)
         return result
 

@@ -35,6 +35,27 @@ def category(error):
 
 REASONS=frozenset(('MISSING_DATE','MISSING_TIME_RANGE','INVALID_TIME_RANGE','MISSING_DESCRIPTION','AMBIGUOUS_VEHICLE','AMBIGUOUS_TARGET','TARGET_UNAVAILABLE','VEHICLE_UNAVAILABLE','PERMISSION_DENIED','MISSING_CHANGES','INVALID_MODEL_ARGUMENTS','NO_PROGRESS','TEMPORAL_CLARIFICATION_REQUIRED','WEEKDAY_DATE_CONFLICT','TEMPORAL_REFERENCE_UNAVAILABLE','TEMPORAL_SOURCE_MISMATCH','RESERVATION_CONFLICT','PROPOSAL_PERSISTED','CALENDAR_DATE_REQUIRED','TIME_RANGE_REQUIRED','NONEXISTENT_LOCAL_TIME','AMBIGUOUS_LOCAL_TIME'))
 REASONS=REASONS | {'APPLICATION_MISSING_FIELD','APPLICATION_TYPE_ERROR','APPLICATION_INVARIANT','OVERNIGHT_CLARIFICATION_REQUIRED','COMPLETE_DATASET_LIMIT_EXCEEDED'}
+REASONS=REASONS | {'INVALID_TOOL_ARGUMENTS','CONVERSATION_CONTEXT_CHANGED','INVALID_CONTINUATION'}
+REASONS=REASONS | {'TARGET_CHANGED'}
+
+
+def decision(stage, code=None, count=None):
+    bucket='none' if count==0 else 'one' if count==1 else 'multiple' if type(count) is int and 1<count<=500 else 'limit' if type(count) is int else 'unknown'
+    logger.info('operation=agent_decision stage=%s reason=%s candidates=%s',
+                stage if stage in {'temporal','candidates','continuation','terminal'} else 'unknown',
+                code if code in REASONS else 'UNCLASSIFIED',bucket)
+
+
+def validation(stage, field, expected, value, reason):
+    """Only finite categories; neither values nor unknown field names are emitted."""
+    fields={'vehicle','target','target_date_expression','description','date_expression',
+            'time_expression','end_date_expression','continue_pending'}
+    actual={str:'string',bool:'boolean',dict:'object',list:'array',int:'number',float:'number',type(None):'null'}.get(type(value),'other')
+    shape='null' if value is None else 'empty' if type(value) is str and not value.strip() else 'oversized' if type(value) is str and len(value)>500 else 'present'
+    logger.info('operation=agent_validation stage=%s field=%s expected=%s actual=%s shape=%s reason=%s',
+                stage if stage in {'shape','grounding','temporal','candidates','continuation'} else 'unknown',
+                field if field in fields else 'unknown', expected if expected in {'string','boolean','object'} else 'unknown',
+                actual,shape,reason if reason in {'unknown_field','type','source_mismatch','normalization_mismatch','stale_context','invalid_continuation'} else 'unknown')
 
 def failure_reason(error):
     if isinstance(error,KeyError): return 'APPLICATION_MISSING_FIELD'

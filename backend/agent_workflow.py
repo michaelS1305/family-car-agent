@@ -31,7 +31,10 @@ QUESTIONS = {
     'AMBIGUOUS_TARGET': ('לאיזו הזמנה או טיפול התכוונת?', 'Which reservation or maintenance item do you mean?'),
     'TARGET_UNAVAILABLE': ('לא נמצא פריט מתאים שניתן לשנות. איזה פריט התכוונת?', 'No matching editable item was found. Which item do you mean?'),
     'VEHICLE_UNAVAILABLE': ('לא נמצא רכב פעיל מתאים.', 'No matching active vehicle was found.'),
-    'PERMISSION_DENIED': ('אין לך הרשאה לבצע את הפעולה הזאת.', 'You do not have permission for this action.'),
+    'PERMISSION_DENIED': ('רק מי שיצר את המשפחה יכול לשנות טיפולים; אפשר לשנות רק הזמנות שלך.', 'Only the family creator can manage maintenance; you can change only your own reservations.'),
+    'CONVERSATION_CONTEXT_CHANGED': ('הבקשה השתנתה בינתיים. לא בוצעה פעולה. נא לשלוח שוב את הבקשה הנוכחית.', 'The conversation changed. No action was performed. Please resend the current request.'),
+    'INVALID_CONTINUATION': ('לא נשמרה בקשה מתאימה להמשך. נא לשלוח את הבקשה המלאה.', 'No matching request is available to continue. Please send the complete request.'),
+    'TARGET_CHANGED': ('הפריט השתנה מאז הבקשה הקודמת. לא בוצעה פעולה. נא לשלוח שוב את הבקשה.', 'The item changed since the previous request. No action was performed. Please resend your request.'),
     'MISSING_CHANGES': ('מה לשנות בפריט?', 'What should be changed?'),
     'INVALID_MODEL_ARGUMENTS': ('לא הצלחתי להבין את הפרטים. אפשר לנסח אותם שוב?', 'I could not understand the details. Could you rephrase them?'),
     'NO_PROGRESS': ('לא הצלחתי להשלים את הבדיקה. לא בוצעה פעולה. אפשר לנסח את הבקשה מחדש?', 'I could not complete the check. No action was performed. Could you rephrase?'),
@@ -62,7 +65,7 @@ def declarations():
         props['continue_pending']={'type':'boolean','description':
             'True only for a direct continuation of the SAME pending action. False for a new request/topic.'}
         result.append({'name':name,'description':
-            'Prepare '+action.replace('_',' ')+'. Never executes. All strings must be exact current-message spans. '
+            'Prepare '+action.replace('_',' ')+'. Never executes. Prefer original source expressions. Backend verifies any normalized equivalent against source evidence. '
             'Omit unknown/unchanged fields. Backend resolves entities and dates; no prerequisite tools.',
             'parameters_json_schema':{'type':'object','properties':props,'additionalProperties':False}})
     return result
@@ -83,31 +86,88 @@ def source_fields(action, arguments, message):
     return fields
 
 
-def matches(selector,label):
-    def words(value):
-        return {w[1:] if w.startswith('ה') and len(w)>3 else w for w in re.findall(r'\w+',normalized(value))}
-    selected=words(selector)-{'טיפול','הזמנה','רכב','של','שלי','את','the','my','reservation','maintenance','car','vehicle','it'}
-    # Generic phrases select all eligible candidates; caller still demands exactly
-    # one. They never choose the first item in an ambiguous family.
-    return selected <= words(label)
+from agent_evidence import matches
+
+
+def verified_fields(tools, conn, context, action, arguments):
+    from agent_evidence import selector_span, date_span, time_span, generic_vehicle
+    from agent_diagnostics import validation
+    if type(arguments) is not dict or set(arguments)-set(FIELDS[action])-{'continue_pending'}:
+        validation('shape', 'unknown', 'object', arguments, 'unknown_field')
+        raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+    if type(arguments.get('continue_pending',False)) is not bool:
+        validation('shape', 'continue_pending', 'boolean', arguments.get('continue_pending'), 'type')
+        raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+    fields, evidence, invalid = {}, {}, False
+    for key in FIELDS[action]:
+        value=arguments.get(key)
+        if value is None: continue
+        source=None; provenance='current_message'
+        if type(value) is str and value.strip() and len(value)<=500:
+            if key=='description':
+                source=value if value in tools.message else None
+            elif key in ('vehicle','target'):
+                source=selector_span(tools.message,value)
+                if source is None and key=='vehicle' and generic_vehicle(tools.message):
+                    cars=conn.execute('SELECT vehicle_ref,display_name FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 2',(tools.user.family_id,)).fetchall()
+                    if len(cars)==1 and matches(value,cars[0][1]):
+                        source=cars[0][1];provenance='sole_vehicle'
+                # Same-request authorized reads only. Re-querying current rows
+                # prevents stale read evidence from granting target access.
+                if source is None and key in ('target','vehicle'):
+                    read=context.get('read_evidence',{})
+                    for item in read.get('items',[]):
+                        if read.get('request')!=str(tools.request_id) or read.get('action')!=action: continue
+                        if item.get('kind')=='vehicle_ref' and generic_vehicle(tools.message):
+                            row=conn.execute('SELECT display_name FROM vehicles WHERE vehicle_ref=%s AND family_id=%s AND retired_at IS NULL',(item['ref'],tools.user.family_id)).fetchone()
+                            import hashlib
+                            if row and hashlib.sha256(row[0].encode()).hexdigest()==item.get('label_hash') and matches(value,row[0]):
+                                source=row[0];provenance='authorized_read'
+            elif value in tools.message:
+                source=value
+            elif key=='time_expression':
+                source=time_span(tools.message,value,tools.reference)
+            else:
+                source=date_span(tools.message,value,tools.reference)
+        if source is None:
+            invalid=True
+            validation('grounding',key,'string',value,'normalization_mismatch')
+        else:
+            fields[key]=source.strip()
+            evidence[key]={'source':source,'kind':provenance,'reference_at':tools.reference.isoformat()}
+    return fields,evidence,invalid
 
 
 def run(tools,conn,context,action,arguments):
-    fields=source_fields(action,arguments,tools.message)
+    from agent_diagnostics import decision
+    fields,evidence,invalid=verified_fields(tools,conn,context,action,arguments)
     saved=context.get('pending_business',{})
     continuing=arguments.get('continue_pending',False)
     if continuing and saved.get('action')!=action:
-        raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+        decision('continuation','INVALID_CONTINUATION')
+        raise ProposalError('INVALID_CONTINUATION',422)
     pending=dict(saved) if continuing else {'action':action,'fields':{}}
     # Retain validated source fields, not model history or arbitrary prose.
     pending['fields']={**pending.get('fields',{}),**fields}
+    pending['evidence']={**pending.get('evidence',{}),**evidence}
     values=pending['fields']
+    for key in FIELDS[action]:
+        if arguments.get(key) is not None and key not in fields:
+            values.pop(key,None);pending['evidence'].pop(key,None)
+            for derived in {'date_expression':('temporal',), 'end_date_expression':('end_date',),
+                            'vehicle':('vehicle_ref',), 'target':('target_ref','target_snapshot'),
+                            'target_date_expression':('target_date','target_ref','target_snapshot')}.get(key,()):
+                pending.pop(derived,None)
 
     def finish(code,text=None):
         if code=='TEMPORAL_CLARIFICATION_REQUIRED':
             code='MISSING_DATE' if 'maintenance' in action or not pending.get('temporal') else 'INVALID_TIME_RANGE'
         pending['missing']=code
-        context['pending_business']=pending
+        decision('terminal',code)
+        if values or pending.get('temporal'):
+            context['pending_business']=pending
+        else:
+            context.pop('pending_business',None)
         tools._save(conn,context)
         return {'workflow_terminal':True,'success':False,'clarification_required':True,
                 'code':code,'clarification':text or question(code,tools.message)}
@@ -117,12 +177,15 @@ def run(tools,conn,context,action,arguments):
         try:
             pending['temporal']=resolve(tools.message,tools.reference,day=fields['date_expression'])
         except TemporalClarification as error:
+            decision('temporal',error.code)
             pending.pop('temporal',None)
             return finish(error.code,error.clarification)
     if 'end_date_expression' in fields:
         try:
             pending['end_date']=resolve(tools.message,tools.reference,day=fields['end_date_expression'])['date']
         except TemporalClarification as error: return finish(error.code,error.clarification)
+    if invalid:
+        return finish('INVALID_MODEL_ARGUMENTS')
     if 'maintenance' in action:
         creator=conn.execute('SELECT created_by_user_id FROM families WHERE id=%s',(tools.user.family_id,)).fetchone()
         if not creator or creator[0]!=tools.user.user_id: return finish('PERMISSION_DENIED')
@@ -132,6 +195,23 @@ def run(tools,conn,context,action,arguments):
     selected=[row for row in cars if matches(values['vehicle'],row[1])] if values.get('vehicle') else cars
     if pending.get('vehicle_ref') and 'vehicle' not in fields:
         selected=[row for row in selected if str(row[0])==pending['vehicle_ref']]
+    if action=='update_reservation' and fields.get('time_expression') and fields.get('date_expression') and not values.get('target_date_expression'):
+        if not re.search(r'מתאריך|לתאריך|from .* to |במקום',tools.message):
+            values['target_date_expression']=fields['date_expression']
+            fields['target_date_expression']=fields['date_expression']
+    if action=='cancel_reservation' and values.get('target') and not values.get('target_date_expression'):
+        from agent_evidence import spans
+        dates={}
+        for span in spans(values['target']):
+            try:
+                parsed=resolve(tools.message,tools.reference,day=span)['date']
+                if len(span)>len(dates.get(parsed,'')): dates[parsed]=span
+            except TemporalClarification: pass
+        if len(dates)>1: return finish('AMBIGUOUS_TARGET')
+        if dates:
+            span=next(iter(dates.values()))
+            fields['target_date_expression']=span;values['target_date_expression']=span
+            pending['evidence']['target_date_expression']={'source':span,'kind':'current_message','reference_at':tools.reference.isoformat()}
     target=None
     if not action.startswith('create_'):
         if 'reservation' in action:
@@ -148,7 +228,15 @@ def run(tools,conn,context,action,arguments):
             targets=[row for row in targets if str(row[0])==pending['target_ref']]
         elif values.get('target'):
             car_names={row[0]:row[1] for row in cars}
-            targets=[row for row in targets if matches(values['target'],(row[2] or '')+' '+car_names.get(row[1],''))]
+            selector=values['target']
+            if action=='cancel_reservation':
+                selector=re.sub(r'^(?:תבטל|בטל|cancel)\s+','',selector,flags=re.I)
+            if 'reservation' in action and values.get('target_date_expression'):
+                # Remove only a qualifier independently resolved by the same date policy.
+                resolve(tools.message+'\n'+values['target_date_expression'],tools.reference,day=values['target_date_expression'])
+                selector=selector.replace(values['target_date_expression'],'').strip()
+                selector=re.sub(r'(?<!\w)ל(?!\w)','',selector)
+            targets=[row for row in targets if matches(selector,(row[2] or '')+' '+car_names.get(row[1],''))]
         if values.get('target_date_expression'):
             try:
                 if 'target_date_expression' in fields:
@@ -157,8 +245,14 @@ def run(tools,conn,context,action,arguments):
             except TemporalClarification as error: return finish(error.code,error.clarification)
         if values.get('vehicle') and 'maintenance' in action:
             targets=[row for row in targets if row[1] in {car[0] for car in selected}]
+        decision('candidates',count=len(targets))
         if len(targets)!=1: return finish('AMBIGUOUS_TARGET' if targets else 'TARGET_UNAVAILABLE')
-        target=targets[0];pending['target_ref']=str(target[0])
+        target=targets[0]
+        fingerprint=[str(value) if value is not None else None for value in target]
+        if continuing and pending.get('target_snapshot') and pending.get('target_ref')==str(target[0]) and pending['target_snapshot']!=fingerprint:
+            pending.pop('target_ref',None);pending.pop('target_snapshot',None)
+            return finish('TARGET_CHANGED')
+        pending['target_ref']=str(target[0]);pending['target_snapshot']=fingerprint
         # Vehicle changes apply to reservation updates only; maintenance target's
         # vehicle is immutable. Target ownership is rechecked by prepare/snapshot.
         if not values.get('vehicle') or 'maintenance' in action:
@@ -230,6 +324,7 @@ def run(tools,conn,context,action,arguments):
                     else: text+=(' לא נמצאה חלופה באותו יום באורך המבוקש. איזה יום אחר לבדוק?' if hebrew else 'No same-day alternative of that duration was found. Which other day should I check?')
                     return finish('RESERVATION_CONFLICT',text)
     proposal=prepare(conn,tools.user,tools.chat_id,args,temporal)
+    decision('terminal','PROPOSAL_PERSISTED')
     context.pop('pending_business',None)
     tools._save(conn,context)
     tools.proposals=[proposal]

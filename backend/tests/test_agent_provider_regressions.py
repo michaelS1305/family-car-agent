@@ -64,7 +64,7 @@ class CapturedProviderTests(unittest.TestCase):
 
     def dispatch(self, tools, name, args):
         # Freeze only the business reference clock; real DB transactions remain real.
-        with patch('agent_proposals.local_now', return_value=tools.reference.replace(tzinfo=None), create=True):
+        with patch('reservation_rules.local_now', return_value=tools.reference.replace(tzinfo=None)):
             return tools.dispatch(name, args)
 
     def product(self):

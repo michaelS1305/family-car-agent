@@ -14,6 +14,10 @@ def grounded(tools,reply):
         return 'אפשר לאשר בכרטיס.'
     if tools.outcomes and tools.outcomes[-1][1].get('clarification'):
         return tools.outcomes[-1][1]['clarification']
+    if any(result.get('code') in ('INVALID_MODEL_ARGUMENTS','INVALID_TOOL_ARGUMENTS')
+           for name,result in tools.outcomes if name.startswith('prepare_')):
+        from agent_workflow import question
+        return question('INVALID_MODEL_ARGUMENTS',tools.message)
     support=next((result for name,result in reversed(tools.outcomes) if name=='lookup_support'),None)
     if support:
         if support.get('topic')=='automatic_connection':
