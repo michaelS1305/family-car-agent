@@ -1409,3 +1409,52 @@ changes. No push, CI, deployment, live database access or proposal execution is
 authorized by this local verification. Two real-provider calls remain pending
 at this implementation checkpoint; results will be appended without replacing
 prior evidence or budget reservations.
+
+
+### Final authorized real-Gemini verification — AGENT-64
+
+Both calls passed on implementation revision
+`860ae5e43a859fb9b7866d6f9fb35c41f58d3b5f`, using actual application orchestration,
+Gemini `gemini-3.1-flash-lite`, google-genai 2.17.0 and disposable PostgreSQL
+17.11. The same conversation was preserved. No paid proposal was approved.
+
+1. User: `תוסיף לי טיפול החלפת שמן ליונדאי ביום חמישי בתאריך 06/12/2026`.
+   Actual tool: `prepare_create_maintenance`.
+   Actual arguments: `{"vehicle":"יונדאי","date_expression":"2026-12-06","description":"החלפת שמן"}`.
+   Response: `6 בדצמבר חל ביום ראשון. התכוונת ליום חמישי, 3 בדצמבר, או ליום ראשון, 6 בדצמבר?`.
+   No proposal; product state unchanged. 2,434 input / 47 output tokens,
+   921 ms provider latency, 12,021 serialized request bytes.
+2. User: `בחרתי יום ראשון 06/12/2026`.
+   Actual tool: `prepare_create_maintenance`.
+   Actual arguments: `{"description":"החלפת שמן","date_expression":"06/12/2026","vehicle":"ליונדאי","continue_pending":true}`.
+   Response: `אפשר לאשר בכרטיס.`. One pending proposal for the verified Hyundai,
+   description `החלפת שמן`, scheduled_date `2026-12-06`; original reference clock
+   retained. Product state unchanged. 2,913 input / 54 output tokens,
+   1,410 ms provider latency, 13,217 serialized request bytes.
+
+The actual follow-up supplied an explicit flag and inflected vehicle label;
+flag omission is independently covered by the unchanged frozen failing payload
+and the deterministic boundary matrix. Do not misdescribe the new provider
+payload as identical to the previous one. Thinking/cache counts were not
+separately returned; reported total tokens equal prompt plus candidate tokens.
+No retries, extra cases or paid executions occurred.
+
+Pricing reverified at official Gemini pricing: USD 0.25/M input and 1.50/M
+output including thinking. Bank of Israel USD rate on December 1 was 3.2570;
+reservations still used conservative FX 4 and 2x margin. Bounds remained
+20,000 complete serialized bytes, 2,048 combined output tokens, 30 seconds and
+one network attempt. Estimated measured cost: USD 0.00148825, or ILS 0.005953
+at FX 4 (not an invoice). Reserved 0.048618 + 0.051010 = 0.099628 ILS.
+Prior cumulative 3.339164 + this reservation = 3.438792 ILS; remaining under
+3.50 ceiling: 0.061208 ILS. No reservation refund/reset/extension.
+
+Local evidence: `.git/agent-calendar-final-evidence.json`, SHA-256
+`4597be4d235b27f8d1e171b26bec6a18fd9448ede3a4460cc2875660cc876079`.
+Durable ledger remains `.git/agent-evaluation-budget.sqlite3`.
+Original ten-call evidence and the frozen A-H fixture hashes are unchanged.
+No raw credentials, local budget databases or diagnostic artifacts are tracked.
+
+Local acceptance passed; release/push, CI and physical-device acceptance remain
+separate owner-controlled steps. No new migration or configuration is required.
+Language outside the bounded supported date/choice grammar still fails safely
+with clarification rather than guessing. No additional paid calls are authorized.
