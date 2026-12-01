@@ -267,7 +267,7 @@ def resolve_business_time(message, reference, day=None, time_expression=None, re
     if not match:
         match = re.fullmatch(r'(?:בין )?(.+?)\s+ל\s*(.+)', expression)
     if not match:
-        match = re.fullmatch(r'(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})',expression)
+        match = re.fullmatch(r'(.+?)\s*[-–]\s*(.+)',expression)
     if match:
         first,last=match.groups()
         source=message+'\n'+base['date']+('\n'+retained_end_date if retained_end_date else '')

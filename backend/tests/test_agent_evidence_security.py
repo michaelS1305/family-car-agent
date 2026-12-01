@@ -85,6 +85,12 @@ class EvidenceSecurityTests(CapturedProviderTests):
         result=self.call('prepare_create_reservation','משש עד שמונה בערב',{'date_expression':'2031-01-01','time_expression':'18:00-20:00'})
         self.assertNotEqual(result.get('code'),'PROPOSAL_PERSISTED')
 
+    def test_captured_paid_followup_normalized_am_pm_range(self):
+        self.call('prepare_create_reservation','תזמין לי את הרכב מחר',{'date_expression':'מחר'})
+        result=self.call('prepare_create_reservation','משש עד שמונה בערב',{'time_expression':'6:00 PM - 8:00 PM','date_expression':'2026-12-02'})
+        self.assertEqual(result.get('code'),'PROPOSAL_PERSISTED',result)
+        self.assertEqual(result['presentation']['details']['end_time'],'2026-12-02T20:00:00')
+
     def test_conflict_and_duration_alternatives_J(self):
         self.reservation()
         r=self.call('prepare_create_reservation','אני צריך את הרכב מחר לשעתיים החל מחמש בערב, אם הוא תפוס תציע לי שעות חלופיות',{'date_expression':'מחר','time_expression':'לשעתיים החל מחמש בערב'})

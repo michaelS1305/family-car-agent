@@ -63,7 +63,11 @@ same pending action's missing-hours slot, and verifies a repeated date against
 its original server reference (never reinterprets tomorrow on a later day).
 Explicit false, different actions, unrelated topics and contradictory dates remain
 rejected. Frozen A–H assertions are unchanged; 41 expanded checks and 39 existing
-PostgreSQL checks pass. The first failed paid Case I evidence is preserved.
+PostgreSQL checks pass. The first failed paid Case I evidence is preserved. Its retest exposed a second
+representation: `6:00 PM - 8:00 PM`. The range separator parser now delegates both
+endpoints to the existing strict clock resolver, then source equivalence verification.
+The new captured regression passes; 42 expanded checks and 75 unit checks pass.
+Both failed paid attempts remain disclosed and charged; no budget refunds.
 
 ---
 
