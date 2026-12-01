@@ -1,0 +1,39 @@
+{
+  "source_sha256": "c2cda01f76f823c9d3a30080f92ab13cfb15e7efc63832c1624391ba0401ebd4",
+  "turns": [
+    {
+      "message": "תוסיף לי טיפול החלפת שמן ליונדאי ביום חמישי בתאריך 06/12/2026",
+      "reference": "2026-12-01T16:22:44.344141+00:00",
+      "tool": "prepare_create_maintenance",
+      "arguments": {
+        "vehicle": "יונדאי",
+        "description": "החלפת שמן",
+        "date_expression": "2026-12-06"
+      },
+      "captured_result": {
+        "success": false,
+        "clarification_required": true,
+        "code": "WEEKDAY_DATE_CONFLICT",
+        "clarification": "6 בדצמבר חל ביום ראשון. התכוונת ליום חמישי, 3 בדצמבר, או ליום ראשון, 6 בדצמבר?",
+        "workflow_terminal": true
+      }
+    },
+    {
+      "message": "בחרתי יום ראשון 06/12/2026",
+      "reference": "2026-12-01T16:22:45.174375+00:00",
+      "tool": "prepare_create_maintenance",
+      "arguments": {
+        "vehicle": "יונדאי",
+        "date_expression": "06/12/2026",
+        "description": "החלפת שמן"
+      },
+      "captured_result": {
+        "workflow_terminal": true,
+        "success": false,
+        "clarification_required": true,
+        "code": "INVALID_MODEL_ARGUMENTS",
+        "clarification": "לא הצלחתי להבין את הפרטים. אפשר לנסח אותם שוב?"
+      }
+    }
+  ]
+}
