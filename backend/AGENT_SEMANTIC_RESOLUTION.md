@@ -39,9 +39,14 @@ select from the current offer. Arbitrary UUIDs and model confidence are rejected
 One `pending_business` JSON object, version 2, owns preparation continuation.
 It contains action, authenticated scope, context revision, original reference
 instant, fixed expiry, verified fields/provenance, unresolved fields, kind and
-at most five offered candidates. The fixed clarification lifetime is 600 seconds
-from creation, separately enforced from the unchanged proposal lifetime of 600
-seconds after proposal creation. Follow-ups do not extend clarification expiry.
+at most five offered candidates. The fixed non-executable draft lifetime is 48
+hours from creation, preserving the historical next-day missing-hours continuation
+assertion and its original absolute date. Candidate and calendar choices expire
+after 600 seconds (or earlier draft expiry). Follow-ups do not extend either
+expiry. This is separate from the unchanged executable proposal lifetime of 600
+seconds after proposal creation. The initial tests-first specification's blanket
+600-second draft expiry was corrected after the existing next-day product test
+exposed that incompatibility; the historical assertion was not weakened.
 
 Kinds: missing_fields, ambiguous_target, temporal_conflict,
 unresolved_interpretation, approximate_suggestion, stale_target.

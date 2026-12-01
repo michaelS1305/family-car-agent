@@ -22,7 +22,9 @@ class BusinessContractTests(unittest.TestCase):
             self.assertFalse(schema['additionalProperties'])
             self.assertFalse(any('ref' in key or key.endswith('_id') for key in schema['properties']))
         self.assertNotIn('time_expression',tools[3]['parameters_json_schema']['properties'])
-        self.assertEqual(set(tools[5]['parameters_json_schema']['properties']),{'target','target_date_expression','vehicle','continue_pending'})
+        complete=next(t for t in tools if t['name']=='prepare_complete_maintenance')['parameters_json_schema']
+        self.assertEqual(set(complete['properties']),{'target','evidence','selection'})
+        self.assertEqual(set(complete['properties']['target']['properties']),{'vehicle_hint','title_hint','date'})
         client=Client(api_key='synthetic-not-used')
         try:
             params=types._GenerateContentParameters(model='gemini-3.1-flash-lite',contents=[types.Content(role='user',parts=[types.Part(text='synthetic')])],config=types.GenerateContentConfig(tools=[types.Tool(function_declarations=all_declarations())],automatic_function_calling={'disable':True}))

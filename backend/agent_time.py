@@ -39,7 +39,15 @@ WEEKDAYS = {'monday': 0, 'שני': 0, 'tuesday': 1, 'שלישי': 1, 'wednesday'
 HOURS = {'one':1, 'two':2, 'three':3, 'four':4, 'five':5, 'six':6, 'seven':7,
          'eight':8, 'nine':9, 'ten':10, 'eleven':11, 'twelve':12,
          'אחת':1, 'שתיים':2, 'שלוש':3, 'ארבע':4, 'חמש':5, 'שש':6, 'שבע':7,
-         'שמונה':8, 'תשע':9, 'עשר':10, 'אחת עשרה':11, 'שתים עשרה':12}
+         'שמונה':8, 'תשע':9, 'עשר':10, 'אחת עשרה':11, 'שתים עשרה':12,
+         'שתיים עשרה':12, 'שתים':2}
+# A bounded number grammar, shared by standalone clocks and range endpoints.
+for _word,_number in tuple(HOURS.items()):
+    if re.fullmatch(r'[\u0590-\u05ff]+',_word) and 3<=_number<=9:
+        HOURS[_word+' עשרה']=10+_number
+    if re.fullmatch(r'[\u0590-\u05ff]+',_word) and 1<=_number<=3:
+        HOURS['עשרים ו'+_word]=20+_number
+HOURS.update({'עשרים':20,'אחד':1,'שניים':2,'אחד עשר':11,'שנים עשר':12})
 
 HEBREW_WEEKDAYS = ('יום שני', 'יום שלישי', 'יום רביעי', 'יום חמישי', 'יום שישי', 'יום שבת', 'יום ראשון')
 HEBREW_MONTHS = ('ינואר','פברואר','מרץ','אפריל','מאי','יוני','יולי','אוגוסט','ספטמבר','אוקטובר','נובמבר','דצמבר')
@@ -85,6 +93,8 @@ def resolve_day(expression, reference):
         except (OverflowError, ValueError):
             raise TemporalClarification() from None
     text = weekday_name(text)
+    if text.startswith('next ') and text[5:] in WEEKDAYS:
+        return local.date()+timedelta(days=(WEEKDAYS[text[5:]]-local.weekday())%7 or 7)
     if text in WEEKDAYS:
         return local.date() + timedelta(days=(WEEKDAYS[text] - local.weekday()) % 7)
     raise TemporalClarification()
@@ -98,7 +108,7 @@ def resolve_clock(expression):
     period = None
     for suffix, value in ((' in the morning','am'),(' in the evening','pm'),(' in the afternoon','pm'),
                           (' בבוקר','am'),(' בערב','pm'),(' אחר הצהריים','pm'),(' בצהריים','pm'),
-                          (' am','am'),(' pm','pm')):
+                          (' בלילה','night'),(' at night','night'),(' am','am'),(' pm','pm')):
         if text.endswith(suffix):
             text, period = text[:-len(suffix)], value
             break
@@ -120,10 +130,17 @@ def resolve_clock(expression):
             hour, minute = int(match[1]), int(match[2])
         else:
             hour = HOURS[text] if text in HOURS else int(text)
-        if period:
-            if not 1 <= hour <= 12: raise ValueError()
-            hour = hour % 12 + (12 if period == 'pm' else 0)
-        elif not explicit_24:
+        if period == 'night':
+            if hour == 12: hour=0
+            elif 1<=hour<=5: pass
+            elif 9<=hour<=11: hour+=12
+            else: raise TemporalClarification('INVALID_TIME_RANGE')
+        elif period:
+            if 13<=hour<=23 and period=='pm': pass
+            else:
+                if not 1 <= hour <= 12: raise ValueError()
+                hour = hour % 12 + (12 if period == 'pm' else 0)
+        elif not explicit_24 and not 13<=hour<=23:
             raise TemporalClarification()
         return time(hour, minute)
     except (ValueError, KeyError):
@@ -214,6 +231,10 @@ def resolve(message, reference, *, day, start=None, end=None, end_day=None, dura
         minutes={'לשעה':60,'שעה':60,'לשעתיים':120,'שעתיים':120,'לשלוש שעות':180,'שלוש שעות':180}.get(expression)
         match=re.fullmatch(r'(?:ל)?(\d+) (שעות|דקות|hours?|minutes?)',expression)
         if match: minutes=int(match[1])*(60 if match[2] in ('שעות','hour','hours') else 1)
+        spoken=re.fullmatch(r'(?:for |למשך |ל)?(.+?) (שעות|דקות|hours?|minutes?)',expression)
+        if spoken:
+            number=HOURS.get(spoken[1],1 if spoken[1] in ('a','an') else None)
+            if number:minutes=number*(60 if spoken[2] in ('שעות','hour','hours') else 1)
         if not minutes or start is None or end is not None or end_day is not None:
             raise TemporalClarification()
         first=wall_instant(resolved_day,resolve_clock(exact_span(message,start)))
@@ -237,13 +258,21 @@ def resolve(message, reference, *, day, start=None, end=None, end_day=None, dura
     # A trailing period applies to both ends of a single explicitly linked range.
     # It is not borrowed from an unrelated sentence or an earlier conversation.
     start_clock = start
-    linked = re.search(re.escape(start)+r'\s*(?:(?:עד|until|to|and)\s+|ל\s*|[-–]\s*)'+re.escape(end),message)
-    if linked and not re.search(r'בבוקר|בערב|בצהריים|אחר הצהריים|\bam\b|\bpm\b',start):
-        suffix = re.search(r'( בערב| בבוקר| בצהריים| אחר הצהריים| am| pm| in the morning| in the evening| in the afternoon)$',end)
+    linked = re.search(re.escape(start)+r'\s*(?:(?:עד|until|to|and)\s*|ל\s*|[-–]\s*)'+re.escape(end),message)
+    if linked and normalized(start) not in ('noon','midnight','צהריים','חצות','חצות היום') and not re.search(r'בבוקר|בערב|בצהריים|בלילה|אחר הצהריים|\bam\b|\bpm\b|at night',start):
+        suffix = re.search(r'( בערב| בבוקר| בצהריים| בלילה| אחר הצהריים| am| pm| in the morning| in the evening| in the afternoon| at night)$',end)
         if suffix: start_clock += suffix[1]
     first = wall_instant(resolved_day, resolve_clock(start_clock))
     last_day = source_day(exact_span(message,end_day)) if end_day else resolved_day
-    last = wall_instant(last_day, resolve_clock(end))
+    end_clock = resolve_clock(end)
+    # Interpret a shared natural-language morning period as a complete range:
+    # ten-to-twelve in the morning ends at noon, not an invented overnight date.
+    # Explicit AM/midnight expressions are deliberately not rewritten.
+    if (linked and not end_day and end_clock == time(0)
+            and re.search(r'(?: בבוקר| in the morning)$', end)
+            and 0 < resolve_clock(start_clock).hour < 12):
+        end_clock = time(12)
+    last = wall_instant(last_day, end_clock)
     if first >= last:
         raise TemporalClarification('OVERNIGHT_CLARIFICATION_REQUIRED')
     # Same-day weekday whose supplied time has passed means the next occurrence.
@@ -253,7 +282,7 @@ def resolve(message, reference, *, day, start=None, end=None, end_day=None, dura
             raise TemporalClarification()
         resolved_day += timedelta(days=7)
         first = wall_instant(resolved_day, resolve_clock(start_clock))
-        last = wall_instant(resolved_day, resolve_clock(end))
+        last = wall_instant(resolved_day, end_clock)
         result.update(date=resolved_day.isoformat(), weekday=resolved_day.weekday(),display_date=display_day(resolved_day))
     result.update(start=first.isoformat(), end=last.isoformat(),
                   start_time=first.astimezone(ZONE).replace(tzinfo=None).isoformat(),
@@ -301,7 +330,13 @@ def resolve_business_time(message, reference, day=None, time_expression=None, re
     # Parsing normalization must also be present in the evidence handed to the
     # strict lower-level resolver; it changes separators, never measurements.
     message = normalized(message).replace('־', '').replace('—', '–')
-    match = re.fullmatch(r'(?:בין |between |from )?(.+?)\s+(?:עד|until|to|and)\s+(.+)', expression)
+    duration = re.fullmatch(r'(.+?) (?:החל מ|starting at )(.+)', expression)
+    if duration:
+        return resolve(message+'\n'+base['date'],reference,day=base['date'],start=duration[2],duration=duration[1])
+    duration=re.fullmatch(r'(?:from |מ)?(.+?) (?:for |למשך )(.+)',expression)
+    if duration:
+        return resolve(message+'\n'+base['date'],reference,day=base['date'],start=duration[1],duration=duration[2])
+    match = re.fullmatch(r'(?:בין |between |from )?(.+?)\s+(?:עד|until|to|and)\s*(.+)', expression)
     if not match:
         match = re.fullmatch(r'(?:בין )?(.+?)\s+ל\s*(.+)', expression)
     if not match:
@@ -310,7 +345,4 @@ def resolve_business_time(message, reference, day=None, time_expression=None, re
         first,last=match.groups()
         source=message+'\n'+base['date']+('\n'+retained_end_date if retained_end_date else '')
         return resolve(source, reference,day=base['date'],start=first,end=last,end_day=retained_end_date)
-    duration = re.fullmatch(r'(.+?) (?:החל מ|starting at )(.+)', expression)
-    if duration:
-        return resolve(message+'\n'+base['date'],reference,day=base['date'],start=duration[2],duration=duration[1])
     raise TemporalClarification('INVALID_TIME_RANGE')

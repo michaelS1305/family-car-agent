@@ -1458,3 +1458,179 @@ Local acceptance passed; release/push, CI and physical-device acceptance remain
 separate owner-controlled steps. No new migration or configuration is required.
 Language outside the bounded supported date/choice grammar still fails safely
 with clarification rather than guessing. No additional paid calls are authorized.
+
+## Architecture C — semantic preparation, AGENT-66–71 (local, 2026-12-01)
+
+This section supersedes earlier claims of general language acceptance. The owner
+approved local implementation only. No push, CI, paid calls, live SQL, mobile
+release build or deployment occurred. SMART_AGENT_ENABLED's default is unchanged.
+
+Baseline local/remote: `2af6a177977dc3119293b24645706a4a2a557f1c`.
+Tests-first checkpoint: `d2341f2`. It contains the specification and synthetic
+product tests, before application changes. Initial PostgreSQL execution: 10 tests,
+9 expected failures, 1 successful 17:00–19:00 control. Six failures exercised the
+new contract; three legacy-shaped failures independently demonstrated noon
+normalization rejection, missing ambiguity choices, and missing typo suggestions.
+No Round 5 provider payload was reconstructed or represented as captured evidence.
+
+### Contracts and module responsibilities
+
+The exact action-field matrix and state transitions are documented in
+`AGENT_SEMANTIC_RESOLUTION.md`; executable schemas are in `agent_semantics.py`.
+Seven tools remain, with optional strict `target`, `changes`, `evidence` and
+`selection` objects. Target date/start/end are separate from replacement
+date/start/end/end-date/duration. Existing maintenance title and new description
+are distinct. No model identity, permission or database ID is accepted.
+
+- `agent_semantics.py`: shape validation, source-role interpretation, equivalent
+  representations, independent source constraints and explicit legacy boundary
+  lowering. Captured legacy inputs are not rewritten. Both input shapes feed the
+  same preparation engine; there is no second execution/resolution architecture.
+- `agent_clarification.py`: bounded versioned draft state, scope/revision/expiry,
+  opaque candidate handles, ordinal/clock selection, typo suggestions and safe
+  model-visible context. Fingerprints and owner identifiers are not sent as
+  model selection authority.
+- `agent_workflow.py`: existing transaction-bound authorized queries and proposal
+  preparation, now with target-clock filtering, actual candidate lists and common
+  clarification lifecycle. An invalid repeated claim blocks preparation without
+  erasing independently verified draft facts.
+- `agent_time.py`: bounded clock/number/period/duration grammar and contextual
+  morning-noon interpretation. Explicit midnight/AM is not silently rewritten;
+  overnight dates and actual-date Jerusalem DST validation remain authoritative.
+- `agent_runtime.py`: new declarations/instructions and filtered draft context.
+  Existing request lease, account gate, family lock and context revision remain.
+- `agent_diagnostics.py`: one additional fixed reason, APPROXIMATE_TARGET. No raw
+  prompts, arguments, database records or credentials are added to diagnostics.
+
+### State and resolution policy
+
+`pending_business` version 2 is stored in existing JSON context. Verified
+non-executable drafts have a fixed 48-hour lifetime to preserve the historical
+next-day missing-hours assertion and its original absolute date. Candidate and
+calendar choices have a fixed 600-second lifetime, capped by draft expiry; replies
+do not renew either. The initially specified blanket 600-second draft lifetime
+failed that existing product assertion and was corrected, not hidden by changing
+the assertion. Executable proposals still expire exactly 600 seconds after their
+creation. Historical incompatible drafts cannot supply executable authority.
+
+Calendar contradiction parsing and source verification are retained as typed
+evidence inside the same state; they are not replaced with model-chosen dates.
+Historical hours/flag handling is retained at the compatibility boundary. The new
+model schema does not expose continue_pending; compatible source-backed follow-up
+and offered selection drive the common draft lifecycle.
+
+At most five actual authorized choices are shown. Larger matching sets ask for
+narrowing without implied uniqueness. Existing 500-record limits remain. Handles
+require an independently recognized current user selection, then current scope,
+revision, expiry and database fingerprint validation. Ordinals refer to the latest
+current offered set; an old/forged model handle cannot select it. A new AgentTools
+instance on every test turn exercises persisted restart recovery.
+
+Typo matching uses bounded Unicode edit distance only after authorization: one
+edit for 3–5 character words, two for longer words, none for shorter words; words
+are bounded to 64 characters and selectors to 16 words. Suggestions cannot create
+proposals without explicit selection. Literal new descriptions are not corrected.
+Identical/similar titles stay separate candidates, including their vehicle/date.
+
+Preparation source input is bounded to 4,000 characters / 128 words, stored draft
+JSON to 32 KiB. The three-second monotonic preparation deadline includes a final
+post-prepare check, whose exception rolls the transaction back. This is distinct
+from the existing five-second per-SQL-statement timeout. No partial result or
+proposal is reported as success when processing limits are exceeded.
+
+### Preserved security and compatibility
+
+Account/family identity, reservation ownership, maintenance creator permission,
+current-entity validation, business conflicts, immutable proposal arguments,
+UUID/revision approval, single pending proposal, execution-time snapshot checks,
+transactional execution, ledger idempotency, deletion fencing and RESTRICT/retention
+guarantees remain in their existing services. Approval/execution use zero models.
+No migration, PostgreSQL extension, mobile change, SDK/model change, provider-round
+increase, unconditional repair call, support rewrite or analytics rewrite is added.
+Mobile protocol remains agent-proposals-v1 and the existing text/cards UI is used.
+
+### Final local verification
+
+PostgreSQL **17.11**, Docker `fca-agent-semantic-disposable`, bound only to
+127.0.0.1:55479. `fca_agent_disposable` is verified before schema resets/imports;
+the existing deletion fixture additionally uses synthetic `test_gemini` in that
+same verified container. No live environment was connected. The existing approved
+proposal migration was exercised, not changed.
+
+| Suite | Executed | Failures/errors/skips |
+|---|---:|---:|
+| New semantic product/conversation/security tests | 51 | 0/0/0 |
+| Frozen provider regression suite | 15 | 0/0/0 |
+| AGENT-61–65 | 12 | 0/0/0 |
+| Calendar continuation/exact capture | 18 | 0/0/0 |
+| Evidence/security suite | 42 | 0/0/0 |
+| Historical orchestration boundaries | 12 | 0/0/0 |
+| PostgreSQL migration/execution/concurrency/ledger suite | 39 | 0/0/0 |
+| Actual deletion orchestration integration | 2 | 0/0/0 |
+| Unit, temporal, support, auth, identity, family, chat checks | 172 | 0/0/0 |
+| Android selected Chat/Agent unit tests, actually rerun offline | 25 | 0/0/0 |
+| Swift 6.4.1 Linux Chat checks, compiled and executed | 80 checks | 0 failures |
+
+The PostgreSQL runs contain 191 executions but **176 distinct tests**, because
+EvidenceSecurityTests inherits the 15 frozen tests. Do not add those twice.
+Combined Backend count is **348 distinct tests** (176 PostgreSQL + 172 other).
+The temporal matrix additionally exercises 20 range/reference-clock subcases,
+explicit midnight rejection and three spoken-duration forms; these are not added
+again to test-method totals. All seven mutation actions were prepared and approved
+through existing deterministic execution, with no mutation before approval.
+
+Covered new cases include separate old/new intervals; interval-specific cancel;
+actual choices and retained changes; ordinals/natural clock choices; typo choice,
+duplicates, rejection and no match; multi-vehicle selection; expired/forged/changed
+selection; cross-owner/family restrictions; permission changes; topic switches;
+legacy state versions; malformed redundant claims; date-role contradictions;
+overnight/duration; exact proposal TTL; and final-deadline transactional rollback.
+
+Existing PostgreSQL tests cover concurrent approvals, deletion exclusion locking,
+deferred failures, rollback, idempotency and ledger retention. Local test setup
+errors (guarded DB name, Windows default text encoding, one mistyped test-class
+name) were corrected in invocation/runner setup without weakening assertions.
+An Android UP-TO-DATE result was followed by an explicit test-task rerun before
+reporting execution. No Xcode/iOS simulator or physical-device test ran here.
+
+Support catalog drift, Python syntax and git diff checks pass. Frozen A–H and
+calendar capture SHA-256 values match the tests-first specification. All original
+captured arguments/product assertions are unchanged. The old exact-schema test
+was updated solely to assert the approved new strict tool schema.
+Local PostgreSQL logs: `.git/semantic-<unittest target>.log`; Android JUnit reports
+remain under the ignored existing build output. No evidence/ledger file is staged.
+
+### Efficiency and acceptance boundary
+
+Offline SDK 2.17.0 serialization with identical synthetic initial message, model,
+tool mode and no history: **11,308 -> 15,226 UTF-8 bytes** (+3,918; approximately
+34.6%). Both requests expose ten initial tools. This measures serialization, not
+tokens, real-provider cost or latency. Reproduce with
+`tests/local_agent/measure_semantic_request.py`.
+
+Actual mocked application orchestration verifies one call per complete/clarifying
+interpretation turn, including ambiguity then selection. Selection currently still
+uses the ordinary single interpretation call; a zero-call selection fast path was
+optional and is not introduced. Structured approval remains zero-model.
+
+Remaining limits: natural language is bounded, not unrestricted; unsupported or
+ambiguous role associations need clarification. Independent held-out inputs,
+current-provider behavior and physical acceptance remain unverified. Retain the
+existing AGENT-01–65 traceability/results; the new tests supplement rather than
+replace those requirements. AGENT-66–71 live argument details remain unknown.
+
+Recommend at least 12 independently authored scenarios / about 24 model turns,
+covering all actions, multiple entities, typos, contradictions, stale context and
+role assignment, with negative authorization controls. Using the **previously
+reviewed, not newly quoted** USD 0.25/M input and 1.50/M output, FX 4, 2x margin,
+32,000 input-byte bound and 2,048 output-token bound gives 0.088576 ILS reserved
+per call, or 2.125824 ILS for 24 calls. A separate 2.50 ILS evaluation allocation
+would provide limited headroom. Fresh pricing, full serialized-input bounds and
+owner approval are mandatory before any future call; this is not an invoice or
+permission to spend. Physical Round 5 spending must first be reconciled under the
+owner's 4.50 ILS cumulative ceiling. Existing ledger reservations remain 3.438792
+ILS; no reset, refund or additional reservation occurred during this work.
+
+Ready for focused local owner/reviewer review and independent held-out design,
+not claimed physically accepted or approved for publication. Any push, CI,
+Development deployment or paid acceptance remains a separate owner decision.
