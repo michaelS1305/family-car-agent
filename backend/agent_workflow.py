@@ -89,7 +89,7 @@ def source_fields(action, arguments, message):
 from agent_evidence import matches
 
 
-def verified_fields(tools, conn, context, action, arguments):
+def verified_fields(tools, conn, context, action, arguments, continuing=False):
     from agent_evidence import selector_span, date_span, time_span, generic_vehicle
     from agent_diagnostics import validation
     if type(arguments) is not dict or set(arguments)-set(FIELDS[action])-{'continue_pending'}:
@@ -129,6 +129,15 @@ def verified_fields(tools, conn, context, action, arguments):
                 source=time_span(tools.message,value,tools.reference)
             else:
                 source=date_span(tools.message,value,tools.reference)
+                if source is None and continuing and key=='date_expression':
+                    saved=context.get('pending_business',{})
+                    retained=saved.get('temporal',{})
+                    if retained.get('reference_at'):
+                        try:
+                            old_reference=datetime.fromisoformat(retained['reference_at'])
+                            if resolve(value,old_reference,day=value)['date']==retained.get('date'):
+                                source=retained['date'];provenance='retained_date'
+                        except (ValueError,TemporalClarification): pass
         if source is None:
             invalid=True
             validation('grounding',key,'string',value,'normalization_mismatch')
@@ -140,9 +149,17 @@ def verified_fields(tools, conn, context, action, arguments):
 
 def run(tools,conn,context,action,arguments):
     from agent_diagnostics import decision
-    fields,evidence,invalid=verified_fields(tools,conn,context,action,arguments)
     saved=context.get('pending_business',{})
-    continuing=arguments.get('continue_pending',False)
+    continuing=arguments.get('continue_pending',False) if type(arguments) is dict else False
+    # A whole-message clock interval can fill the exact outstanding hours slot.
+    # Never infer continuation for a new action/topic or an explicit false flag.
+    if type(arguments) is dict and 'continue_pending' not in arguments and saved.get('action')==action and saved.get('missing')=='MISSING_TIME_RANGE':
+        try:
+            resolve_business_time(tools.message,tools.reference,time_expression=tools.message,
+                                  retained=saved.get('temporal'))
+            continuing=True
+        except TemporalClarification: pass
+    fields,evidence,invalid=verified_fields(tools,conn,context,action,arguments,continuing)
     if continuing and saved.get('action')!=action:
         decision('continuation','INVALID_CONTINUATION')
         raise ProposalError('INVALID_CONTINUATION',422)
@@ -173,7 +190,7 @@ def run(tools,conn,context,action,arguments):
                 'code':code,'clarification':text or question(code,tools.message)}
 
     # Resolve a changed date now, but never reinterpret a retained relative date.
-    if 'date_expression' in fields:
+    if 'date_expression' in fields and evidence['date_expression']['kind']!='retained_date':
         try:
             pending['temporal']=resolve(tools.message,tools.reference,day=fields['date_expression'])
         except TemporalClarification as error:

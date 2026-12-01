@@ -53,7 +53,17 @@ attribute, so frozen dates remain reproducible after the capture day.
 
 No migration, feature-default change, live DB/configuration access, push, CI or
 release build. Original evidence and durable budget ledger remain under `.git`.
-Real-provider acceptance results will be appended after the committed local gate.
+Real-provider mutation acceptance at `8b92380`: all seven operations plus an
+explicit reservation variant succeeded on the first call, with correct persisted
+proposals and unchanged product rows. A subsequent real-model Case I failed:
+Gemini repeated `מחר` on the hours-only reply and omitted `continue_pending`.
+The exact captured calls were replayed; a new product assertion failed before
+correction. The Backend now recognizes only a complete clock-range reply to the
+same pending action's missing-hours slot, and verifies a repeated date against
+its original server reference (never reinterprets tomorrow on a later day).
+Explicit false, different actions, unrelated topics and contradictory dates remain
+rejected. Frozen A–H assertions are unchanged; 41 expanded checks and 39 existing
+PostgreSQL checks pass. The first failed paid Case I evidence is preserved.
 
 ---
 
