@@ -106,8 +106,16 @@ def verified_fields(tools, conn, context, action, arguments, continuing=False):
         if type(value) is str and value.strip() and len(value)<=500:
             if key=='description':
                 source=value if value in tools.message else None
+                saved=context.get('pending_business',{})
+                if source is None and continuing and saved.get('calendar_conflict'):
+                    if value==saved.get('fields',{}).get(key) and saved.get('evidence',{}).get(key):
+                        source=value;provenance='retained_description'
             elif key in ('vehicle','target'):
                 source=selector_span(tools.message,value)
+                saved=context.get('pending_business',{})
+                if source is None and key=='target' and continuing and saved.get('calendar_conflict'):
+                    if value==saved.get('fields',{}).get(key) and saved.get('target_snapshot'):
+                        source=value;provenance='retained_target'
                 if key=='target' and action=='cancel_reservation':
                     from agent_evidence import verified_reservation_target
                     equivalent=verified_reservation_target(conn,tools,context,value)
@@ -165,10 +173,37 @@ def verified_fields(tools, conn, context, action, arguments, continuing=False):
 def run(tools,conn,context,action,arguments):
     from agent_diagnostics import decision
     from agent_time import validate_operation_calendar
-    # Invariant is independent of which qualifiers the model elects to supply.
-    validate_operation_calendar(tools.message,tools.reference,action)
+    from agent_calendar import TEMPORAL_FIELDS, state, reference, choice
+    # Calendar failure is retained as non-executable, independently grounded
+    # evidence. The normal permission/entity path still runs before saving it.
+    conflict=None
+    try:
+        validate_operation_calendar(tools.message,tools.reference,action)
+    except TemporalClarification as error:
+        conflict=error
     saved=context.get('pending_business',{})
     continuing=arguments.get('continue_pending',False) if type(arguments) is dict else False
+    chosen=None
+    if saved.get('calendar_conflict') and not conflict and arguments.get('continue_pending') is not False:
+        ref=reference(tools,action,saved)
+        if ref is not None: chosen=choice(tools,saved,ref)
+        if chosen: continuing=True
+        elif continuing: raise ProposalError('INVALID_CONTINUATION',422)
+    if conflict:
+        # Do not let either conflicting date acquire authority. Unknown fields
+        # still reach the ordinary shape validator rather than being discarded.
+        arguments={k:v for k,v in arguments.items() if k not in TEMPORAL_FIELDS and k!='continue_pending'}
+        continuing=False
+    if chosen:
+        # Validate model date against the independent user choice, not vice versa.
+        slot='target_date_expression' if action in ('cancel_reservation','complete_maintenance','delete_maintenance') else 'date_expression'
+        supplied=arguments.get(slot)
+        if supplied is not None:
+            try:
+                if resolve(tools.message+'\n'+supplied,ref,day=supplied)['date']!=chosen:
+                    raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+            except (TemporalClarification,TypeError): raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
+        arguments={k:v for k,v in arguments.items() if k!=slot}
     # A whole-message clock interval can fill the exact outstanding hours slot.
     # Never infer continuation for a new action/topic or an explicit false flag.
     if type(arguments) is dict and 'continue_pending' not in arguments and saved.get('action')==action and saved.get('missing')=='MISSING_TIME_RANGE':
@@ -178,6 +213,9 @@ def run(tools,conn,context,action,arguments):
             continuing=True
         except TemporalClarification: pass
     fields,evidence,invalid=verified_fields(tools,conn,context,action,arguments,continuing)
+    if chosen:
+        fields[slot]=chosen
+        evidence[slot]={'source':tools.message,'kind':'resolved_calendar_choice','reference_at':ref.isoformat()}
     if continuing and saved.get('action')!=action:
         decision('continuation','INVALID_CONTINUATION')
         raise ProposalError('INVALID_CONTINUATION',422)
@@ -190,6 +228,7 @@ def run(tools,conn,context,action,arguments):
         if hashlib.sha256(row[0].encode()).hexdigest()!=anchor['label_hash']:
             raise ProposalError('TARGET_CHANGED',422)
     pending=dict(saved) if continuing else {'action':action,'fields':{}}
+    if conflict: pending['calendar_conflict']=state(tools,action,conflict)
     # Retain validated source fields, not model history or arbitrary prose.
     pending['fields']={**pending.get('fields',{}),**fields}
     pending['evidence']={**pending.get('evidence',{}),**evidence}
@@ -203,6 +242,8 @@ def run(tools,conn,context,action,arguments):
                 pending.pop(derived,None)
 
     def finish(code,text=None):
+        if conflict and code!='PERMISSION_DENIED':
+            code,text=conflict.code,conflict.clarification
         if code=='TEMPORAL_CLARIFICATION_REQUIRED':
             code='MISSING_DATE' if 'maintenance' in action or not pending.get('temporal') else 'INVALID_TIME_RANGE'
         pending['missing']=code
@@ -220,7 +261,9 @@ def run(tools,conn,context,action,arguments):
                 'code':code,'clarification':text or question(code,tools.message)}
 
     # Resolve a changed date now, but never reinterpret a retained relative date.
-    if 'date_expression' in fields and evidence['date_expression']['kind']!='retained_date':
+    if chosen and slot=='date_expression':
+        pending['temporal']=resolve(chosen,ref,day=chosen)
+    elif 'date_expression' in fields and evidence['date_expression']['kind']!='retained_date':
         try:
             pending['temporal']=resolve(tools.message,tools.reference,day=fields['date_expression'])
         except TemporalClarification as error:
@@ -300,7 +343,7 @@ def run(tools,conn,context,action,arguments):
         if values.get('target_date_expression'):
             try:
                 if 'target_date_expression' in fields:
-                    pending['target_date']=resolve(tools.message,tools.reference,day=fields['target_date_expression'])['date']
+                    pending['target_date']=chosen if chosen and slot=='target_date_expression' else resolve(tools.message,tools.reference,day=fields['target_date_expression'])['date']
                 targets=[row for row in targets if str(row[3])[:10]==pending['target_date']]
             except TemporalClarification as error: return finish(error.code,error.clarification)
         if values.get('vehicle') and 'maintenance' in action:
@@ -317,6 +360,12 @@ def run(tools,conn,context,action,arguments):
         # vehicle is immutable. Target ownership is rechecked by prepare/snapshot.
         if not values.get('vehicle') or 'maintenance' in action:
             selected=[row for row in cars if row[0]==target[1]]
+    if conflict:
+        if len(selected)==1:
+            import hashlib
+            pending['vehicle_ref']=str(selected[0][0])
+            pending['vehicle_evidence']={'ref':str(selected[0][0]),'label_hash':hashlib.sha256(selected[0][1].encode()).hexdigest()}
+        return finish(conflict.code,conflict.clarification)
     if action=='cancel_reservation':
         args={'action':action,'reservation_ref':str(target[0])};temporal=None
     else:

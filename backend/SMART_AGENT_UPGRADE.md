@@ -1358,3 +1358,54 @@ owner-confirmed allowance. No separate per-fix pushes, deployments or builds.
 - `ios/Sources/FamilyCarAgent/Chat/ChatCore.swift`
 - `ios/Sources/FamilyCarAgent/Chat/ChatModel.swift`
 - `ios/Sources/FamilyCarAgent/Chat/ChatScreen.swift`
+
+
+## Focused AGENT-64 calendar continuation correction (2026-12-01)
+
+The independently captured two-turn sequence is frozen in
+`tests/agent_calendar_capture.json`. Its source evidence SHA-256 is
+`c2cda01f76f823c9d3a30080f92ab13cfb15e7efc63832c1624391ba0401ebd4`.
+Tests-only checkpoint `6e568f3` reproduced the unchanged baseline: the first
+turn returned WEEKDAY_DATE_CONFLICT without a proposal or product mutation;
+the exact captured follow-up failed its proposal assertion with
+INVALID_MODEL_ARGUMENTS. Neither captured arguments nor clocks were repaired.
+
+Calendar validation previously exited before storing verified non-temporal
+fields. The focused correction retains independently grounded fields and
+revalidated vehicle/target anchors in a scoped, non-executable clarification.
+Conflicting dates remain alternatives, never selected temporal evidence.
+A same-action explicit date choice (including a date-only or weekday-only
+reply) is derived from user text independently of provider arguments. An omitted
+continuation flag is supported; explicit false cannot reuse the evidence.
+Repeated matching descriptions/targets require saved verification, and vehicle
+labels must match the still-active verified anchor. New details require current
+user evidence. Existing permission, snapshot, scope, approval and execution
+checks remain in force for all seven actions.
+
+Calendar evidence carries its original clock and owner/family/action scope.
+Reuse is bounded to 600 seconds, including across midnight; expired or
+incompatible context fails closed rather than silently reinterpreting dates.
+This is an evidence reuse limit, not a new deletion/retention job or proposal
+expiry change. Existing calendar, overnight and DST validation remains intact.
+Unqualified slash-only dates retain the existing ambiguous-locale rejection;
+ISO dates or explicit Hebrew date choices are supported. Topic switches clear
+pending context through the existing orchestration.
+
+Deterministic verification on disposable PostgreSQL 17.11:
+- New captured/boundary suite: 18 passed (including a 24-variant choice matrix).
+- Existing Round 4 suites: 12 + 15 passed.
+- Frozen provider suite: 17 passed.
+- Adversarial/provenance suite: 42 passed, including 17 inherited frozen cases;
+  temporal/diagnostic security tests: 3 passed.
+- Existing PostgreSQL Smart Agent suite: 39 passed.
+- Relevant foundation/workflow/acceptance/catalog/auth/chat unit checks: 107
+  passed; two deletion integration checks initially skipped without opt-in were
+  then executed separately against verified local test_gemini: 2 passed.
+- Earlier combined-process test-runner errors were closed-pool fixture lifecycle
+  errors; suites passed in separate processes. No product assertions weakened.
+
+No mobile, website, schema, model, external configuration or feature-default
+changes. No push, CI, deployment, live database access or proposal execution is
+authorized by this local verification. Two real-provider calls remain pending
+at this implementation checkpoint; results will be appended without replacing
+prior evidence or budget reservations.

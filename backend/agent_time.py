@@ -157,7 +157,10 @@ def validate_calendar_claims(message, reference):
             question=(f'{label(actual)} חל ב{HEBREW_WEEKDAYS[actual.weekday()]}. '
                       f'התכוונת ל{HEBREW_WEEKDAYS[alternative.weekday()]}, {label(alternative)}, '
                       f'או ל{HEBREW_WEEKDAYS[actual.weekday()]}, {label(actual)}?')
-            raise TemporalClarification('WEEKDAY_DATE_CONFLICT',question)
+            error=TemporalClarification('WEEKDAY_DATE_CONFLICT',question)
+            # Alternatives are choices, never an authoritative selected date.
+            error.alternatives=[actual.isoformat(),alternative.isoformat()]
+            raise error
 
 def validate_operation_calendar(message, reference, action):
     """Check all calendar mentions, retaining explicit target/replacement roles.
