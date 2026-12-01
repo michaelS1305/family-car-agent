@@ -1,3 +1,83 @@
+# Round 4 focused correction (AGENT-61–65) — 2026-12-01
+
+Current local implementation report. This section supersedes earlier readiness statements; all historical reports and captured evidence below remain intact. No release/publication is authorized by this report.
+
+## Baseline, evidence and limits
+
+- Reviewed baseline and verified remote develop: `88eb0f1baa3cb230a32cc9a10adf87f2ebdee1dd`.
+- Physical Round 4: 11/16 acceptance checks and six/seven mutations passed. AGENT-59 Light Mode, structured approval/rejection, recovery and chronological cards remain unchanged.
+- Tests-only checkpoint: `da4ff0c` (`test(agent): freeze Round 4 product and conversation regressions`). Implementation checkpoint is the commit containing this section; obtain with `git rev-parse HEAD`.
+- Exact live provider arguments for AGENT-61–65 were NOT captured. New arguments are explicitly synthetic reproduction variants, not historical provider payloads. Physical user messages and sanitized categorical observations are supplied evidence, not newly collected logs. No private request identifiers are committed.
+- Frozen A–H fixture working-copy SHA-256 remains `e166fa5d1b38a105ee0d3485094892cd3490cd79d16e07ad9eb68eeb4e8a7225`; Git blob is unchanged since `8423d08`. Previous continuation tests and captured local files remain unchanged.
+
+| Finding | Supplied physical evidence | Confirmed mechanism and correction |
+|---|---|---|
+| AGENT-61 | “תבטל את ההזמנה שלי למחר” after create/update; target grounding normalization_mismatch; INVALID_MODEL_ARGUMENTS. One call, 3098 input/42 output; USD 0.00083750 reported. Exact target unknown. | Contiguous lexical grounding rejected synthetic redundant generic/contextual targets. Normalize only generic ownership/date qualifiers; verify every remaining label against current source or this context's completed proposal AND committed ledger AND current owned active reservation. Never accept a name merely because a unique row exists. Preserve explicit user selectors even if model omits them. |
+| AGENT-62 | “תזמין לי את הרכב למחר” → missing hours; “משש עד שמונה בערב” → vehicle normalization_mismatch. One call each; reported total tokens 3092/3364 and USD 0.00079925/0.00093725. Actual vehicle unknown. | Pending vehicle identity existed, but repeated natural names were checked only against the hours-only message. Store bounded server-selected ref/name hash; requery current family/active row before reusing consistent redundant names. Original date/reference remains unchanged. |
+| AGENT-63 | iPhone automatic-identification and using-CarPlay questions both received the same Bluetooth answer. Two calls each, 9006/89 and 7985/78 input/output; 17158 total tokens, USD 0.00449825 reported. | `agent_support.lookup` hardcoded the Bluetooth answer for every automatic_connection topic; `grounded` discarded model rendering. Use actual current message plus finite retained topic/platform/kind; distinct general iPhone, using CarPlay, no CarPlay, Bluetooth, Android, unknown-platform responses. Catalog-owned rendering terminates the tool turn; no discarded second inference. |
+| AGENT-64 | “תוסיף לי טיפול החלפת שמן ליונדאי ביום חמישי בתאריך 06/12/2026” produced Sunday proposal, rejected by owner; no item created. One call, 3270 tokens, USD 0.00087625 reported. Arguments unknown. | Calendar checker recognized comma/whitespace adjacency but not the date connector. Verify all operation source evidence before field selection, including connectors, reverse ordering and relative dates. Separate explicit replacement/overnight roles; ambiguous associations require clarification. |
+| AGENT-65 | “איזה פעולות אתה יכול לבצע בשבילי ומה אני יכול לעשות רק דרך האפליקציה” received a generic choose-an-action response. One call, 3261 tokens, USD 0.00083650 reported. Argument unknown. | conversation_reply had no capabilities category and unsupported always rendered generic text. Add Backend-owned capability contract tied to the actual seven ACTIONS, authoritative scope and permission distinctions, Hebrew/English explanation and compatibility with older routing categories. |
+
+The categorical live failure stages are confirmed supplied evidence. The exact AGENT-61/62 historical representations and their precise contextual dependencies remain unproven. Synthetic variants reproduce the demonstrated mechanisms. No claim is made that Gemini will choose these variants next time.
+
+## Test-first proof and conversation behavior
+
+The untouched baseline ran 12 new product test methods: seven methods failed, five passed, with 29 failed assertions/subtests (18 redundant-vehicle combinations, four cancellation assertions, five calendar assertions, support and capability assertions). Failures were PROPOSAL_PERSISTED vs INVALID_MODEL_ARGUMENTS, missing structured support termination/relevance, WEEKDAY_DATE_CONFLICT vs PROPOSAL_PERSISTED, and missing capability distinctions. Successful controls included unsupported target rejection, negative continuation, retirement, separate target/replacement dates and topic switching.
+
+`backend/tests/test_agent_round4.py` is byte-equivalent after line-ending normalization to the tests-only commit. No expected argument or product assertion was changed. All 12 now pass, including the complete 36-combination vehicle/date/time/flag matrix. Additional boundary tests were added separately.
+
+- A: real PostgreSQL create → separate structured approval → update → approval → cancel proposal → approval. Current reservation becomes `cancelled` (existing soft-cancellation contract, not physical history deletion). Preparation never changes product rows. Mocked-provider orchestration preserves actual conversation history across all three requests; one call/turn.
+- B: hours clarification, then redundant natural vehicle, relative/absolute equivalent date, Hebrew/24-hour/AM-PM hours, flag present/omitted. Original reference clock survives midnight. Different vehicle/date, explicit false, retired/renamed anchor, wrong action and cross-family context fail safely.
+- C: iPhone general → using CarPlay → no CarPlay → Bluetooth → Android. Five relevant distinct answers, even when model query/platform repeats obsolete information. Current message overrides model paraphrase. Detailed excluded guides remain excluded; only actual current app capabilities plus official catalog destinations are used.
+- D: exact physical sentence, reverse order, connectors/punctuation, English and relative weekday/date contradiction all stop before persistence even when model omits weekday or all date fields. Explicit choice of Sunday then produces the correct proposal. Existing target/replacement and overnight dates remain distinct.
+- E: capabilities explanation names information, all seven preparable operations, explicit structured approval, permissions and app/dedicated-interface-only functions. Follow-up unauthorized maintenance is denied in plain language.
+- F: incomplete mutation → unrelated read → hours reply cannot resurrect the previous pending mutation. Support/conversation topic changes also invalidate remembered reservation authority.
+
+## Security, provenance and integration points
+
+- `backend/agent_evidence.py`: reservation_selector / verified_reservation_target. Only bounded generic words and independently parsed dates are removed. Unknown personal/vehicle labels remain constraints. A remembered proposal must be completed and have a committed action result; current reservation ownership/family/status, vehicle activity and original committed times/vehicle are checked. Pending/rejected/stale/unrelated evidence cannot substitute for user input. Ambiguity never selects first.
+- `backend/agent_workflow.py`: retained vehicle name verification, server-selected vehicle evidence, current source calendar invariant, cancellation qualifiers, bounded reservation receipt context. No model-supplied IDs, new identity authority, direct execution or migration.
+- `backend/agent_time.py`: validate_calendar_claims and validate_operation_calendar. Explicit apposition contradictions produce dates/weekday alternatives (Thursday Dec 3 versus Sunday Dec 6). Unclear multiple-date association produces focused clarification; no silent numeric-date priority. DST, overnight and original-reference protections remain in existing resolver.
+- `backend/agent_support.py`, `agent_runtime.py`, `agent_response.py`: actual-question/platform/topic handling, catalog rendering and terminal support response. No website edits/catalog regeneration or removal of exclusions. App capability evidence: iOS Vehicles/VehicleConnectionSetupView.swift method cards and separate connection/disconnection setup; existing Android Bluetooth detection remains unchanged. App-only scope agrees with existing vehicle/family/settings and TAKE/RETURN interfaces; no unsupported admin features are promised.
+- `backend/agent_capabilities.py`: seven-operation map asserts exact ACTIONS agreement. Explanation of permissions does not grant permissions. Existing maintenance creator and reservation ownership checks remain authoritative.
+- Existing proposal/ledger execution services, 600-second expiry, UUID/revision binding, immutable arguments, one-pending-proposal rule, deletion fence, disabled recovery, RESTRICT/retention and diagnostic allowlists are unchanged.
+
+## Efficiency and executed verification
+
+Actual mocked SDK orchestration, not paid Gemini: support turns finish after one lookup call instead of two calls whose final text was discarded. Full synthetic request serialization sizes across the five-turn mixed conversation: **13355, 13879, 14328, 14793, 15308 bytes**. These include instructions, schemas and growing history. No measured paid token/cost or latency improvement is claimed. No routing/model/framework/tool-round expansion. Complete mutations remain one-call preparations and approvals remain zero-model.
+
+| Executed suite | Result |
+|---|---|
+| New unchanged test-first product methods | 12 passed; 36 continuation subcases within one method |
+| Additional Round 4 conversation/boundary tests | 15 passed, including 3 standalone support/calendar contract methods |
+| Frozen A–H, previous continuation, adversarial and privacy regressions | 47 passed; inherited frozen cases counted only once |
+| Existing Smart Agent PostgreSQL 17.11 suite | 39 passed; all seven actual execution paths, concurrency, duplicate approval, expiry, rejection, recovery, rollback, grants and ledger retention |
+| Existing Smart Agent offline unit/catalog suites | 75 passed |
+| Auth/family/chat plus actual account-deletion tests | 56 passed, including 2 real PostgreSQL worker/ledger-deletion tests; not added again as a separate total |
+| Android Chat (actual cached Gradle/Robolectric unit execution) | 25 passed, 0 failures/errors/skips across five suites |
+| Swift Chat (actual Swift 6 WSL execution) | 80 checks passed; no Xcode/device rendering claim |
+| Support catalog drift, Python syntax, git diff check | Passed |
+
+All final selected suites have zero failures/skips. Database destination was checked before importing application services: isolated Docker postgres:17, PostgreSQL 17.11, loopback 127.0.0.1:55479, fca_agent_disposable; existing account-deletion fixtures use local test_gemini with per-test schemas. Synthetic data only. Existing migration used solely to initialize disposable test schema; no new migration.
+
+Intermediate failures are disclosed: module-wide discovery selected the imported frozen DB fixture twice and correctly stopped at its initialized-database safety guard; rerun selected its single owning class. The broader 39-test suite found an overnight-role regression and a changed retired-vehicle error code; both corrected, original tests untouched, final 39 passed. No assertions were suppressed.
+
+## Budget, remaining acceptance and release gates
+
+No paid Gemini calls, provider requests or budget reservations occurred. Ledger remains `C:\Projects\family-bot-agent\.git\agent-evaluation-budget.sqlite3`, reserved **2.497404 ILS**, SHA-256 `5494cba53056ebeb586bde3dd19dac0a85360c6f00e13aa327881e3dea11fa98`. Prior-ceiling remainder **0.002596 ILS** is not permission to make a call. Owner-reported cumulative ceiling is now 3.50 ILS, but complete Round 4 live spending is unreconciled; no additional 1 ILS is assumed available.
+
+Minimum useful separately approved provider set: one cancellation with seeded verified create/update history; two-turn missing-hours continuation; three support turns (iPhone/using/no CarPlay); contradiction plus explicit resolution; capability explanation; unauthorized maintenance follow-up. **10 calls maximum**, each reserved before use, zero retries, no automatic proposal approval. Bluetooth/Android routing already deterministic; optional paid checks would need additional explicit reservation.
+
+Planning estimate ONLY using previous historical price assumptions ($0.25/M input, $1.50/M output, 4 ILS/USD, 2x margin, max2048 output): with a strictly enforced 20000-byte full-request cap, reserve **0.064576 ILS/call, 0.645760 ILS for 10**. Existing 48000-byte upper bound would instead require **1.205760 ILS**. Reverify official pricing/FX, reconcile all live spending and receive separate approval first. If a request exceeds the chosen cap or available ledger allowance, do not call. No ledger reset/refund/extension was made here.
+
+Limitations: exact live args remain unknown; deterministic verification is not proof of current-provider behavior. Natural-language association is deliberately conservative and unclear unsupported formulations still request clarification. Updated iPhone guides remain excluded/unintegrated. Xcode CI and physical acceptance not executed. No mobile source/UI changed, including the physically accepted AGENT-59 correction.
+
+Changed files (10 total): backend/agent_evidence.py; backend/agent_workflow.py; backend/agent_time.py; backend/agent_support.py; backend/agent_runtime.py; backend/agent_response.py; backend/agent_capabilities.py; backend/tests/test_agent_round4.py; backend/tests/test_agent_round4_boundaries.py; backend/SMART_AGENT_UPGRADE.md.
+
+Ready for owner review of this local correction. Subsequent release requires explicit approval to push, component-aware CI/full Xcode verification, signed Development artifact and physical acceptance. No push, CI/CD, deployment, live database access, external configuration change or Production modification occurred. SMART_AGENT_ENABLED default remains false. No migration required.
+
+---
+
 # Final evidence-driven acceptance report — 2026-12-01
 
 This is the current implementation/verification state; it supersedes the historical sections below. Local review only. No publication or deployment is authorized by this report.

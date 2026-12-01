@@ -138,10 +138,13 @@ def exact_span(message, span):
 def validate_calendar_claims(message, reference):
     """Check adjacent weekday/date claims even if a tool selects only one span."""
     weekdays = '|'.join(WEEKDAYS)
-    dates = r'(?:\d{1,2}[./]\d{1,2}[./]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2} ב?(?:'+'|'.join(HEBREW_MONTHS)+r')(?: \d{4})?)'
+    dates = r'(?:\d{1,2}[./]\d{1,2}[./]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2} ב?(?:'+'|'.join(HEBREW_MONTHS)+r')(?: \d{4})?|'+ '|'.join(sorted(DAYS,key=len,reverse=True))+r')'
     text=normalized(message)
-    claims=[(match[1],match[2]) for match in re.finditer(r'(?<!\w)('+weekdays+r')[,\s]+('+dates+r')(?!\w)',text)]
-    claims += [(match[2],match[1]) for match in re.finditer(r'(?<!\w)('+dates+r')[,\s]+(?:יום )?('+weekdays+r')(?!\w)',text)]
+    # Connectors express apposition, not replacement. Deliberately exclude
+    # from/to, מתאריך/לתאריך, instead/in place of: those bind different roles.
+    bridge=r'[\s,():–—-]+(?:(?:בתאריך|בתאריך של|on|dated|the date|which is|שהוא|שחל ב)\s+)?'
+    claims=[(match[1],match[2]) for match in re.finditer(r'(?<!\w)('+weekdays+r')'+bridge+r'('+dates+r')(?!\w)',text)]
+    claims += [(match[2],match[1]) for match in re.finditer(r'(?<!\w)('+dates+r')'+bridge+r'(?:(?:ב?יום|on) )?('+weekdays+r')(?!\w)',text)]
     for weekday,expression in claims:
         if '/' in expression and re.search(r'[\u0590-\u05ff]',message): expression=expression.replace('/','.')
         actual=resolve_day(expression,reference)
@@ -155,6 +158,38 @@ def validate_calendar_claims(message, reference):
                       f'התכוונת ל{HEBREW_WEEKDAYS[alternative.weekday()]}, {label(alternative)}, '
                       f'או ל{HEBREW_WEEKDAYS[actual.weekday()]}, {label(actual)}?')
             raise TemporalClarification('WEEKDAY_DATE_CONFLICT',question)
+
+def validate_operation_calendar(message, reference, action):
+    """Check all calendar mentions, retaining explicit target/replacement roles.
+
+    Adjacent appositions get precise alternatives. Multiple dates with no safe
+    role boundary get a clarification, never an arbitrary winning model span.
+    """
+    validate_calendar_claims(message,reference)
+    text=normalized(message)
+    dates=r'\d{4}-\d{2}-\d{2}|\d{1,2}[./]\d{1,2}[./]\d{4}|'+ '|'.join(sorted(DAYS,key=len,reverse=True))
+    weekdays=r'(?:(?:ב|ל|מ)?יום\s+(?:ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)|monday|tuesday|wednesday|thursday|friday|saturday|sunday)'
+    mentions=[]
+    for m in re.finditer(r'(?<!\w)(?:'+dates+'|'+weekdays+r')(?!\w)',text):
+        value=m[0];weekday=weekday_name(re.sub(r'^מיום ','יום ',value))
+        if weekday in WEEKDAYS: parsed=('weekday',WEEKDAYS[weekday])
+        else:
+            try: parsed=('date',resolve_day(value.replace('/','.') if re.search(r'[\u0590-\u05ff]',message) else value,reference))
+            except TemporalClarification: continue
+        mentions.append((m.start(),m.end(),parsed))
+    for left,right in zip(mentions,mentions[1:]):
+        gap=text[left[1]:right[0]]
+        replacement=action.startswith('update_') and bool(re.search(r'לתאריך|ליום|\bto\b|במקום|instead|ל-?\s*$',gap+text[right[0]:right[0]+4]))
+        ending='reservation' in action and bool(re.search(r'תאריך הסיום|\bעד\b|end(?:ing)? (?:on|date)|until|through',gap))
+        if replacement or ending: continue
+        a,b=left[2],right[2]
+        consistent=(a==b or a[0]=='weekday' and b[0]=='date' and a[1]==b[1].weekday()
+                    or b[0]=='weekday' and a[0]=='date' and b[1]==a[1].weekday())
+        if not consistent:
+            raise TemporalClarification('TEMPORAL_CLARIFICATION_REQUIRED',
+                'יש כמה פרטי תאריך שלא ברור כיצד הם קשורים. מה תאריך הפריט הקיים ומה התאריך הרצוי?' if re.search(r'[\u0590-\u05ff]',message)
+                else 'The date references need clarification. Which identifies the existing item and which is the requested date?')
+
 
 def resolve(message, reference, *, day, start=None, end=None, end_day=None, duration=None):
     if reference.utcoffset() is None:

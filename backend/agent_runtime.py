@@ -50,8 +50,8 @@ def declarations(initial=False):
     tools.extend([
         {'name':'read_information','description':'Route a question about existing vehicle/family data or analytics. Not for creating/changing/cancelling anything.',
          'parameters':object_schema({})},
-        {'name':'conversation_reply','description':'Greeting, genuinely unsupported request, or request too vague to identify any action. Never use instead of a supported preparation tool.',
-         'parameters':object_schema({'kind':{'type':'string','enum':['greeting','unsupported','clarify_request']}},('kind',))},
+        {'name':'conversation_reply','description':'Capabilities/app-only explanation (kind=capabilities), greeting, genuinely unsupported request, or request too vague to identify any action. Never use instead of a supported preparation tool.',
+         'parameters':object_schema({'kind':{'type':'string','enum':['greeting','unsupported','clarify_request','capabilities']}},('kind',))},
     ])
     from agent_workflow import declarations as business_declarations
     tools=[tool for tool in tools if tool['name'] not in ('prepare_action_proposal','revise_action_proposal')]
@@ -150,16 +150,22 @@ class AgentTools:
             if name=='read_information':
                 if arguments: raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
                 context.pop('pending_business',None)
+                context.pop('reservation_evidence',None)
                 self._save(conn,context)
+                from agent_capabilities import requested,explain
+                if requested(self.message): return {'workflow_terminal':True,'clarification':explain(self.message)}
                 return {'read_ready':True,'instruction':'Use the appropriate authorized read tools to answer the current question.'}
             if name=='conversation_reply':
-                if set(arguments)!={'kind'} or arguments['kind'] not in ('greeting','unsupported','clarify_request'):
+                if set(arguments)!={'kind'} or arguments['kind'] not in ('greeting','unsupported','clarify_request','capabilities'):
                     raise ProposalError('INVALID_MODEL_ARGUMENTS',422)
                 messages={'greeting':('איך אפשר לעזור עם רכבי המשפחה?','How can I help with your family vehicles?'),
                     'unsupported':('אפשר לעזור במידע על הרכבים, בהזמנות ובטיפולים. איזו פעולה מתאימה לך?','I can help with vehicle information, reservations and maintenance. What would you like to do?'),
                     'clarify_request':('מה תרצה לבדוק או לשנות?','What would you like to check or change?')}
                 import re
-                context.pop('pending_business',None);self._save(conn,context)
+                context.pop('pending_business',None);context.pop('reservation_evidence',None);self._save(conn,context)
+                from agent_capabilities import requested,explain
+                if arguments['kind']=='capabilities' or requested(self.message):
+                    return {'workflow_terminal':True,'clarification':explain(self.message)}
                 return {'workflow_terminal':True,'clarification':messages[arguments['kind']][0 if re.search(r'[\u0590-\u05ff]',self.message) else 1]}
             if name=='revise_action_proposal':
                 allowed={'proposal_ref','temporal_ref','vehicle_ref','description'}
@@ -221,13 +227,18 @@ class AgentTools:
                 return proposal
             if name=='lookup_support':
                 if set(arguments)-{'query','platform'} or 'query' not in arguments: raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
+                if type(arguments['query']) is not str or not arguments['query'].strip() or len(arguments['query'])>4000:
+                    raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
                 from agent_support import lookup
-                prior=context.get('support_topic')
-                result=lookup(**arguments,previous_topic=prior)
+                prior=context.get('support_context',context.get('support_topic'))
+                # Model routing is not evidence for the actual question/platform.
+                result=lookup(self.message,platform=arguments.get('platform'),previous_topic=prior)
                 context['support_topic']=result.get('topic')
+                context['support_context']={k:result.get(k) for k in ('topic','platform','kind')}
                 context.pop('pending_business',None)
+                context.pop('reservation_evidence',None)
                 self._save(conn,context)
-                return result
+                return {**result,'workflow_terminal':True}
             if name=='get_family_context':
                 if set(arguments)-{'include_address'} or type(arguments.get('include_address',False)) is not bool: raise ProposalError('INVALID_TOOL_ARGUMENTS',422)
                 return self._remember_result(conn,context,agent_reads.family(conn,self.user,arguments.get('include_address',False)))

@@ -108,6 +108,20 @@ def verified_fields(tools, conn, context, action, arguments, continuing=False):
                 source=value if value in tools.message else None
             elif key in ('vehicle','target'):
                 source=selector_span(tools.message,value)
+                if key=='target' and action=='cancel_reservation':
+                    from agent_evidence import verified_reservation_target
+                    equivalent=verified_reservation_target(conn,tools,context,value)
+                    if equivalent is not None:
+                        source=equivalent;provenance='verified_reservation'
+                if source is None and key=='vehicle' and continuing:
+                    saved=context.get('pending_business',{})
+                    verified=saved.get('vehicle_evidence',{})
+                    if saved.get('action')==action and verified.get('ref')==saved.get('vehicle_ref'):
+                        row=conn.execute('SELECT display_name FROM vehicles WHERE vehicle_ref=%s AND family_id=%s AND retired_at IS NULL',
+                            (verified['ref'],tools.user.family_id)).fetchone()
+                        import hashlib
+                        if row and hashlib.sha256(row[0].encode()).hexdigest()==verified.get('label_hash') and matches(value,row[0]) and not generic_vehicle(value):
+                            source=row[0];provenance='retained_vehicle'
                 if source is None and key=='vehicle' and generic_vehicle(tools.message):
                     cars=conn.execute('SELECT vehicle_ref,display_name FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 2',(tools.user.family_id,)).fetchall()
                     if len(cars)==1 and matches(value,cars[0][1]):
@@ -150,6 +164,9 @@ def verified_fields(tools, conn, context, action, arguments, continuing=False):
 
 def run(tools,conn,context,action,arguments):
     from agent_diagnostics import decision
+    from agent_time import validate_operation_calendar
+    # Invariant is independent of which qualifiers the model elects to supply.
+    validate_operation_calendar(tools.message,tools.reference,action)
     saved=context.get('pending_business',{})
     continuing=arguments.get('continue_pending',False) if type(arguments) is dict else False
     # A whole-message clock interval can fill the exact outstanding hours slot.
@@ -164,6 +181,14 @@ def run(tools,conn,context,action,arguments):
     if continuing and saved.get('action')!=action:
         decision('continuation','INVALID_CONTINUATION')
         raise ProposalError('INVALID_CONTINUATION',422)
+    if continuing and saved.get('vehicle_evidence'):
+        import hashlib
+        anchor=saved['vehicle_evidence']
+        row=conn.execute('SELECT display_name FROM vehicles WHERE vehicle_ref=%s AND family_id=%s AND retired_at IS NULL',
+                         (anchor['ref'],tools.user.family_id)).fetchone()
+        if not row: raise ProposalError('VEHICLE_UNAVAILABLE',422)
+        if hashlib.sha256(row[0].encode()).hexdigest()!=anchor['label_hash']:
+            raise ProposalError('TARGET_CHANGED',422)
     pending=dict(saved) if continuing else {'action':action,'fields':{}}
     # Retain validated source fields, not model history or arbitrary prose.
     pending['fields']={**pending.get('fields',{}),**fields}
@@ -208,6 +233,19 @@ def run(tools,conn,context,action,arguments):
         except TemporalClarification as error: return finish(error.code,error.clarification)
     if invalid:
         return finish('INVALID_MODEL_ARGUMENTS')
+    if action=='cancel_reservation' and not values.get('target'):
+        from agent_evidence import reservation_selector
+        selector,_=reservation_selector(tools.message,tools.reference)
+        if selector: values['target']=selector
+    if action=='cancel_reservation' and not values.get('target_date_expression'):
+        from agent_evidence import spans
+        found={}
+        for span in spans(tools.message):
+            try: found[resolve(span,tools.reference,day=span)['date']]=span
+            except TemporalClarification: pass
+        if len(found)>1: return finish('AMBIGUOUS_TARGET')
+        if found:
+            fields['target_date_expression']=values['target_date_expression']=next(iter(found.values()))
     if 'maintenance' in action:
         creator=conn.execute('SELECT created_by_user_id FROM families WHERE id=%s',(tools.user.family_id,)).fetchone()
         if not creator or creator[0]!=tools.user.user_id: return finish('PERMISSION_DENIED')
@@ -289,6 +327,8 @@ def run(tools,conn,context,action,arguments):
         args={'action':action}
         if vehicle:
             pending['vehicle_ref']=str(vehicle[0]);args['vehicle_ref']=str(vehicle[0])
+            import hashlib
+            pending['vehicle_evidence']={'ref':str(vehicle[0]),'label_hash':hashlib.sha256(vehicle[1].encode()).hexdigest()}
         if target: args['maintenance_ref' if 'maintenance' in action else 'reservation_ref']=str(target[0])
         temporal=pending.get('temporal')
         if action in ('complete_maintenance','delete_maintenance'): temporal=None
@@ -348,6 +388,10 @@ def run(tools,conn,context,action,arguments):
     proposal=prepare(conn,tools.user,tools.chat_id,args,temporal)
     decision('terminal','PROPOSAL_PERSISTED')
     context.pop('pending_business',None)
+    if action in ('create_reservation','update_reservation'):
+        context['reservation_evidence']=proposal['proposal_id']
+    else:
+        context.pop('reservation_evidence',None)
     tools._save(conn,context)
     tools.proposals=[proposal]
     return {**proposal,'workflow_terminal':True,'code':'PROPOSAL_PERSISTED'}

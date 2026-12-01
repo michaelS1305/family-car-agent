@@ -23,11 +23,14 @@ def grounded(tools,reply):
         if support.get('topic')=='automatic_connection':
             return support['answer']+'\n[מרכז התמיכה]('+support['support_url']+')'
         links=[]
+        answers=[]
         for item in support.get('items',[]):
+            if item.get('answer') and not item.get('requires_support'):
+                answers.append(plain(item['answer']))
             if item.get('url') and not item.get('requires_support'):
                 links.append('['+plain(item['title']).replace('[','').replace(']','')+']('+item['url']+')')
         if not links: links=['[מרכז התמיכה]('+support['support_url']+')','[יצירת קשר]('+support['fallback_url']+')']
-        return 'מרכז התמיכה הרשמי של Family Car Agent:\n'+'\n'.join(dict.fromkeys(links))
+        return '\n'.join(answers+['מרכז התמיכה הרשמי של Family Car Agent:']+list(dict.fromkeys(links)))
     if re.search(r'carplay|bluetooth|shortcut|אוטומצי|קיצור דרך|קיצורי דרך|בלוטות|קארפליי|\bAUX\b|\bUSB\b|\bWaze\b',reply,re.I):
         # No model-authored connection instructions, including when it ignored
         # the catalog tool. These destinations are catalog-owned, not generated.

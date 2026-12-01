@@ -93,3 +93,54 @@ def generic_vehicle(message):
     # Only an explicit generic slot followed by a temporal clause/end. A phrase
     # such as "הרכב מאזדה" is not permission to substitute the sole Hyundai.
     return bool(re.search(r'(?<!\w)(?:ה?רכב|my car|the car|the vehicle)(?=\s+(?:ל?מחר|היום|בתאריך|בין|לשעה|לשעתיים|tomorrow|today|on|between)\b|\s*$)', normalized(message)))
+
+
+def reservation_selector(text, reference):
+    """Parse generic/ownership/date qualifiers; leave every unknown token intact."""
+    dates={}; found=[]
+    for span in spans(text):
+        try:
+            day=resolve(span,reference,day=span)['date']
+            dates[day]=span;found.append(span)
+        except TemporalClarification: pass
+    remainder=normalized(text)
+    for span in sorted(found,key=len,reverse=True):
+        remainder=remainder.replace(normalized(span),' ')
+    filler=GENERIC | {'booking','booked','את','ל','for','on','שעדכנו','שיצרנו',
+                      'שעשינו','עכשיו','האחרונה','האחרון','just','created','updated','last',
+                      'תבטל','בטל','cancel'}
+    return ' '.join(w for w in tokens(remainder) if w not in filler),set(dates)
+
+
+def verified_reservation_target(conn, tools, context, value):
+    """No unique-row fallback: every supplied label/date needs source evidence."""
+    if not re.search(r'ה?הזמנה|reservation|booking',tools.message,re.I): return None
+    remainder,dates=reservation_selector(value,tools.reference)
+    user_remainder,user_dates=reservation_selector(tools.message,tools.reference)
+    if len(dates)>1 or len(user_dates)>1 or dates and dates!=user_dates: return None
+    if not remainder:
+        # Preserve an explicit current-message selector even if the model omits
+        # it. Generic output cannot erase a contradictory requested vehicle.
+        return user_remainder or 'הזמנה'
+    # Completed proposal + committed ledger, scoped to this context's operation.
+    proposal=context.get('reservation_evidence')
+    if not proposal: return None
+    row=conn.execute("""SELECT p.arguments,a.result FROM chat_action_proposals p
+        JOIN chat_tool_actions a ON a.proposal_id=p.proposal_id AND a.status='completed'
+        WHERE p.proposal_id=%s AND p.user_id=%s AND p.family_id=%s AND p.status='completed'
+        AND p.action_type IN ('create_reservation','update_reservation')""",
+        (proposal,tools.user.user_id,tools.user.family_id)).fetchone()
+    if not row or not row[1].get('success'): return None
+    args,result=row
+    current=conn.execute("""SELECT v.display_name,r.start_time,r.end_time,v.vehicle_ref
+        FROM reservations r JOIN users u ON u.id=r.user_id JOIN vehicles v ON v.id=r.vehicle_id
+        WHERE r.reservation_ref=%s AND r.user_id=%s AND u.family_id=%s AND v.family_id=%s
+        AND r.status='active' AND v.retired_at IS NULL""",
+        (result.get('reservation_ref'),tools.user.user_id,tools.user.family_id,tools.user.family_id)).fetchone()
+    if not current or current[1]!=args.get('start_time') or current[2]!=args.get('end_time'): return None
+    if str(current[3])!=args.get('vehicle_ref'): return None
+    recent=bool(re.search(r'שעדכנו|שיצרנו|שעשינו|האחרונה|just (?:created|updated)|last (?:reservation|booking)',tools.message,re.I))
+    if not recent and (not user_dates or user_dates!={current[1][:10]}): return None
+    # A current explicit contradictory label never inherits the remembered car.
+    if user_remainder and not matches(user_remainder,current[0]): return None
+    return current[0] if matches(remainder,current[0]) else None
