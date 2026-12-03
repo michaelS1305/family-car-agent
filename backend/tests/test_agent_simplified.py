@@ -8,6 +8,11 @@ from pydantic import ValidationError
 from agent_inputs import MODELS,declarations,INSTRUCTION
 from agent_time import resolve_date,wall_instant,parse_clock,TemporalClarification
 NOW=datetime(2031,1,6,12,tzinfo=timezone.utc)
+def frozen_capture_digest(data):
+    # Preserve original CRLF-based evidence hashes on every checkout platform.
+    return hashlib.sha256(data.replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')).hexdigest()
+
+
 class SimplifiedContractTests(unittest.TestCase):
     def setUp(self):
         from unittest.mock import patch
@@ -44,7 +49,13 @@ class SimplifiedContractTests(unittest.TestCase):
             with self.assertRaises(TemporalClarification):wall_instant(day,clock)
     def test_frozen_captures_unchanged(self):
         expected={'agent_provider_regressions.json':'e166fa5d1b38a105ee0d3485094892cd3490cd79d16e07ad9eb68eeB4e8a7225'.lower(),'agent_calendar_capture.json':'f286aee69253ee5086dfcfc0b13c20d218a43c016c12af9ba938b942befadf65'}
-        for file,digest in expected.items():self.assertEqual(hashlib.sha256(Path(__file__).with_name(file).read_bytes()).hexdigest(),digest)
+        for file,digest in expected.items():self.assertEqual(frozen_capture_digest(Path(__file__).with_name(file).read_bytes()),digest)
+    def test_capture_digest_normalizes_only_line_endings(self):
+        original = b'{"value": 1}\n'
+        self.assertEqual(frozen_capture_digest(original), frozen_capture_digest(original.replace(b'\n', b'\r\n')))
+        self.assertNotEqual(frozen_capture_digest(original), frozen_capture_digest(b'{"value": 2}\n'))
+        self.assertNotEqual(frozen_capture_digest(original), frozen_capture_digest(b'{"value":1}\n'))
+
     def test_read_renderer_hides_handles_and_includes_authoritative_conflict(self):
         from agent_response import render
         text=render('availability',{'items':[{'vehicle_ref':'private-handle','name':'Synthetic','reservation_available':False}]})
