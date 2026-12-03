@@ -146,6 +146,9 @@ async def _recover(stop):
             await asyncio.to_thread(receipts.expire, pool)
         except Exception:
             deletion._log('worker_retry')
+        # Independent bounded financial retention; never changes deletion decisions.
+        from ai_budget import maintain
+        await asyncio.to_thread(maintain, pool)
         try:
             await asyncio.wait_for(stop.wait(), timeout=5)
         except TimeoutError:

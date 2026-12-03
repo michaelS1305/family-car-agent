@@ -336,7 +336,7 @@ class VehicleManagementTests(unittest.TestCase):
         self.assertNotIn('CREATE POLICY', sql)
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class VehicleManagementPostgresTests(unittest.TestCase):
     connection = fixtures.LifecyclePostgresTests.connection
     drop_schema = fixtures.LifecyclePostgresTests.drop_schema

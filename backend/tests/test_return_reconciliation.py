@@ -18,7 +18,7 @@ from vehicle_identity import VehicleIdentityError
 from account_deletion import _checkpoint_vehicle_identity
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'),'Requires local PostgreSQL')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')),'Requires local PostgreSQL')
 class ResolutionPostgresTests(unittest.TestCase):
     connection=fixture_module.VehicleAdmissionPostgresTests.connection
     drop_schema=fixture_module.VehicleAdmissionPostgresTests.drop_schema

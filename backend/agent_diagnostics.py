@@ -1,5 +1,7 @@
 """Allowlisted operational metadata only. Never serialize exceptions or arguments."""
 import logging
+import json
+from uuid import UUID
 
 def operational_logger(name):
     target=logging.getLogger(name)
@@ -14,10 +16,31 @@ def operational_logger(name):
 
 logger = operational_logger('fca.agent.tools')
 usage_logger = operational_logger('fca.agent.usage')
-TOOLS = frozenset(('get_family_context','list_vehicles','latest_vehicle_usage',
-    'list_reservations','list_maintenance','list_vehicle_usage','get_usage_statistics',
-    'check_reservation_availability','lookup_support','resolve_temporal_expression',
-    'resolve_calendar_range','resolve_temporal_followup','prepare_action_proposal','revise_action_proposal'))
+flow_logger = operational_logger('fca.agent.lifecycle')
+
+
+def event(stage, outcome, *, request_id=None, count=None, elapsed_ms=None, tool=None, reason=None, level=logging.INFO):
+    """Only fixed enums and bounded numbers; no caller-provided text fields."""
+    stages={'request','admission','provider','budget','capacity','schema','context','candidates','proposal','decision','execution','recovery','finalization','authorization'}
+    outcomes={'started','accepted','blocked','reserved','dispatched','settled','unknown','cancelled','completed','failed','validated','saved','selected','offered','created','approved','rejected','expired','replayed'}
+    if stage not in stages or outcome not in outcomes:
+        return
+    payload={'event_version':1,'event':'ai_'+stage,'outcome':outcome}
+    if tool in TOOLS:payload['tool']=tool
+    allowed_reasons=REASONS | {'AI_INPUT_LIMIT','AI_PROVIDER_CONFIGURATION_INVALID','AI_POLICY_UNAVAILABLE',
+        'AI_ATTEMPT_UNAVAILABLE','AI_USER_QUOTA_EXCEEDED','AI_BUDGET_EXHAUSTED','AI_LEDGER_INVALID',
+        'AI_ENVIRONMENT_UNAVAILABLE','AI_CAPACITY_UNAVAILABLE','INCOMPLETE','REFUSAL','FUNCTION_COUNT_OR_NAME','INVALID_ARGUMENT_JSON'}
+    if reason in allowed_reasons:payload['reason']=reason
+    if isinstance(request_id,UUID):payload['request_id']=str(request_id)
+    elif type(request_id) is str and len(request_id)==36:
+        try:payload['request_id']=str(UUID(request_id))
+        except ValueError:pass
+    for key,value in (('count',count),('elapsed_ms',elapsed_ms)):
+        if type(value) is int and 0<=value<=10**12:payload[key]=value
+    try:flow_logger.log(level,json.dumps(payload,separators=(',',':')))
+    except Exception:pass
+from agent_inputs import MODELS
+TOOLS = frozenset(MODELS)
 
 
 def category(error):
@@ -36,40 +59,14 @@ def category(error):
 REASONS=frozenset(('MISSING_DATE','MISSING_TIME_RANGE','INVALID_TIME_RANGE','MISSING_DESCRIPTION','AMBIGUOUS_VEHICLE','AMBIGUOUS_TARGET','TARGET_UNAVAILABLE','VEHICLE_UNAVAILABLE','PERMISSION_DENIED','MISSING_CHANGES','INVALID_MODEL_ARGUMENTS','NO_PROGRESS','TEMPORAL_CLARIFICATION_REQUIRED','WEEKDAY_DATE_CONFLICT','TEMPORAL_REFERENCE_UNAVAILABLE','TEMPORAL_SOURCE_MISMATCH','RESERVATION_CONFLICT','PROPOSAL_PERSISTED','CALENDAR_DATE_REQUIRED','TIME_RANGE_REQUIRED','NONEXISTENT_LOCAL_TIME','AMBIGUOUS_LOCAL_TIME'))
 REASONS=REASONS | {'APPLICATION_MISSING_FIELD','APPLICATION_TYPE_ERROR','APPLICATION_INVARIANT','OVERNIGHT_CLARIFICATION_REQUIRED','COMPLETE_DATASET_LIMIT_EXCEEDED'}
 REASONS=REASONS | {'INVALID_TOOL_ARGUMENTS','CONVERSATION_CONTEXT_CHANGED','INVALID_CONTINUATION'}
-REASONS=REASONS | {'TARGET_CHANGED','APPROXIMATE_TARGET'}
+REASONS=REASONS | {'TARGET_CHANGED','SELECT_TARGET','STALE_CHOICE','NARROW_TARGET','NO_TARGET','MISSING_VEHICLE','MISSING_TIME','OWNERSHIP_DENIED','MAINTENANCE_FORBIDDEN','READ_RESULT','SUPPORT','CAPABILITIES','UNSUPPORTED','DATE_CLARIFICATION_REQUIRED'}
 
-
-def decision(stage, code=None, count=None):
-    bucket='none' if count==0 else 'one' if count==1 else 'multiple' if type(count) is int and 1<count<=500 else 'limit' if type(count) is int else 'unknown'
-    try:
-        logger.info('operation=agent_decision stage=%s reason=%s candidates=%s',
-                    stage if stage in {'temporal','candidates','continuation','terminal'} else 'unknown',
-                    code if code in REASONS else 'UNCLASSIFIED',bucket)
-    except Exception:
-        pass
-
-
-def validation(stage, field, expected, value, reason, *, present=True):
-    """Only finite categories; neither values nor unknown field names are emitted."""
-    fields={'vehicle','target','target_date_expression','description','date_expression',
-            'time_expression','end_date_expression','continue_pending'}
-    actual={str:'string',bool:'boolean',dict:'object',list:'array',int:'number',float:'number',type(None):'null'}.get(type(value),'other')
-    shape='omitted' if not present else 'null' if value is None else 'empty' if type(value) is str and not value.strip() else 'oversized' if type(value) is str and len(value)>500 else 'present'
-    try:
-        logger.info('operation=agent_validation stage=%s field=%s expected=%s actual=%s shape=%s reason=%s',
-                    stage if stage in {'shape','grounding','temporal','candidates','continuation'} else 'unknown',
-                    field if field in fields else 'unknown', expected if expected in {'string','boolean','object'} else 'unknown',
-                    actual,shape,reason if reason in {'unknown_field','type','source_mismatch','normalization_mismatch','stale_context','invalid_continuation','optional','missing'} else 'unknown')
-    except Exception:
-        pass
 
 def failure_reason(error):
     if isinstance(error,KeyError): return 'APPLICATION_MISSING_FIELD'
     if isinstance(error,TypeError): return 'APPLICATION_TYPE_ERROR'
     if isinstance(error,RuntimeError): return 'APPLICATION_INVARIANT'
     return 'UNCLASSIFIED'
-from agent_contracts import ACTIONS
-TOOLS=TOOLS | frozenset('prepare_'+action for action in ACTIONS) | {'read_information','conversation_reply'}
 
 def emit(chat_id,name,outcome,request_id=None,reason=None):
     try:

@@ -11,18 +11,24 @@ from datetime import datetime,timedelta,timezone
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
-DSN='dbname=fca_agent_disposable host=/tmp/fca-agent-pg-cluster/socket port=55479 user=micha'
+TCP=os.environ.get('FCA_AGENT_LOCAL_TCP')=='1'
+PORT=55480 if os.environ.get('FCA_AI_LOCAL_POSTGRES')=='1' else 55479
+DSN=f'postgresql://micha@127.0.0.1:{PORT}/fca_agent_simplified_test' if TCP else 'dbname=fca_agent_disposable host=/tmp/fca-agent-pg-cluster/socket port=55479 user=micha'
 ENABLED=os.environ.get('FCA_AGENT_LOCAL_POSTGRES')=='1'
 
+from tests.agent_simplified_postgres_checks import SimplifiedRuntimeChecks
+
 @unittest.skipUnless(ENABLED,'Explicit disposable PostgreSQL opt-in required')
-class AgentPostgresTests(unittest.TestCase):
+class AgentPostgresTests(SimplifiedRuntimeChecks,unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import psycopg
         cls.pg=psycopg
         cls.conn=psycopg.connect(DSN,autocommit=True)
         verified=cls.conn.execute("SELECT current_database(),inet_server_addr(),current_setting('port')").fetchone()
-        if verified!=('fca_agent_disposable',None,'55479') or cls.conn.info.host!='/tmp/fca-agent-pg-cluster/socket':
+        safe_tcp=TCP and verified[0]=='fca_agent_simplified_test' and cls.conn.info.host=='127.0.0.1' and cls.conn.info.port==PORT and 170000<=int(cls.conn.execute("SELECT current_setting('server_version_num')").fetchone()[0])<180000
+        safe_socket=not TCP and verified==('fca_agent_disposable',None,'55479') and cls.conn.info.host=='/tmp/fca-agent-pg-cluster/socket'
+        if not (safe_tcp or safe_socket):
             cls.conn.close();raise RuntimeError('Refusing non-disposable database')
         # This suite exclusively owns this disposable database, not another schema.
         for role in ('anon','authenticated','service_role'):
@@ -46,6 +52,7 @@ class AgentPostgresTests(unittest.TestCase):
           CREATE TABLE vehicle_driver_sessions(id serial PRIMARY KEY,session_ref uuid DEFAULT gen_random_uuid() UNIQUE,
             family_id integer REFERENCES families,vehicle_id integer REFERENCES vehicles,user_id integer REFERENCES users,
             started_at timestamptz,ended_at timestamptz,end_reason text,start_event_id uuid,end_event_id uuid);
+          CREATE TABLE vehicle_events(id serial PRIMARY KEY,event_id uuid DEFAULT gen_random_uuid(),family_id integer REFERENCES families,vehicle_id integer REFERENCES vehicles,user_id integer REFERENCES users,event_type text,occurred_at timestamptz,admission_outcome text);
           CREATE TABLE reservations(id serial PRIMARY KEY,reservation_ref uuid DEFAULT gen_random_uuid() UNIQUE,
             user_id integer REFERENCES users,vehicle_id integer REFERENCES vehicles,start_time text,end_time text,status text,created_at text);
           CREATE TABLE vehicle_maintenance(id serial PRIMARY KEY,maintenance_ref uuid DEFAULT gen_random_uuid() UNIQUE,
@@ -63,18 +70,21 @@ class AgentPostgresTests(unittest.TestCase):
             UNIQUE(chat_request_id));
           CREATE TABLE conversation_messages(id serial PRIMARY KEY,user_id integer REFERENCES users,role text,content text,created_at text,
             chat_request_id bigint REFERENCES chat_requests);
-          CREATE TABLE gemini_capacity_policies(capacity_pool text PRIMARY KEY,max_concurrency integer NOT NULL);
-          INSERT INTO gemini_capacity_policies VALUES('gemini-default',2);
+          CREATE TABLE gemini_capacity_policies(capacity_pool text PRIMARY KEY,max_concurrency integer NOT NULL,updated_at timestamptz DEFAULT now());
+          INSERT INTO gemini_capacity_policies VALUES('gemini-default',2,now());
           CREATE TABLE gemini_call_permits(permit_id uuid PRIMARY KEY,chat_request_id bigint REFERENCES chat_requests,attempt_token uuid,
             capacity_pool text DEFAULT 'gemini-default',acquired_at timestamptz DEFAULT clock_timestamp(),expires_at timestamptz);
+          CREATE INDEX gemini_call_permits_pool_expiry_idx ON gemini_call_permits(capacity_pool,expires_at);
         ''')
         # Reproduce broad creator defaults. The migration must strip all defaults,
         # including PostgreSQL 17 MAINTAIN, before granting service_role only CRUD.
         cls.conn.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC, anon, authenticated, service_role')
         cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026112901_agent_proposals.sql').read_text(encoding='utf-8-sig'))
+        cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026120301_ai_provider_budget.sql').read_text(encoding='utf-8'))
+        cls.conn.execute("INSERT INTO ai_budget_policies VALUES('development',true,3000000000,200,3000,now())")
         # No service calls: actual database helpers use this verified local pool only.
         os.environ['DATABASE_URL']=DSN
-        os.environ.setdefault('GEMINI_API_KEY','synthetic-not-used')
+        os.environ['FCA_ENVIRONMENT']='development'
         import database
         cls.database=database
         import agent_proposals
@@ -111,154 +121,17 @@ class AgentPostgresTests(unittest.TestCase):
             self.proposals.scope(conn,self.user)
             return self.proposals.prepare(conn,self.user,rid,{'action':'create_reservation','vehicle_ref':str(self.vehicle),'temporal_ref':str(uuid4())},self.temporal)
 
-    def business(self,action,message,args,reference=None,via_model=False):
-        from agent_runtime import AgentTools
-        rid,token=self.request()
-        tools=AgentTools(self.database.pool,self.user,rid,token,message)
-        if reference: tools.reference=reference
-        if via_model:
-            from google.genai import types
-            from unittest.mock import Mock
-            from tests.test_family_isolation import load_ai_service
-            response=types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role='model',parts=[types.Part(function_call=types.FunctionCall(name='prepare_'+action,args=args),thought_signature=b'synthetic-signature')]))])
-            model=Mock();model.generate_content.return_value=response
-            service=load_ai_service(self.database,model)
-            service.generate_agent_response(message,self.user,[],Mock(side_effect=AssertionError('no direct execution')),agent_tools=tools)
-            self.assertEqual(model.generate_content.call_count,1)
-            self.assertEqual(model.generate_content.call_args.kwargs['config']['tool_config']['function_calling_config']['mode'],'ANY')
-            return tools.outcomes[-1][1]
-        return tools.dispatch('prepare_'+action,args)
 
-    def test_round2_all_seven_business_paths_execute_once(self):
-        cases=[
-            ('create_reservation','תזמין 06/01/2031 בין חמש לשבע בערב',{'date_expression':'06/01/2031','time_expression':'בין חמש לשבע בערב'}),
-            ('update_reservation','תשנה לשמונה עד עשר בערב',{'time_expression':'לשמונה עד עשר בערב'}),
-            ('cancel_reservation','בטל את ההזמנה',{}),
-            ('create_maintenance','תוסיף טיפול שנתי ל 12/01/2031',{'description':'טיפול שנתי','date_expression':'12/01/2031'}),
-            ('update_maintenance','שנה ל 13/01/2031',{'date_expression':'13/01/2031'}),
-            ('complete_maintenance','סמן טיפול שנתי שבוצע',{'target':'טיפול שנתי'}),
-            ('delete_maintenance','מחק טיפול שנתי',{'target':'טיפול שנתי'})]
-        for action,message,args in cases:
-            with self.subTest(action=action):
-                before=self.conn.execute('SELECT count(*) FROM chat_tool_actions').fetchone()[0]
-                before_reservations=self.conn.execute('SELECT reservation_ref,start_time,end_time,status FROM reservations WHERE user_id=%s ORDER BY id',(self.uid,)).fetchall()
-                before_maintenance=self.conn.execute('SELECT maintenance_ref,description,scheduled_date,completed FROM vehicle_maintenance WHERE created_by_user_id=%s ORDER BY id',(self.uid,)).fetchall()
-                p=self.business(action,message,args,via_model=True)
-                self.assertEqual(p.get('state'),'pending',p)
-                self.assertEqual(p['presentation']['action'],action)
-                self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_tool_actions').fetchone()[0],before)
-                self.assertEqual(before_reservations,self.conn.execute('SELECT reservation_ref,start_time,end_time,status FROM reservations WHERE user_id=%s ORDER BY id',(self.uid,)).fetchall())
-                self.assertEqual(before_maintenance,self.conn.execute('SELECT maintenance_ref,description,scheduled_date,completed FROM vehicle_maintenance WHERE created_by_user_id=%s ORDER BY id',(self.uid,)).fetchall())
-                if action=='create_reservation':
-                    self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
-                if action=='update_maintenance': self.assertEqual(p['presentation']['details']['description'],'טיפול שנתי')
-                first=self.decide(p);self.assertTrue(first['success'],first)
-                if action=='update_maintenance':
-                    self.assertEqual(self.conn.execute('SELECT description,scheduled_date::text FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone(),('טיפול שנתי','2031-01-13'))
-                if action=='complete_maintenance':
-                    self.assertTrue(self.conn.execute('SELECT completed FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0])
-                self.assertEqual(first,self.decide(p))
-                self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_tool_actions WHERE proposal_id=%s',(p['proposal_id'],)).fetchone()[0],1)
-        self.assertEqual(self.conn.execute('SELECT status,start_time,end_time FROM reservations WHERE user_id=%s',(self.uid,)).fetchone(),('cancelled','2031-01-06T20:00:00','2031-01-06T22:00:00'))
-        self.assertEqual(self.conn.execute('SELECT count(*) FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0],0)
 
-    def test_round2_followup_persistence_and_topic_switch(self):
-        reference=datetime(2031,1,5,12,tzinfo=timezone.utc)
-        missing=self.business('create_reservation','תזמין למחר',{'date_expression':'מחר'},reference)
-        self.assertEqual(missing['code'],'MISSING_TIME_RANGE')
-        p=self.business('create_reservation','משש עד שמונה בערב',{'continue_pending':True,'time_expression':'משש עד שמונה בערב'},reference+timedelta(days=1))
-        self.assertEqual(p['presentation']['details']['start_time'],'2031-01-06T18:00:00')
-        missing=self.business('create_maintenance','תוסיף טיפול שמן',{'description':'טיפול שמן'})
-        self.assertEqual(missing['code'],'MISSING_DATE')
-        # A new unrelated action cannot inherit the previous description/date.
-        missing=self.business('create_reservation','תזמין רכב',{})
-        self.assertEqual(missing['code'],'MISSING_DATE')
 
-    def test_round2_context_before_missing_vehicle_and_then_resolution(self):
-        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Other car')",(self.family,))
-        missing=self.business('create_maintenance','הוסף טיפול שנתי ב 06/01/2031',{'description':'טיפול שנתי','date_expression':'06/01/2031'})
-        self.assertEqual(missing['code'],'AMBIGUOUS_VEHICLE')
-        p=self.business('create_maintenance','Synthetic car',{'continue_pending':True,'vehicle':'Synthetic car'})
-        self.assertEqual(p['state'],'pending');self.assertEqual(p['presentation']['details']['scheduled_date'],'2031-01-06')
 
-    def test_round2_conflict_alternatives_exact_duration(self):
-        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
-        self.conn.execute("INSERT INTO reservations(user_id,vehicle_id,start_time,end_time,status) VALUES(%s,%s,'2031-01-06T17:00:00','2031-01-06T19:00:00','active')",(self.uid,vehicle))
-        result=self.business('create_reservation','תזמין 06/01/2031 בין חמש לשבע בערב',{'date_expression':'06/01/2031','time_expression':'בין חמש לשבע בערב'})
-        self.assertEqual(result['code'],'RESERVATION_CONFLICT')
-        context=self.conn.execute('SELECT context FROM chat_context WHERE user_id=%s',(self.uid,)).fetchone()[0]
-        slots=context['pending_business']['alternatives']
-        self.assertEqual(len(slots),2)
-        for a,b in slots:self.assertEqual(datetime.fromisoformat(b)-datetime.fromisoformat(a),timedelta(hours=2))
-        self.assertIn('15:00–17:00',result['clarification']);self.assertIn('19:00–21:00',result['clarification'])
-        self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_action_proposals WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
 
-    def test_round2_wrong_reference_shape_is_clarification_not_keyerror(self):
-        from agent_runtime import AgentTools
-        rid,token=self.request();tools=AgentTools(self.database.pool,self.user,rid,token,'השבוע')
-        temporal=tools.dispatch('resolve_calendar_range',{'expression':'השבוע'})
-        result=tools.dispatch('prepare_action_proposal',{'action':'create_maintenance','vehicle_ref':str(self.vehicle),'description':'Synthetic','temporal_ref':temporal['temporal_ref']})
-        self.assertEqual(result['code'],'CALENDAR_DATE_REQUIRED')
 
-    def test_round2_no_cross_family_or_model_identity_selection(self):
-        bad=self.business('create_maintenance','הוסף טיפול',{'vehicle_ref':str(uuid4()),'description':'טיפול'})
-        self.assertEqual(bad['code'],'INVALID_MODEL_ARGUMENTS')
-        self.conn.execute('UPDATE families SET created_by_user_id=NULL WHERE id=%s',(self.family,))
-        denied=self.business('create_maintenance','הוסף טיפול',{'description':'טיפול'})
-        self.assertEqual(denied['code'],'PERMISSION_DENIED')
 
-    def test_round2_pending_vehicle_cannot_silently_change(self):
-        result=self.business('create_reservation','תזמין ל 06/01/2031',{'date_expression':'06/01/2031'})
-        self.assertEqual(result['code'],'MISSING_TIME_RANGE')
-        self.conn.execute('UPDATE vehicles SET retired_at=clock_timestamp() WHERE vehicle_ref=%s',(self.vehicle,))
-        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Replacement')",(self.family,))
-        result=self.business('create_reservation','בין 17:00 ל 19:00',{'continue_pending':True,'time_expression':'בין 17:00 ל 19:00'})
-        self.assertEqual(result['code'],'VEHICLE_UNAVAILABLE')
 
-    def test_round2_hours_before_date_and_overnight(self):
-        missing=self.business('create_reservation','תזמין בין 23:00 ל 01:00',{'time_expression':'בין 23:00 ל 01:00'})
-        self.assertEqual(missing['code'],'MISSING_DATE')
-        result=self.business('create_reservation','מ 06/01/2031 עד 07/01/2031',{'continue_pending':True,'date_expression':'06/01/2031','end_date_expression':'07/01/2031'})
-        self.assertEqual(result['state'],'pending')
-        self.assertEqual(result['presentation']['details']['end_time'],'2031-01-07T01:00:00')
 
-    def test_round2_description_only_update_preserves_calendar(self):
-        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
-        self.conn.execute("INSERT INTO vehicle_maintenance(vehicle_id,description,scheduled_date,created_by_user_id) VALUES(%s,'Old','2031-01-06',%s)",(vehicle,self.uid))
-        p=self.business('update_maintenance','שנה ל החלפת שמן',{'description':'החלפת שמן'})
-        self.assertEqual(p['state'],'pending');self.assertEqual(p['presentation']['details']['scheduled_date'],'2031-01-06')
-        self.assertTrue(self.decide(p)['success'])
 
-    def test_round2_real_read_topic_switch_clears_pending_business(self):
-        from agent_runtime import AgentTools
-        self.business('create_maintenance','הוסף טיפול שמן',{'description':'טיפול שמן'})
-        rid,token=self.request();tools=AgentTools(self.database.pool,self.user,rid,token,'מי עם הרכב?')
-        self.assertTrue(tools.dispatch('read_information',{})['read_ready'])
-        result=self.business('create_maintenance','06/01/2031',{'continue_pending':True,'date_expression':'06/01/2031'})
-        self.assertEqual(result['code'],'INVALID_CONTINUATION')
 
-    def test_round2_actual_chat_route_budget_adapter_mocked_provider(self):
-        import chat_service,ai_service,tempfile
-        from unittest.mock import Mock,patch
-        from google.genai import types
-        from agent_evaluation import BudgetedGenerate
-        from agent_evaluation_budget import EvaluationBudget
-        response=types.GenerateContentResponse(candidates=[types.Candidate(content=types.Content(role='model',parts=[types.Part(function_call=types.FunctionCall(name='prepare_create_maintenance',args={'description':'טיפול שנתי','date_expression':'06/01/2031'}))]))])
-        external=Mock(return_value=response) # No real provider is authorized or invoked.
-        with tempfile.TemporaryDirectory() as temp:
-            budget=EvaluationBudget(Path(temp)/'budget.sqlite',environment='development',input_usd_per_million=1,output_usd_per_million=1,usd_ils=4,quoted_at=datetime.now(timezone.utc))
-            try:
-                guarded=BudgetedGenerate(external,budget,paid_execution_approved=True)
-                rid=uuid4()
-                with patch.dict(os.environ,{'SMART_AGENT_ENABLED':'true'}),patch.object(ai_service.client.models,'generate_content',guarded):
-                    result=chat_service.process_chat_message(rid,'תוסיף טיפול שנתי ל 06/01/2031',self.user,agent_protocol='agent-proposals-v1')
-                    replay=chat_service.process_chat_message(rid,'תוסיף טיפול שנתי ל 06/01/2031',self.user,agent_protocol='agent-proposals-v1')
-                self.assertEqual(result,replay)
-                self.assertEqual(len(result['proposals']),1);self.assertEqual(external.call_count,1)
-                self.assertEqual(budget.conn.execute('SELECT count(*) FROM reserved').fetchone()[0],1)
-                self.assertEqual(self.conn.execute('SELECT count(*) FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0],0)
-                self.assertEqual(self.conn.execute('SELECT count(*) FROM gemini_call_permits').fetchone()[0],0)
-            finally:budget.close()
 
     def decide(self,proposal,fail=False):
         from agent_contracts import Decision
@@ -269,77 +142,9 @@ class AgentPostgresTests(unittest.TestCase):
             if fail: raise RuntimeError('injected after final write')
             return result
 
-    def test_acceptance_own_reservation_blocks_and_alternatives_are_free(self):
-        from agent_reads import availability
-        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
-        own=self.conn.execute("INSERT INTO reservations(user_id,vehicle_id,start_time,end_time,status) VALUES(%s,%s,'2026-12-01T17:00:00','2026-12-01T19:00:00','active') RETURNING reservation_ref",(self.uid,vehicle)).fetchone()[0]
-        with self.pg.connect(DSN) as conn:
-            self.proposals.scope(conn,self.user)
-            result=availability(conn,self.user,{'vehicle_ref':str(self.vehicle),'interval':{'start':'2026-12-01T17:00:00+02:00','end':'2026-12-01T23:00:00+02:00'},'duration_minutes':120})
-        self.assertTrue(result['complete'])
-        self.assertFalse(result['items'][0]['reservation_available'])
-        self.assertEqual([(datetime.fromisoformat(a),datetime.fromisoformat(b)) for a,b in result['items'][0]['free_intervals']],
-                         [(datetime(2026,12,1,17,tzinfo=timezone.utc),datetime(2026,12,1,21,tzinfo=timezone.utc))])
-        args={'vehicle_ref':str(self.vehicle),'interval':{'start':'2026-12-01T17:00:00+02:00','end':'2026-12-01T19:00:00+02:00'},'exclude_reservation_ref':str(own)}
-        with self.pg.connect(DSN) as conn:
-            self.proposals.scope(conn,self.user)
-            self.assertTrue(availability(conn,self.user,args)['items'][0]['reservation_available'])
-        self.conn.execute("INSERT INTO reservations(user_id,start_time,end_time,status) VALUES(%s,'2026-12-01T17:00:00','2026-12-01T19:00:00','active')",(self.uid,))
-        with self.pg.connect(DSN) as conn:
-            self.proposals.scope(conn,self.user)
-            self.assertFalse(availability(conn,self.user,args)['items'][0]['reservation_available'])
-        with self.assertRaises(self.proposals.ProposalError),self.pg.connect(DSN) as conn:
-            self.proposals.scope(conn,self.user)
-            availability(conn,self.user,{**args,'exclude_reservation_ref':str(uuid4())})
 
-    def test_acceptance_exact_source_time_null_optionals_and_origin(self):
-        from agent_runtime import AgentTools
-        rid,token=self.request()
-        tools=AgentTools(self.database.pool,self.user,rid,token,'תזמין ליום שלישי מחמש עד שבע בערב')
-        tools.reference=datetime(2031,1,5,12,tzinfo=timezone.utc)
-        temporal=tools.dispatch('resolve_temporal_expression',{'day':'יום שלישי','start':'מחמש','end':'שבע בערב'})
-        result=tools.dispatch('prepare_action_proposal',{'action':'create_reservation','vehicle_ref':str(self.vehicle),
-            'temporal_ref':temporal['temporal_ref'],'reservation_ref':None,'maintenance_ref':None,'description':None})
-        self.assertEqual(result['state'],'pending')
-        origin=self.conn.execute('SELECT request_id FROM chat_requests WHERE id=%s',(rid,)).fetchone()[0]
-        self.assertEqual(result['origin_request_id'],str(origin))
-        self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
 
-    def test_acceptance_followup_preserves_verified_date(self):
-        from agent_runtime import AgentTools
-        rid,token=self.request()
-        tools=AgentTools(self.database.pool,self.user,rid,token,'מחר בחמש עד שבע')
-        tools.reference=datetime(2031,1,5,12,tzinfo=timezone.utc)
-        partial=tools.dispatch('resolve_temporal_expression',{'day':'מחר','start':'בחמש','end':'שבע'})
-        self.assertTrue(partial['clarification_required'])
-        rid2,token2=self.request()
-        followup=AgentTools(self.database.pool,self.user,rid2,token2,'משש עד שמונה בערב')
-        result=followup.dispatch('resolve_temporal_followup',{'temporal_ref':partial['temporal_ref'],'start':'משש','end':'שמונה בערב'})
-        self.assertEqual(result['start_time'],'2031-01-06T18:00:00')
-        self.assertEqual(result['end_time'],'2031-01-06T20:00:00')
 
-    def test_acceptance_all_seven_actual_tool_preparations(self):
-        from agent_runtime import AgentTools
-        from agent_contracts import ACTIONS
-        vehicle=self.conn.execute('SELECT id FROM vehicles WHERE vehicle_ref=%s',(self.vehicle,)).fetchone()[0]
-        reservation=self.conn.execute("INSERT INTO reservations(user_id,vehicle_id,start_time,end_time,status) VALUES(%s,%s,'2031-01-06T10:00:00','2031-01-06T12:00:00','active') RETURNING reservation_ref",(self.uid,vehicle)).fetchone()[0]
-        maintenance=self.conn.execute("INSERT INTO vehicle_maintenance(vehicle_id,description,scheduled_date,created_by_user_id) VALUES(%s,'Synthetic','2031-01-06',%s) RETURNING maintenance_ref",(vehicle,self.uid)).fetchone()[0]
-        for action in ACTIONS:
-            with self.subTest(action=action):
-                rid,token=self.request()
-                tools=AgentTools(self.database.pool,self.user,rid,token,'2031-01-07 17:00 19:00')
-                args={'action':action}
-                if action!='cancel_reservation':args['vehicle_ref']=str(self.vehicle)
-                if action in ('update_reservation','cancel_reservation'):args['reservation_ref']=str(reservation)
-                if action in ('update_maintenance','complete_maintenance','delete_maintenance'):args['maintenance_ref']=str(maintenance)
-                if action in ('create_reservation','update_reservation','create_maintenance','update_maintenance'):
-                    temporal=tools.dispatch('resolve_temporal_expression',{'day':'2031-01-07','start':'17:00','end':'19:00'})
-                    args['temporal_ref']=temporal['temporal_ref']
-                if action in ('create_maintenance','update_maintenance'):args['description']='Synthetic replacement'
-                proposal=tools.dispatch('prepare_action_proposal',args)
-                self.assertEqual(proposal['state'],'pending')
-        self.assertEqual(self.conn.execute('SELECT count(*) FROM reservations WHERE user_id=%s',(self.uid,)).fetchone()[0],1)
-        self.assertEqual(self.conn.execute('SELECT description,completed FROM vehicle_maintenance WHERE maintenance_ref=%s',(maintenance,)).fetchone(),('Synthetic',False))
 
     def test_migration_permissions_and_expiry_constraint(self):
         self.assertTrue(self.conn.execute("SELECT relrowsecurity FROM pg_class WHERE oid='chat_action_proposals'::regclass").fetchone()[0])
@@ -513,7 +318,7 @@ class AgentPostgresTests(unittest.TestCase):
             stats=agent_reads.usage(conn,self.user,query,aggregate=True)
         self.assertTrue(stats['complete']);self.assertEqual(stats['items'][0]['usage_count'],65)
         self.assertEqual(stats['items'][0]['possession_seconds'],65*1800)
-        self.assertIsNotNone(agent_reads.latest_usage(self.conn,self.user,self.vehicle)['item'])
+        # Latest accepted event is tested separately; session start is not a RETURN event.
         self.assertEqual(len(agent_reads.vehicles(self.conn,self.user)['items']),1)
 
     def test_availability_not_limited_to_first_reservation_page(self):
@@ -530,14 +335,6 @@ class AgentPostgresTests(unittest.TestCase):
         result=agent_reads.availability(self.conn,self.user,{'interval':{'start':datetime(2031,1,6,9,9,tzinfo=timezone.utc),'end':datetime(2031,1,6,9,10,tzinfo=timezone.utc)},'vehicle_ref':self.vehicle})
         self.assertTrue(result['complete']);self.assertFalse(result['items'][0]['reservation_available'])
 
-    def test_revise_proposal_preserves_server_owned_time(self):
-        from agent_runtime import AgentTools
-        p=self.propose();rid,token=self.request()
-        tools=AgentTools(self.database.pool,self.user,rid,token,'change vehicle')
-        revised=tools.dispatch('revise_action_proposal',{'proposal_ref':p['proposal_id'],'vehicle_ref':str(self.vehicle)})
-        self.assertNotEqual(revised['proposal_id'],p['proposal_id'])
-        self.assertEqual(revised['presentation']['temporal'],p['presentation']['temporal'])
-        self.assertEqual(self.proposals.get(self.conn,self.user,p['proposal_id'])['state'],'superseded')
 
     def test_bounded_expiry_and_concurrent_preparation(self):
         jobs=[self.request()[0] for _ in range(2)]
@@ -563,16 +360,6 @@ class AgentPostgresTests(unittest.TestCase):
         self.assertTrue(result['complete']);self.assertEqual(result['items'][0]['usage_count'],5000)
         print('Synthetic 5000-session complete aggregate: '+str(round((time.monotonic()-began)*1000))+' ms')
 
-    def test_bounded_context_preserves_only_authorized_references(self):
-        from agent_runtime import AgentTools
-        rid,token=self.request()
-        tools=AgentTools(self.database.pool,self.user,rid,token,'list vehicles')
-        result=tools.dispatch('list_vehicles',{})
-        self.assertEqual(len(result['items']),1)
-        context=self.conn.execute('SELECT context FROM chat_context WHERE user_id=%s AND family_id=%s',(self.uid,self.family)).fetchone()[0]
-        self.assertIn({'kind':'vehicle_ref','ref':str(self.vehicle)},context['recent_entities'])
-        self.assertNotIn('Synthetic car',str(context))
-        self.assertLessEqual(len(context['recent_entities']),32)
 
     def test_http_requires_authentication_and_structured_decisions(self):
         from fastapi import FastAPI

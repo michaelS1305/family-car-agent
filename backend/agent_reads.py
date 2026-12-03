@@ -170,11 +170,11 @@ def availability(conn,user,arguments):
     return result
 
 
-def latest_usage(conn,user,vehicle_ref=None):
-    row=conn.execute("""SELECT s.session_ref,v.vehicle_ref,v.display_name,u.member_public_id,u.name,
-        s.started_at,s.ended_at,s.end_reason,s.start_event_id,s.end_event_id
-        FROM vehicle_driver_sessions s JOIN vehicles v ON v.id=s.vehicle_id LEFT JOIN users u ON u.id=s.user_id
-        WHERE s.family_id=%s AND (%s::uuid IS NULL OR v.vehicle_ref=%s)
-        ORDER BY s.started_at DESC,s.id DESC LIMIT 1""",(user.family_id,vehicle_ref,vehicle_ref)).fetchone()
-    keys=('session_ref','vehicle_ref','vehicle_name','member_ref','member_name','started_at','ended_at','end_reason','take_event_id','return_event_id')
-    return {'item':dict(zip(keys,row)) if row else None,'scope':'retained_recorded_sessions_only'}
+def latest_event(conn,user,vehicle_ref=None):
+    row=conn.execute("""SELECT e.event_type,e.occurred_at,v.display_name,u.name
+        FROM vehicle_events e JOIN vehicles v ON v.id=e.vehicle_id AND v.family_id=e.family_id
+        JOIN users u ON u.id=e.user_id AND u.family_id=e.family_id
+        WHERE e.family_id=%s AND e.admission_outcome='accepted'
+        AND (%s::uuid IS NULL OR v.vehicle_ref=%s)
+        ORDER BY e.occurred_at DESC,e.id DESC LIMIT 1""",(user.family_id,vehicle_ref,vehicle_ref)).fetchone()
+    return {'item':dict(zip(('event_type','occurred_at','vehicle','member'),row)) if row else None}

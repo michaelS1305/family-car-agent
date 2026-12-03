@@ -1,4 +1,4 @@
-"""Strict model-facing contracts. No identity or execution capability is accepted."""
+"""Internal read/proposal and authenticated mobile decision contracts. Model inputs live in agent_inputs."""
 from datetime import date, datetime
 from typing import Literal
 from uuid import UUID

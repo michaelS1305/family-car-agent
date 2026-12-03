@@ -1,3 +1,7 @@
+> Current local provider migration (2026-12-03): see [OPENAI_MIGRATION.md](OPENAI_MIGRATION.md). Active inference uses OpenAI Responses; earlier provider descriptions and research results below are historical and have not been rewritten. No live deployment is implied.
+
+> Historical, retired Architecture C specification. The active implementation is documented in SMART_AGENT_UPGRADE.md. This file is retained only as design history; its contracts and tests are not active.
+
 # Semantic preparation contract (Architecture C)
 
 Approved baseline: `2af6a177977dc3119293b24645706a4a2a557f1c`.

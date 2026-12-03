@@ -88,7 +88,8 @@ Create a local repository-root `.env` file based on `backend/.env.example`:
 DATABASE_URL=your_postgresql_connection_string
 SUPABASE_URL=https://your-project-ref.supabase.co
 GOOGLE_MAPS_API_KEY=your_server_side_google_maps_api_key
-GEMINI_API_KEY=your_gemini_api_key
+FCA_ENVIRONMENT=development
+OPENAI_API_KEY=your_openai_api_key
 RUN_DB_INIT=true
 CORS_ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
 ```

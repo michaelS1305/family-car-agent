@@ -8,7 +8,7 @@ from dataclasses import replace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
-if os.environ.get('GEMINI_TEST_DATABASE_URL'):
+if (os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')):
     # Integration tests must retain the real production distance calculation.
     import device_api as api
     import vehicle_bindings as bindings
@@ -130,7 +130,7 @@ class DeviceApiTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/devices/' + str(uuid4()) + '/return-home').status_code, 401)
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class BindingPostgresTests(unittest.TestCase):
     connection = fixtures.LifecyclePostgresTests.connection
     drop_schema = fixtures.LifecyclePostgresTests.drop_schema

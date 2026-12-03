@@ -88,7 +88,7 @@ protocol ObservableObject: AnyObject {}
             (503,"AI_UNAVAILABLE",.terminal,false), (503,"CHAT_ATTEMPTS_EXHAUSTED",.terminal,false),
             (409,"CHAT_IN_PROGRESS",.inProgress,true), (409,"CHAT_CONCURRENCY_LIMITED",.inProgress,true),
             (409,"CHAT_LEASE_LOST",.inProgress,true), (503,"CHAT_RECOVERY_REQUIRED",.uncertain,true),
-            (503,"GEMINI_CAPACITY_UNAVAILABLE",.uncertain,true), (500,"",.unknown,true), (404,"",.unknown,false)] {
+            (503,"GEMINI_CAPACITY_UNAVAILABLE",.uncertain,true), (503,"AI_CAPACITY_UNAVAILABLE",.uncertain,true), (500,"",.unknown,true), (404,"",.unknown,false)] {
             let failure = ChatFailure.parse(status: status, data: Data("{\"detail\":{\"code\":\"\(code)\"}}".utf8), retryHeader: nil)
             check(failure.kind == kind && failure.retryable == retryable, "error classification")
         }

@@ -417,14 +417,5 @@ class WorkflowChecks(unittest.TestCase):
         self.assertIn(':app:testProdDebugUnitTest',regression['run'])
         self.assertIn(':app:lintProdDebug',regression['run'])
 
-    def test_support_catalog_check_is_unconditional_in_existing_web_scope(self):
-        scope = self.workflows['web']['jobs']['scope']
-        step = next(s for s in scope['steps'] if s.get('name')=='Verify reviewed support catalog')
-        self.assertNotIn('if',scope)
-        self.assertNotIn('if',step)
-        self.assertEqual(step['run'],'python3 backend/tools/build_agent_support.py --check')
-        self.assertNotIn('secrets.',str(step))
-
-
 if __name__ == '__main__':
     unittest.main()

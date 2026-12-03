@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from auth_service import get_current_user
 from agent_contracts import Decision, PROTOCOL
 from agent_proposals import ProposalError, scope, get, execute, encoded, expire_pending
+from agent_diagnostics import event
 
 router=APIRouter(prefix='/api/chat/agent',tags=['chat'])
 
@@ -42,6 +43,7 @@ def proposal(proposal_id:UUID,response:Response,user=Depends(get_current_user)):
 
 @router.post('/decisions')
 def decision(body:Decision,response:Response,user=Depends(get_current_user)):
+    event('decision','approved' if body.decision=='approve' else 'rejected',request_id=body.request_id)
     from database import pool
     from chat_service import (_claim_request,_check_attempt_on_connection,_response,ChatError,
                               _log_chat_processing_failure)
@@ -93,7 +95,8 @@ def decision(body:Decision,response:Response,user=Depends(get_current_user)):
             conn.execute('''UPDATE chat_requests SET status='completed',final_response=%s::jsonb,
                 completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE id=%s''',(encoded(reply),chat_id))
             _check_deadline(conn,chat_id)
-            return reply
+        event('execution','completed' if result.get('success') else 'blocked',request_id=body.request_id)
+        return reply
     except ChatError as error:
         raise HTTPException(error.status_code,detail=error.detail()) from None
     except ProposalError as error:

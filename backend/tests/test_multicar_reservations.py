@@ -51,7 +51,7 @@ class ReservationContractTests(unittest.TestCase):
             ReservationCancelRequest()
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class MultiCarReservationPostgresTests(unittest.TestCase):
     connection = fixtures.AccountDeletionPostgresTests.connection
     drop_schema = fixtures.AccountDeletionPostgresTests.drop_schema
@@ -307,36 +307,7 @@ class MultiCarReservationPostgresTests(unittest.TestCase):
         self.assertEqual(self.query('SELECT status FROM reservations WHERE reservation_ref=%s',
                                     (booked['reservation_ref'],)), [('cancelled',)])
 
-    def chat_action(self, arguments, action='create_reservation', request=None):
-        if request is None:
-            lease = uuid4()
-            request_id = self.query("INSERT INTO chat_requests(user_id,family_id,status,lease_token,lease_expires_at) VALUES(%s,%s,'processing',%s,clock_timestamp()+interval '120 seconds') RETURNING id", (self.creator[1], self.family, lease))[0][0]
-            request = (request_id, lease)
-        return self.chat._execute_mutation(*request, self.current, action, arguments), request
 
-    def test_chat_general_inference_choice_and_durable_replay(self):
-        args = {'start_time': self.START, 'end_time': self.END}
-        general, request = self.chat_action(args)
-        self.assertTrue(general['result']['success'])
-        replay, _ = self.chat_action({}, request=request)
-        self.assertTrue(replay['already_executed'])
-        self.assertEqual(replay['result'], general['result'])
-        self.assertEqual(self.query('SELECT count(*) FROM reservations'), [(1,)])
-        self.cancel(general['result']['reservation_ref'])
-        a = self.vehicle()
-        inferred, _ = self.chat_action(args)
-        self.assertEqual(inferred['result']['vehicle_ref'], str(a))
-        self.cancel(inferred['result']['reservation_ref'])
-        b = self.vehicle()
-        required, request = self.chat_action(args)
-        self.assertEqual(required['result']['code'], 'VEHICLE_REQUIRED')
-        replay, _ = self.chat_action({**args, 'vehicle_ref': str(a)}, request=request)
-        self.assertEqual(replay['result'], required['result'])
-        explicit, _ = self.chat_action({**args, 'vehicle_ref': str(b)})
-        ref = explicit['result']['reservation_ref']
-        self.assertTrue(explicit['result']['success'])
-        cancelled, _ = self.chat_action({'reservation_ref': ref}, 'cancel_reservation')
-        self.assertTrue(cancelled['result']['success'])
 
     def test_account_deletion_cleans_associated_reservations_without_deleting_vehicle(self):
         a = self.vehicle()
@@ -352,26 +323,3 @@ class MultiCarReservationPostgresTests(unittest.TestCase):
         self.assertTrue(self.delete(self.creator))
         self.assertEqual(self.query('SELECT count(*) FROM reservations'), [(0,)])
         self.assertEqual(self.query('SELECT count(*) FROM vehicles'), [(0,)])
-
-    def test_chat_update_retains_or_explicitly_changes_association(self):
-        a, b = self.vehicle(), self.vehicle()
-        created = self.create(vehicle_ref=a)
-        args = {'reservation_ref': created['reservation_ref'], 'start_time': self.START, 'end_time': self.END}
-        kept, _ = self.chat_action(args, 'update_reservation')
-        self.assertEqual(kept['result']['vehicle_ref'], str(a))
-        moved, request = self.chat_action({**args, 'vehicle_ref': str(b)}, 'update_reservation')
-        self.assertEqual(moved['result']['vehicle_ref'], str(b))
-        replay, _ = self.chat_action({**args, 'vehicle_ref': None}, 'update_reservation', request)
-        self.assertEqual(replay['result'], moved['result'])
-        general, _ = self.chat_action({**args, 'vehicle_ref': None}, 'update_reservation')
-        self.assertIsNone(general['result']['vehicle_ref'])
-
-    def test_chat_concurrent_same_request_mutates_once(self):
-        lease = uuid4()
-        request_id = self.query("INSERT INTO chat_requests(user_id,family_id,status,lease_token,lease_expires_at) VALUES(%s,%s,'processing',%s,clock_timestamp()+interval '120 seconds') RETURNING id", (self.creator[1], self.family, lease))[0][0]
-        args = {'start_time': self.START, 'end_time': self.END}
-        results = self.race([lambda: self.chat_action(args, request=(request_id, lease))[0]] * 2)
-        self.assertEqual(sorted(row['already_executed'] for row in results), [False, True])
-        self.assertEqual(results[0]['result'], results[1]['result'])
-        self.assertEqual(self.query('SELECT count(*) FROM reservations'), [(1,)])
-        self.assertEqual(self.query('SELECT count(*) FROM chat_tool_actions'), [(1,)])

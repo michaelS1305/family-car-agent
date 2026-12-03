@@ -15,7 +15,7 @@ if __name__ == '__main__':
     with patch.dict(os.environ, {**system,
         'DATABASE_URL':'postgresql://unused:unused@127.0.0.1:1/test_gemini',
         'SUPABASE_URL':'https://invalid.example', 'SUPABASE_SERVICE_ROLE_KEY':'synthetic',
-        'GEMINI_API_KEY':'synthetic', 'GOOGLE_API_KEY':'synthetic',
+        'OPENAI_API_KEY':'synthetic', 'GOOGLE_API_KEY':'synthetic',
         'GEMINI_TEST_DATABASE_URL':'', 'NATIVE_PUSH_ENABLED':'false',
     }, clear=True), patch('dotenv.load_dotenv'), \
          patch('psycopg_pool.ConnectionPool', return_value=Mock()), \

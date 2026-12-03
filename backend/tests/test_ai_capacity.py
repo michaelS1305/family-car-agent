@@ -13,7 +13,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-import gemini_capacity as capacity
+import ai_capacity as capacity
 from test_chat_service import load_chat_service, Cursor, ConnectionContext
 from test_database_atomic_creation import load_database_module_without_real_connection
 from identity import CurrentUser
@@ -21,6 +21,11 @@ from identity import CurrentUser
 
 class CapacityUnitTests(unittest.TestCase):
     def setUp(self):
+        for target, value in (('resolve_environment', 'development'),):
+            p = patch.object(capacity, target, return_value=value);p.start();self.addCleanup(p.stop)
+        for target in ('reserve','dispatched','finish','cleanup'):
+            p=patch.object(capacity.ai_budget,target);p.start();self.addCleanup(p.stop)
+        p=patch.object(capacity.ai_budget,'reservation',return_value=100);p.start();self.addCleanup(p.stop)
         guard = patch.object(capacity, 'require_request')
         guard.start()
         self.addCleanup(guard.stop)
@@ -29,9 +34,8 @@ class CapacityUnitTests(unittest.TestCase):
         pool = Mock()
         wrapper = capacity.ProviderCalls(pool, 1, 'attempt', 'request', time.monotonic())
         def provider(**kwargs):
-            self.assertEqual(kwargs['config']['http_options'],
-                             {'timeout': 30000, 'retry_options': {'attempts': 1}})
-            self.assertNotIn('max_output_tokens', kwargs['config'])
+            self.assertEqual(kwargs['timeout'],30.0)
+            self.assertNotIn('config', kwargs)
             pool.connection.assert_not_called()
             return 'answer'
         with patch.object(capacity, 'acquire', return_value=('permit', 75)), \
@@ -48,7 +52,7 @@ class CapacityUnitTests(unittest.TestCase):
              patch.object(capacity, 'finish'):
             provider = Mock()
             wrapper(provider)
-            self.assertEqual(provider.call_args.kwargs['config']['http_options']['timeout'], 10000)
+            self.assertEqual(provider.call_args.kwargs['timeout'], 10.0)
         with patch.object(capacity.time, 'monotonic', return_value=171), \
              patch.object(capacity, 'acquire') as acquire:
             with self.assertRaises(capacity.AttemptExpired):
@@ -66,14 +70,10 @@ class CapacityUnitTests(unittest.TestCase):
         finish.assert_called_once_with(pool, 'p', 't', uncertain=True)
 
     def test_installed_sdk_options_disable_retries(self):
-        from google.genai import types
-        from google.genai._api_client import retry_args
-        from types import SimpleNamespace
-        config = types.GenerateContentConfig(http_options={'timeout': 30000, 'retry_options': {'attempts': 1}})
-        self.assertEqual(config.http_options.timeout, 30000)
-        self.assertTrue(retry_args(config.http_options.retry_options)['stop'](SimpleNamespace(attempt_number=1)))
-        self.assertIsNone(config.max_output_tokens)
-        self.assertIsNone(config.thinking_config)
+        from openai import OpenAI
+        with OpenAI(api_key='synthetic',max_retries=0,timeout=30) as client:
+            self.assertEqual(client.max_retries,0)
+            self.assertEqual(client.timeout,30)
 
     def test_temporary_capacity_preserves_recovery_and_post_mutation_fallback(self):
         for action in (None, {'action_type': 'create_reservation', 'result': {'success': True, 'code': 'RESERVATION_CREATED'}}):
@@ -91,7 +91,7 @@ class CapacityUnitTests(unittest.TestCase):
                 else:
                     with self.assertRaises(chat.ChatError) as raised:
                         chat.process_chat_message(uuid4(), 'm', CurrentUser(user_id=1, family_id=1, name='A'))
-                    self.assertEqual(raised.exception.code, 'GEMINI_CAPACITY_UNAVAILABLE')
+                    self.assertEqual(raised.exception.code, 'AI_CAPACITY_UNAVAILABLE')
                     self.assertEqual(raised.exception.retry_after_seconds, 5)
                 failed.assert_not_called()
 
@@ -114,10 +114,10 @@ class CapacityUnitTests(unittest.TestCase):
         chat.pool.connection.return_value = ConnectionContext(conn)
         user = CurrentUser(user_id=1, name='A', family_id=1)
         with self.assertRaises(chat.ChatLeaseLostError):
-            chat._execute_mutation(1, 't', user, 'cancel_reservation', {'reservation_id': 1})
+            chat._check_attempt_on_connection(conn,1,'t')
         with self.assertRaises(chat.ChatLeaseLostError):
             chat._finalize_request(1, 't', user, chat._response('r', 'a'))
-        chat._cancel_reservation_on_connection.assert_not_called()
+        self.assertFalse(any('INSERT INTO reservations' in str(call) for call in conn.execute.call_args_list))
 
     def test_third_attempt_finalizes_persisted_action_without_processing(self):
         chat = load_chat_service()
@@ -131,10 +131,10 @@ class CapacityUnitTests(unittest.TestCase):
         result = chat.process_chat_message(uuid4(), 'm', CurrentUser(user_id=1, family_id=1, name='A'))
         self.assertEqual(result['status'], 'completed')
         chat.generate_agent_response.assert_not_called()
-        chat._create_reservation_on_connection.assert_not_called()
+        self.assertFalse(any('INSERT INTO reservations' in str(call) for call in conn.execute.call_args_list))
         statements = [call.args[0] for call in conn.execute.call_args_list]
         self.assertFalse(any('processing_attempts =' in sql for sql in statements))
-        self.assertFalse(any('gemini_call_permits' in sql for sql in statements))
+        self.assertFalse(any('ai_call_permits' in sql for sql in statements))
         self.assertEqual(sum('INSERT INTO conversation_messages' in sql for sql in statements), 1)
 
     def test_missing_or_invalid_completed_action_exhausts_allowance(self):
@@ -189,19 +189,24 @@ class CapacityUnitTests(unittest.TestCase):
             self.assertNotIn(text, sql)
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'No isolated local PostgreSQL test database configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'No isolated local PostgreSQL test database configured')
 class PostgresConcurrencyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import psycopg
         from psycopg import sql
         cls.psycopg, cls.sql = psycopg, sql
-        cls.dsn = os.environ['GEMINI_TEST_DATABASE_URL']
+        cls.dsn = (os.environ.get('AI_TEST_DATABASE_URL') or os.environ['GEMINI_TEST_DATABASE_URL'])
         url = urlsplit(cls.dsn)
         if url.hostname not in {'localhost', '127.0.0.1', '::1'} or not url.path.startswith('/test_gemini'):
             raise RuntimeError('Only explicitly named local test_gemini databases are permitted')
 
     def setUp(self):
+        for target, value in (('resolve_environment', 'development'),):
+            p = patch.object(capacity, target, return_value=value);p.start();self.addCleanup(p.stop)
+        for target in ('reserve','dispatched','finish','cleanup'):
+            p=patch.object(capacity.ai_budget,target);p.start();self.addCleanup(p.stop)
+        p=patch.object(capacity.ai_budget,'reservation',return_value=100);p.start();self.addCleanup(p.stop)
         guard = patch.object(capacity, 'require_request')
         guard.start()
         self.addCleanup(guard.stop)
@@ -228,9 +233,9 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 status text, result jsonb)''')
             conn.execute('''CREATE TABLE conversation_messages (
                 user_id integer, role text, content text, created_at text, chat_request_id bigint)''')
-            conn.execute('''CREATE TABLE gemini_capacity_policies (capacity_pool text PRIMARY KEY, max_concurrency integer)''')
-            conn.execute("INSERT INTO gemini_capacity_policies VALUES ('gemini-default',50)")
-            conn.execute('''CREATE TABLE gemini_call_permits (
+            conn.execute('''CREATE TABLE ai_capacity_policies (capacity_pool text PRIMARY KEY, max_concurrency integer)''')
+            conn.execute("INSERT INTO ai_capacity_policies VALUES ('ai-default',50)")
+            conn.execute('''CREATE TABLE ai_call_permits (
                 permit_id uuid PRIMARY KEY, chat_request_id bigint UNIQUE REFERENCES chat_requests(id),
                 attempt_token uuid, capacity_pool text, acquired_at timestamptz, expires_at timestamptz)''')
 
@@ -287,14 +292,24 @@ class PostgresConcurrencyTests(unittest.TestCase):
             conn.execute("UPDATE chat_requests SET processing_attempts=3, lease_expires_at=clock_timestamp()-INTERVAL '1 second'")
             conn.execute("INSERT INTO chat_tool_actions VALUES (%s,'create_reservation','completed',%s::jsonb)",
                          (claim['id'], '{"success":true,"code":"RESERVATION_CREATED"}'))
+            original_action = conn.execute('SELECT * FROM chat_tool_actions').fetchone()
+            # Recovery may finalize the request, but must never execute or rewrite
+            # its already committed action, including under concurrent retries.
+            conn.execute("""CREATE FUNCTION reject_action_reexecution() RETURNS trigger
+                LANGUAGE plpgsql AS $$ BEGIN
+                    RAISE EXCEPTION 'Committed action must remain immutable during recovery';
+                END $$""")
+            conn.execute('''CREATE TRIGGER reject_action_reexecution
+                BEFORE INSERT OR UPDATE OR DELETE ON chat_tool_actions
+                FOR EACH ROW EXECUTE FUNCTION reject_action_reexecution()''')
         with patch.object(capacity, 'acquire') as acquire:
             with ThreadPoolExecutor(max_workers=12) as executor:
                 responses = list(executor.map(lambda _: self.chat.process_chat_message(request, 'm', self.user), range(20)))
         self.assertTrue(all(response == responses[0] for response in responses))
         acquire.assert_not_called()
         self.chat.generate_agent_response.assert_not_called()
-        self.chat._create_reservation_on_connection.assert_not_called()
         with self.connection() as conn:
+            self.assertEqual(conn.execute('SELECT * FROM chat_tool_actions').fetchone(), original_action)
             self.assertEqual(conn.execute('SELECT processing_attempts FROM chat_requests').fetchone()[0], 3)
             self.assertEqual(conn.execute("SELECT count(*) FROM conversation_messages WHERE role='assistant'").fetchone()[0], 1)
             self.assertEqual(conn.execute('SELECT count(*) FROM chat_tool_actions').fetchone()[0], 1)
@@ -319,7 +334,7 @@ class PostgresConcurrencyTests(unittest.TestCase):
             requests = conn.execute('SELECT id,lease_token FROM chat_requests ORDER BY id').fetchall()
         def worker(row):
             try:
-                return capacity.acquire(self.pool, *row)[0]
+                return capacity.acquire(self.pool, *row, 'development', 100)[0]
             except capacity.CapacityUnavailable:
                 return None
         with ThreadPoolExecutor(max_workers=24) as executor:
@@ -329,16 +344,16 @@ class PostgresConcurrencyTests(unittest.TestCase):
         permit, (request, token) = permits[index], requests[index]
         capacity.finish(self.pool, permit, uuid4())
         with self.connection() as conn:
-            self.assertEqual(conn.execute('SELECT count(*) FROM gemini_call_permits').fetchone()[0], 50)
+            self.assertEqual(conn.execute('SELECT count(*) FROM ai_call_permits').fetchone()[0], 50)
         capacity.finish(self.pool, permit, token, uncertain=True)
         with self.assertRaises(capacity.CapacityUnavailable):
-            capacity.acquire(self.pool, request, token)
+            capacity.acquire(self.pool, request, token, 'development', 100)
         capacity.finish(self.pool, permit, token)
         capacity.finish(self.pool, permit, token)
-        capacity.acquire(self.pool, request, token)
+        capacity.acquire(self.pool, request, token, 'development', 100)
         with self.connection() as conn:
-            conn.execute("UPDATE gemini_call_permits SET expires_at=clock_timestamp()-INTERVAL '1 second'")
-        capacity.acquire(self.pool, request, token)
+            conn.execute("UPDATE ai_call_permits SET expires_at=clock_timestamp()-INTERVAL '1 second'")
+        capacity.acquire(self.pool, request, token, 'development', 100)
 
     def test_cleanup_rechecks_expiry_after_concurrent_uncertain_retention(self):
         from queue import Queue
@@ -348,9 +363,9 @@ class PostgresConcurrencyTests(unittest.TestCase):
         other = self.claim()['id']
         with self.connection() as conn:
             tokens = dict(conn.execute('SELECT id, lease_token FROM chat_requests').fetchall())
-        permit, _ = capacity.acquire(self.pool, original, tokens[original])
+        permit, _ = capacity.acquire(self.pool, original, tokens[original], 'development', 100)
         with self.connection() as conn:
-            conn.execute("UPDATE gemini_call_permits SET expires_at=clock_timestamp()-INTERVAL '1 second'")
+            conn.execute("UPDATE ai_call_permits SET expires_at=clock_timestamp()-INTERVAL '1 second'")
             conn.execute("UPDATE chat_requests SET lease_expires_at=clock_timestamp()-INTERVAL '1 second' WHERE id=%s", (original,))
 
         cleanup_pid = Queue()
@@ -374,7 +389,7 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 retention_pool = Mock()
                 retention_pool.connection = retention_connection
                 capacity.finish(retention_pool, permit, tokens[original], uncertain=True)
-                future = executor.submit(capacity.acquire, cleanup_pool, other, tokens[other])
+                future = executor.submit(capacity.acquire, cleanup_pool, other, tokens[other], 'development', 100)
                 pid = cleanup_pid.get(timeout=5)
                 with self.connection() as observer:
                     deadline = time.monotonic() + 5
@@ -391,12 +406,12 @@ class PostgresConcurrencyTests(unittest.TestCase):
 
         with self.connection() as conn:
             self.assertTrue(conn.execute(
-                'SELECT expires_at > clock_timestamp() FROM gemini_call_permits WHERE permit_id=%s',
+                'SELECT expires_at > clock_timestamp() FROM ai_call_permits WHERE permit_id=%s',
                 (permit,),
             ).fetchone()[0])
             self.assertEqual(conn.execute(
-                'SELECT count(*) FROM gemini_call_permits WHERE expires_at > clock_timestamp()'
+                'SELECT count(*) FROM ai_call_permits WHERE expires_at > clock_timestamp()'
             ).fetchone()[0], 2)
         with self.assertRaises(self.chat.ChatError) as raised:
             self.claim(original_id)
-        self.assertEqual(raised.exception.code, 'GEMINI_CAPACITY_UNAVAILABLE')
+        self.assertEqual(raised.exception.code, 'AI_CAPACITY_UNAVAILABLE')

@@ -15,7 +15,7 @@ import vehicle_admission as admission
 from tests import test_account_deletion as fixtures
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class VehicleDeletionPostgresTests(unittest.TestCase):
     setUp = fixtures.AccountDeletionPostgresTests.setUp
     connection = fixtures.AccountDeletionPostgresTests.connection

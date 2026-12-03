@@ -62,13 +62,13 @@ class DeletionUnitTests(unittest.TestCase):
                 gate.require_auth(conn, uuid4())
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class AccountDeletionPostgresTests(unittest.TestCase):
     def setUp(self):
         import psycopg
         from psycopg import sql
         self.psycopg, self.sql = psycopg, sql
-        self.dsn = os.environ['GEMINI_TEST_DATABASE_URL']
+        self.dsn = (os.environ.get('AI_TEST_DATABASE_URL') or os.environ['GEMINI_TEST_DATABASE_URL'])
         url = urlsplit(self.dsn)
         if url.hostname not in {'127.0.0.1', 'localhost', '::1'} or url.path != '/test_gemini':
             raise RuntimeError('Only disposable local test_gemini permitted')
@@ -123,9 +123,9 @@ class AccountDeletionPostgresTests(unittest.TestCase):
             apple_subject text,generation bigint REFERENCES apple_credential_attempts(generation),
             key_id text,refresh_ciphertext bytea,created_at timestamptz DEFAULT now(),updated_at timestamptz DEFAULT now());
           CREATE TABLE family_code_history(code text PRIMARY KEY);
-          CREATE TABLE gemini_capacity_policies(capacity_pool text PRIMARY KEY,max_concurrency int);
+          CREATE TABLE ai_capacity_policies(capacity_pool text PRIMARY KEY,max_concurrency int);
           CREATE TABLE geocoding_capacity_policies(capacity_pool text PRIMARY KEY,max_concurrency int);
-          INSERT INTO gemini_capacity_policies VALUES('gemini-default',50);
+          INSERT INTO ai_capacity_policies VALUES('ai-default',50);
           INSERT INTO geocoding_capacity_policies VALUES('google-geocoding',20);
           CREATE TABLE chat_requests(id serial PRIMARY KEY,user_id int REFERENCES users ON DELETE RESTRICT,
             family_id int REFERENCES families ON DELETE RESTRICT,status text,lease_token uuid,
@@ -133,9 +133,9 @@ class AccountDeletionPostgresTests(unittest.TestCase):
           CREATE TABLE chat_tool_actions(chat_request_id int REFERENCES chat_requests ON DELETE RESTRICT);
           CREATE TABLE conversation_messages(user_id int REFERENCES users,
             chat_request_id int REFERENCES chat_requests ON DELETE RESTRICT);
-          CREATE TABLE gemini_call_permits(permit_id uuid PRIMARY KEY,
+          CREATE TABLE ai_call_permits(permit_id uuid PRIMARY KEY,
             chat_request_id int REFERENCES chat_requests ON DELETE RESTRICT, attempt_token uuid,
-            capacity_pool text REFERENCES gemini_capacity_policies ON DELETE RESTRICT,
+            capacity_pool text REFERENCES ai_capacity_policies ON DELETE RESTRICT,
             acquired_at timestamptz,expires_at timestamptz);
           CREATE TABLE geocoding_attempts(attempt_id uuid PRIMARY KEY,
             auth_user_id uuid REFERENCES auth_users ON DELETE CASCADE,
@@ -224,7 +224,7 @@ class AccountDeletionPostgresTests(unittest.TestCase):
             self.assertEqual(self.query(f'SELECT count(*) FROM {table}'), [(0,)])
         self.assertEqual(self.query('SELECT id FROM users'), [(self.creator[1],)])
         self.assertEqual(deletion.status(self.pool, person[0]), {'status':'auth_pending'})
-        for table in ('families','family_code_history','gemini_capacity_policies','geocoding_capacity_policies'):
+        for table in ('families','family_code_history','ai_capacity_policies','geocoding_capacity_policies'):
             self.assertEqual(self.query(f'SELECT count(*) FROM {table}'), [(1,)])
 
     def test_successor_is_min_remaining_id(self):
@@ -276,10 +276,10 @@ class AccountDeletionPostgresTests(unittest.TestCase):
 
     def test_gemini_retention_blocks_all_cleanup(self):
         rid = self.request(self.creator[1])
-        self.query("INSERT INTO gemini_call_permits VALUES(%s,%s,%s,'gemini-default',clock_timestamp(),clock_timestamp()+INTERVAL '120 seconds')", (uuid4(),rid,uuid4()))
+        self.query("INSERT INTO ai_call_permits VALUES(%s,%s,%s,'ai-default',clock_timestamp(),clock_timestamp()+INTERVAL '120 seconds')", (uuid4(),rid,uuid4()))
         self.assertFalse(self.delete(self.creator))
         self.assertEqual(self.query('SELECT count(*) FROM users'), [(1,)])
-        self.query("UPDATE gemini_call_permits SET expires_at=clock_timestamp()-INTERVAL '1 second'")
+        self.query("UPDATE ai_call_permits SET expires_at=clock_timestamp()-INTERVAL '1 second'")
         self.assertTrue(deletion.cleanup(self.pool,self.creator[0]))
 
     def test_geocoding_retention_blocks_unmapped_deletion(self):
@@ -479,15 +479,17 @@ class AccountDeletionPostgresTests(unittest.TestCase):
         self.assertEqual(self.query('SELECT count(*) FROM geocoding_attempts WHERE permit_expires_at>clock_timestamp()'),[(1,)])
 
     def test_gemini_finish_can_release_while_gated_and_no_new_admission(self):
-        import gemini_capacity
+        import ai_capacity
+        for target in ('reserve','cleanup'):
+            guard=patch.object(ai_capacity.ai_budget,target);guard.start();self.addCleanup(guard.stop)
         rid = self.request(self.creator[1])
         token = self.query('SELECT lease_token FROM chat_requests WHERE id=%s',(rid,))[0][0]
-        permit, _ = gemini_capacity.acquire(self.pool,rid,token)
+        permit, _ = ai_capacity.acquire(self.pool,rid,token,'development',100)
         deletion.confirm(self.pool,self.creator[0])
         self.assertFalse(deletion.cleanup(self.pool,self.creator[0]))
         with self.assertRaises(gate.IdentityUnavailable):
-            gemini_capacity.acquire(self.pool,rid,token)
-        gemini_capacity.finish(self.pool,permit,token)
+            ai_capacity.acquire(self.pool,rid,token,'development',100)
+        ai_capacity.finish(self.pool,permit,token)
         self.assertTrue(deletion.cleanup(self.pool,self.creator[0]))
 
     def test_post_provider_chat_mutation_and_finalization_are_fenced(self):
@@ -502,7 +504,7 @@ class AccountDeletionPostgresTests(unittest.TestCase):
         deletion.confirm(self.pool,self.creator[0])
         for operation in (
             lambda: chat._renew_lease(rid,token),
-            lambda: chat._execute_mutation(rid,token,user,'create_reservation',{}),
+            lambda: __import__('agent_runtime').AgentTools(self.pool,user,rid,token,'synthetic'),
             lambda: chat._finalize_request(rid,token,user,{'assistant_message':{}}),
             lambda: chat._claim_request(user,uuid4(),'message',uuid4()),
         ):

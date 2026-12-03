@@ -12,7 +12,7 @@ import native_push_revocation as revocation
 import native_push_worker as worker
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'),'Requires disposable local PostgreSQL')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')),'Requires disposable local PostgreSQL')
 class IosPostgresTests(unittest.TestCase):
     # Reuse setup, not the unrelated inherited test cases.
     connection=fixtures.PostgresTests.connection

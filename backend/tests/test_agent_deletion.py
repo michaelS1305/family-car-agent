@@ -7,7 +7,7 @@ from unittest.mock import patch
 from tests import test_account_deletion as fixtures
 import account_deletion
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Disposable local PostgreSQL required')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Disposable local PostgreSQL required')
 class AgentDeletionTests(unittest.TestCase):
     connection=fixtures.AccountDeletionPostgresTests.connection
     drop_schema=fixtures.AccountDeletionPostgresTests.drop_schema

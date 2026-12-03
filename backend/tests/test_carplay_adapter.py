@@ -35,7 +35,7 @@ class ShortcutContractTests(unittest.TestCase):
         self.assertEqual(admission.admit_native_event(None, None, event).kind, 'malformed')
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class CarPlayPostgresTests(unittest.TestCase):
     connection = fixtures.VehicleAdmissionPostgresTests.connection
     drop_schema = fixtures.VehicleAdmissionPostgresTests.drop_schema

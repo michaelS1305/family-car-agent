@@ -78,7 +78,7 @@ class ProviderTests(unittest.TestCase):
         self.assertNotIn('SECURITY DEFINER', sql)
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class WorkflowTests(unittest.TestCase):
     production = False
     def setUp(self):

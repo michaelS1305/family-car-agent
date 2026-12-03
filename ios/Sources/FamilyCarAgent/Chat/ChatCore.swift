@@ -126,7 +126,7 @@ struct ChatFailure: Error, Equatable, Sendable {
         else if ["AI_UNAVAILABLE", "AGENT_TOOL_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED"].contains(code) { kind = .terminal }
         else if ["CHAT_IN_PROGRESS", "CHAT_CONCURRENCY_LIMITED", "CHAT_LEASE_LOST"].contains(code) { kind = .inProgress }
         else if status == 429 { kind = .rateLimited }
-        else if ["CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE"].contains(code) { kind = .uncertain }
+        else if ["CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE", "AI_CAPACITY_UNAVAILABLE"].contains(code) { kind = .uncertain }
         else { kind = .unknown }
         return Self(kind: kind, status: status, retryAfter: max(bounded(bodyDelay), headerDelay),
                     retryable: [.inProgress, .rateLimited, .uncertain].contains(kind) || (status >= 500 && kind == .unknown))

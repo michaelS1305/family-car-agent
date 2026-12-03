@@ -44,7 +44,7 @@ class ChatFailure(
                 code in setOf("AI_UNAVAILABLE", "AGENT_TOOL_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED") -> Kind.TERMINAL
                 code in setOf("CHAT_IN_PROGRESS", "CHAT_CONCURRENCY_LIMITED", "CHAT_LEASE_LOST") -> Kind.IN_PROGRESS
                 status == 429 -> Kind.RATE_LIMITED
-                code in setOf("CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE") -> Kind.UNCERTAIN
+                code in setOf("CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE", "AI_CAPACITY_UNAVAILABLE") -> Kind.UNCERTAIN
                 else -> Kind.UNKNOWN
             }
             return ChatFailure(kind, status, code, message, delay,

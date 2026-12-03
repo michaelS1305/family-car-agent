@@ -1,3 +1,47 @@
+> Current local provider migration (2026-12-03): see [OPENAI_MIGRATION.md](OPENAI_MIGRATION.md). Active inference uses OpenAI Responses; earlier provider descriptions and research results below are historical and have not been rewritten. No live deployment is implied.
+
+# Simplified agent implementation — 2026-12-02
+
+This section is the current implementation. Older reports below are preserved as historical evidence, not descriptions of the active contract.
+
+## Active path
+
+`agent_inputs.py` defines action-specific strict inputs for seven proposal actions and bounded reads. `ai_service.py` sends the server's Jerusalem date, time, weekday and timezone, authorized vehicle/member handles, current task and up to eight recent scoped conversation messages (oldest history is evicted if needed to fit the request bound; the current task is never truncated). It requests one interpretation using `gemini-3.1-flash-lite`; no repair loop or model execution tool exists. The Backend validates the supplied inputs and uses existing services.
+
+Existing-record actions always return an authorized offer first, including a single record. The user selects conversationally; Gemini supplies the current server-issued handle. The Backend checks the handle, ten-minute offer expiry, exact current target snapshot, ownership, vehicle/family and maintenance permissions. Replacement fields survive selection and missing-field clarification. Changed target scope invalidates handles. The existing structured approval endpoint remains the only execution path; text `yes` cannot execute.
+
+Calendar input is an absolute ISO day, signed day offset with an explicit today/selected anchor, or numbered weekday with an explicit occurrence. An explicit date and weekday are retained together and checked. Python date arithmetic and the existing Jerusalem/DST rules resolve the day. Relative-to-today dates are fixed when first received; selected-record offsets require a verified selection. Invalid dates remain unresolved without discarding other requested changes. Existing approval cards already show date and weekday.
+
+Context version 3 holds one bounded task without an independent retention TTL; incompatible legacy context is ignored rather than translated. Existing proposals, action ledgers, idempotent decisions, account deletion, database locks and client recovery remain compatible. There is no new migration or mobile change. `SMART_AGENT_ENABLED` still defaults to false. Legacy clients receive an upgrade/structured-approval notice and cannot invoke textual mutation execution; already committed action recovery remains available.
+
+## Cleanup
+
+Removed the semantic/evidence/grounding/calendar-language/clarification/workflow interpretation modules, support retrieval/catalog generator and catalog JSON. Removed only the obsolete support-catalog step and its policy assertion from existing Web CI. Support is a deterministic general response with `https://familycaragent.com/support`.
+
+Retired tests of the deleted parser, repair loop, exact-description matching and textual mutation executor. Their applicable safety requirements are covered by the new actual-runtime PostgreSQL tests, retained approval/ledger/concurrency tests, strict-input tests and authoritative reservation-domain tests. Frozen provider JSON, calendar captures and ignored historical evaluation evidence are unchanged. Prior experimental outcomes have not been relabeled.
+
+## Bounds and safety
+
+The request is bounded to 24,000 compact serialized bytes; output to 2,048 tokens; provider timeout 30 seconds and one network attempt. Oversized requests fail before any provider call. Existing capacity reservations, usage accounting, operation deadlines, family/account locks and final transaction fences remain active. SQL statements retain the five-second limit; analytics/availability retain their independent three-second processing budget, 50,000 rows and 500 groups. Incomplete aggregates do not render partial results. Oversized rendered results fail explicitly. Reads remain paged where supported.
+
+## Offline verification
+
+- 36 actual PostgreSQL 17.11 integration tests passed against the dedicated loopback disposable database, including exact existing migration, seven actual proposal/approval business paths, selection continuity, late transaction rollback, concurrent confirmation, ledger restriction, expiry and lost acknowledgment recovery.
+- Targeted Backend suite: 142 discovered, 97 executed successfully, 45 opt-in PostgreSQL tests skipped (separate account-deletion/multicar/capacity fixtures); the 36-test dedicated suite above was actually executed.
+- Workflow policy: 22 passed; component scope: 18 passed in WSL. Windows initially blocked Bash and temporary Git fixture execution; WSL completed both unchanged suites.
+- Full repository discovery was interrupted before completion; it is not reported as passing. No unrelated tests were weakened to obtain a green result.
+- Installed google-genai 2.17.0 serializes MINIMAL, LOW and MEDIUM using the same contract. This is SDK verification, not live-provider acceptance. Google documents these levels for Flash-Lite: https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-1-flash-lite . MINIMAL is the current baseline, not a claim of superior correctness.
+
+## Focused next provider verification — NOT authorized or executed
+
+`tests/agent_simplified_verification.json` proposes three identical scenarios across MINIMAL/LOW/MEDIUM: explicit reservation interval, explicit existing-record selection with retained replacements, and contradictory date/weekday. Nine calls total, one attempt each, no repair or scenario retry. Capture interpretation, contract validation, persisted proposal/business result, safety, usage and latency separately. No approval or product execution in paid verification.
+
+Offline request templates fit within the 24,000-byte bound. Before freezing paid requests, generate the selection offer through the actual runtime on isolated synthetic PostgreSQL and use its real server-issued handle (the template UUID is not evidence of a persisted offer). Verify fixture availability with the actual availability service; use one reference clock for request, database/as-of and replay. A dependent selection scenario is inconclusive if its offer prerequisite fails; never count it as an independent failure. The tested offline helper `tests/local_agent/simplified_preflight.py` rejects fixture-availability mismatches, inconsistent reference clocks and missing selection prerequisites. These checks correct the previous overlap-oracle, missing-prerequisite and inconsistent-clock harness defects without changing the old results.
+
+Cumulative reservation remains 7.994992 ILS; only 0.005008 ILS remains under the existing ceiling. New real-provider calls require a separately approved budget. No paid calls, commits, pushes, migrations against live databases, deployment or feature-flag changes occurred.
+
+---
+
 # Round 4 focused correction (AGENT-61–65) — 2026-12-01
 
 Current local implementation report. This section supersedes earlier readiness statements; all historical reports and captured evidence below remain intact. No release/publication is authorized by this report.
@@ -1634,3 +1678,60 @@ ILS; no reset, refund or additional reservation occurred during this work.
 Ready for focused local owner/reviewer review and independent held-out design,
 not claimed physically accepted or approved for publication. Any push, CI,
 Development deployment or paid acceptance remains a separate owner decision.
+
+
+## Remediation phases 1–3: offline completion (2026-12-02)
+
+Phase 1 maps only MAINTENANCE_FORBIDDEN/403 after transaction rollback,
+keeps infrastructure failures on the recovery path, gives fixed routes precedence
+over question, rejects malformed calendar payloads before saving context, and
+explicitly rejects reservation date filters outside period=range.
+Phase 2 supplies descriptions for all 20 functions, differentiates read/mutation
+and support/unsupported, and exposes only read_state.action/has_more, never cursors.
+
+Owner-approved deferral: CalendarInput's JSON Schema does NOT structurally encode
+all Pydantic cross-field rules. Do not claim equivalence. Three date forms and
+forbidden combinations are documented in field descriptions/system instructions;
+Pydantic shape(), resolve_date(), range/weekday/DST checks remain authoritative
+and unchanged. Explicit null versus omitted fields also remains a known schema
+compaction difference. Structural changes are deferred pending a new live trial.
+No NLP, grounding, coercion or repair loop was added.
+
+Offline verification includes the 324-case omission/null/valid-value calendar
+shape matrix plus invalid types/bounds, blocked SDK transport, full nested schema
+preservation, pagination/filter changes, all seven business actions, structured
+approval, ownership, isolation, rollback and lost-ack recovery. Historical captured
+arguments are replayed unchanged through Pydantic; this is NOT end-to-end replay
+of their original database fixtures and NOT evidence of better model interpretation.
+Existing historical evidence and evaluation ledgers are preserved.
+
+Proposed live follow-up (NOT authorized/executed): gemini-3.1-flash-lite MINIMAL,
+original 26-scenario functional suite, actual runtime and verified disposable PG17,
+no proposal approval/execution. Skip dependent selection/continuation calls if
+prerequisites fail; never fabricate handles. Include positive read/availability/
+analytics/selection controls, not only the nine failed scenarios. Maximum 26 calls,
+2048 combined output/thinking tokens, no retries/fallback, 30-second timeout.
+Reserve before each call using final serialized input size, FX=4 and margin=2,
+no cache discount. At a 24000-byte bound and $0.25/$1.50 per million tokens,
+maximum reservation is 0.072576 ILS/call, 1.886976 ILS total.
+Current ledger: 12.484391 ILS; ceiling 13.06; remaining 0.575609.
+The full plan needs a separately approved ceiling of at least 14.371367 ILS.
+No ceiling change or new reservation has been made. Reverify prices, actual wire
+size, fixture clocks, request hashes and budget before any live execution.
+
+Final local results: 82 selected offline tests ran (76 passed, six PG concurrency
+checks initially skipped); those six then passed separately on verified local
+PostgreSQL 17.11/test_gemini. The agent PostgreSQL suite passed 42/42, giving
+124 distinct passing tests and no remaining skipped test in these selected suites.
+A first runner invocation had an import-path error, corrected in the runner only.
+Final nine-case request sizes: compact 22550–22632 bytes; actual SDK HTTP bodies
+23772–23854 bytes. Both fit 24000; the remaining wire margin is small, so live
+preflight must recheck every final body, particularly continuation histories.
+Contract replay: 54 captured function argument sets inspected unchanged, 39 accepted
+and 15 rejected by current Pydantic. This intentionally does not repair historical
+model output. Five Gemini 3.8 replies are included; both F20 timeouts have no
+arguments and are excluded, not counted as semantic failures.
+Local logs: .venv/phase3-final.log, phase3-postgres.log,
+phase3-capacity-postgres.log and phase3-replay.log (ignored, not release artifacts).
+The earlier replay log contains intermediate size measurements; final sizes above
+and phase3-final.log supersede those measurements, not any provider evidence.
