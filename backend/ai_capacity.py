@@ -126,7 +126,7 @@ class ProviderCalls:
                 status=value if 100<=value<=599 else None
             raise
         finally:
-            event('provider','completed' if outcome=='completed' else 'unknown',request_id=self.public_request_id,
+            event('provider','completed' if outcome=='completed' else 'failed' if outcome=='provider_error' else 'unknown',request_id=self.public_request_id,
                   elapsed_ms=int((time.monotonic()-started)*1000))
             logger.info(
                 'operation=ai_call request_id=%s latency_ms=%d outcome=%s http_status=%s provider=openai model=gpt-6.1-sol reasoning=low service_tier=default',

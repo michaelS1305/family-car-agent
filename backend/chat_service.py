@@ -69,7 +69,8 @@ def _log_chat_processing_failure(
         safe_code = code if type(code) is int and 100 <= code <= 599 else None
         name = type(error).__name__
         safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError", "APIConnectionError", "APITimeoutError", "RateLimitError", "AuthenticationError", "PermissionDeniedError", "InternalServerError", "BadRequestError", "NotFoundError", "UnprocessableEntityError", "ValueError", "ValidationError", "OperationalError", "InterfaceError", "ProposalError", "TemporalClarification"} else "OtherError"
-        from agent_diagnostics import TOOLS,REASONS
+        from agent_diagnostics import TOOLS,REASONS,provider_error_metadata
+        provider_metadata = provider_error_metadata(error)
         tool=getattr(error,'chat_tool',None)
         tool=tool if type(tool) is str and tool in TOOLS else 'unknown'
         category=getattr(error,'chat_failure_category',None)
@@ -80,7 +81,8 @@ def _log_chat_processing_failure(
         "Chat processing failed operation=process_chat_message stage=%s "
         "exception_class=%s tool=%s failure_category=%s failure_reason=%s "
         "provider_status=%s request_id=%s chat_request_id=%s "
-        "ai_model=%s ai_api_key_configured=%s safe_message=%s",
+        "ai_model=%s ai_api_key_configured=%s safe_message=%s "
+        "provider_error_code=%s provider_error_type=%s provider_error_param=%s provider_request_id=%s",
         safe_stage,
         safe_class,
         tool, category, reason,
@@ -88,8 +90,12 @@ def _log_chat_processing_failure(
         request_id,
         chat_request_id,
         AI_MODEL,
-        None,
+        bool(os.environ.get("OPENAI_API_KEY", "").strip()),
         "[redacted]",
+        provider_metadata["provider_error_code"],
+        provider_metadata["provider_error_type"],
+        provider_metadata["provider_error_param"],
+        provider_metadata["provider_request_id"],
         )
     except Exception:
         pass  # Observability must not mask the original processing failure.

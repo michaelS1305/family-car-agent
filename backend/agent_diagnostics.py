@@ -78,3 +78,52 @@ def emit(chat_id,name,outcome,request_id=None,reason=None):
             outcome if outcome in ('success','clarification','database_timeout','database_failure','validation_failure','application_failure') else 'unknown',correlation,reason if reason in REASONS else 'UNCLASSIFIED')
     except Exception:
         pass
+
+
+def provider_error_metadata(error):
+    """Closed vocabulary; never read exception text, response bodies or requests."""
+    import re
+    from openai import APIStatusError
+    result = dict.fromkeys(('provider_error_code', 'provider_error_type',
+                            'provider_error_param', 'provider_request_id'), None)
+    if not isinstance(error, APIStatusError):
+        return result
+    allowed = {
+        'provider_error_code': {'invalid_value', 'invalid_parameter', 'invalid_request',
+            'invalid_request_error', 'unsupported_parameter', 'unsupported_value',
+            'unknown_parameter', 'missing_required_parameter', 'invalid_json_schema',
+            'invalid_function_parameters', 'string_above_max_length', 'context_length_exceeded',
+            'model_not_found', 'invalid_api_key', 'insufficient_quota', 'rate_limit_exceeded'},
+        'provider_error_type': {'invalid_request_error', 'authentication_error',
+            'permission_error', 'rate_limit_error', 'insufficient_quota', 'server_error'},
+    }
+    for field, attribute in (('provider_error_code', 'code'), ('provider_error_type', 'type')):
+        value = getattr(error, attribute, None)
+        result[field] = value if type(value) is str and value in allowed[field] else ('OTHER' if value is not None else None)
+    value = getattr(error, 'param', None)
+    roots = {'model', 'reasoning', 'service_tier', 'max_output_tokens', 'store',
+             'tool_choice', 'parallel_tool_calls', 'tools', 'prompt_cache_key',
+             'prompt_cache_options', 'input'}
+    # Only schema field names from our fixed contract can appear in a parameter path.
+    from agent_inputs import declarations
+    names = {'effort', 'mode', 'ttl', 'type', 'name', 'description', 'parameters',
+             'strict', 'role', 'content', 'text', 'prompt_cache_breakpoint'}
+    def collect(value):
+        if isinstance(value, dict):
+            names.update(value.keys())
+            for child in value.values(): collect(child)
+        elif isinstance(value, list):
+            for child in value: collect(child)
+    for declaration in declarations(): collect(declaration['parameters_json_schema'])
+    if type(value) is str and len(value) <= 192 and re.fullmatch(r'[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\.[0-9]{1,3}|\[[0-9]{1,3}\])*', value):
+        tokens = re.findall(r'[A-Za-z_$][A-Za-z0-9_$]*|[0-9]+', value)
+        if tokens[0] in roots and all(t in names or t.isdecimal() for t in tokens[1:]):
+            result['provider_error_param'] = value
+    if value is not None and result['provider_error_param'] is None:
+        result['provider_error_param'] = 'OTHER'
+    value = getattr(error, 'request_id', None)
+    if type(value) is str and re.fullmatch(r'(?:req_[a-fA-F0-9]{32}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})', value):
+        result['provider_request_id'] = value
+    elif value is not None:
+        result['provider_request_id'] = 'OTHER'
+    return result

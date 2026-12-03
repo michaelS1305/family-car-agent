@@ -69,6 +69,22 @@ class CapacityUnitTests(unittest.TestCase):
                     Mock(side_effect=TimeoutError('private')))
         finish.assert_called_once_with(pool, 'p', 't', uncertain=True)
 
+    def test_definite_provider_failure_keeps_unknown_billing_path(self):
+        from openai import BadRequestError
+        import httpx2
+        error=BadRequestError('PRIVATE',response=httpx2.Response(400,
+            request=httpx2.Request('POST','https://synthetic.invalid')),body={})
+        pool=Mock()
+        with patch.object(capacity,'acquire',return_value=('p',75)), patch.object(capacity,'finish') as release, \
+             self.assertLogs('fca.agent.lifecycle',level='INFO') as logs:
+            with self.assertRaises(BadRequestError) as raised:
+                capacity.ProviderCalls(pool,1,'t','r',time.monotonic())(Mock(side_effect=error))
+        self.assertIs(raised.exception,error)
+        capacity.ai_budget.finish.assert_called_once_with(pool,'p',None)
+        release.assert_called_once_with(pool,'p','t',uncertain=False)
+        self.assertTrue(any('"event":"ai_provider","outcome":"failed"' in line for line in logs.output))
+        self.assertNotIn('PRIVATE',' '.join(logs.output))
+
     def test_installed_sdk_options_disable_retries(self):
         from openai import OpenAI
         with OpenAI(api_key='synthetic',max_retries=0,timeout=30) as client:
