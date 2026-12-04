@@ -19,10 +19,11 @@ def build_request(text, context, history, environment):
     context['recent_conversation'] = [{'role': role, 'text': content} for role, content in history[-8:] if role in ('user', 'assistant')]
     tools = [{'type': 'function', 'name': item['name'], 'description': item['description'],
               'parameters': item['parameters_json_schema'], 'strict': False} for item in declarations()]
-    prefix_hash = hashlib.sha256(json.dumps([INSTRUCTION, tools], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+    # Hash only static contract identity; no user text, history or account data.
+    cache_key = hashlib.sha256(json.dumps(['fca-cache-v1', environment, AI_MODEL, INSTRUCTION, tools], sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
     request = dict(model=AI_MODEL, reasoning={'effort': THINKING_LEVEL}, service_tier='default',
         max_output_tokens=2048, store=False, tool_choice='required', parallel_tool_calls=False, tools=tools,
-        prompt_cache_key=f'fca:{environment}:{prefix_hash}', prompt_cache_options={'mode': 'explicit', 'ttl': '30m'},
+        prompt_cache_key=cache_key, prompt_cache_options={'mode': 'explicit', 'ttl': '30m'},
         input=[{'role': 'developer', 'content': [{'type': 'input_text', 'text': INSTRUCTION,
                 'prompt_cache_breakpoint': {'mode': 'explicit'}}]}, {'role': 'user', 'content': []}])
     while True:

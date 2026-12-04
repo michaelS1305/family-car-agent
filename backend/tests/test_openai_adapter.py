@@ -20,6 +20,7 @@ class OpenAIAdapterTests(unittest.TestCase):
         captured = []
         def transport(request):
             captured.append(json.loads(request.content))
+            self.assertLessEqual(len(captured[-1]["prompt_cache_key"]),64)
             return httpx2.Response(200,json={'id':'resp_synthetic','object':'response','created_at':0,
                 'model':'gpt-6.1-sol','status':'completed','output':[{'type':'function_call','id':'fc_synthetic',
                     'call_id':'call_synthetic','name':'capabilities','arguments':'{}','status':'completed'}]})
@@ -51,6 +52,25 @@ class OpenAIAdapterTests(unittest.TestCase):
         self.assertEqual(a['prompt_cache_key'], b['prompt_cache_key'])
         self.assertNotIn('prompt_cache_breakpoint', a['input'][1]['content'][0])
         self.assertEqual(a['prompt_cache_options'], {'mode':'explicit','ttl':'30m'})
+
+    def test_cache_key_length_stability_and_identity_isolation(self):
+        import copy
+        baseline=build_request('one',{'task':None},[],'development')
+        key=baseline['prompt_cache_key']
+        self.assertRegex(key,r'^[0-9a-f]{64}$')
+        self.assertEqual(key,build_request('different user message',{'family':'synthetic B'},
+            [('user','synthetic history')],'development')['prompt_cache_key'])
+        production=build_request('one',{'task':None},[],'production')
+        self.assertNotEqual(key,production['prompt_cache_key'])
+        self.assertEqual(len(production['prompt_cache_key']),64)
+        with patch('ai_service.AI_MODEL','synthetic-other-model'):
+            self.assertNotEqual(key,build_request('one',{'task':None},[],'development')['prompt_cache_key'])
+        with patch('ai_service.INSTRUCTION',INSTRUCTION+' synthetic contract revision'):
+            self.assertNotEqual(key,build_request('one',{'task':None},[],'development')['prompt_cache_key'])
+        changed=copy.deepcopy(declarations())
+        changed[0]['description']+=' synthetic contract revision'
+        with patch('ai_service.declarations',return_value=changed):
+            self.assertNotEqual(key,build_request('one',{'task':None},[],'development')['prompt_cache_key'])
 
     def test_invalid_responses_never_dispatch(self):
         call=lambda args='{}',name='capabilities':NS(type='function_call',name=name,arguments=args)
