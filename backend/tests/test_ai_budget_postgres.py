@@ -189,3 +189,134 @@ class BudgetPostgresTests(unittest.TestCase):
         self.conn.execute("UPDATE ai_provider_calls SET quota_month=(quota_month-INTERVAL '1 month')::date")
         with self.conn.transaction():ai_budget.cleanup(self.conn)
         self.assertEqual(self.conn.execute('SELECT user_id,chat_request_id,attempt_token,state FROM ai_provider_calls').fetchone(),(None,None,None,'reserved'))
+
+
+    def reconciliation_case(self, amount=0):
+        call,token,rid=self.admit()
+        ai_budget.dispatched(self.pool,call);ai_budget.finish(self.pool,call)
+        ai_capacity.finish(self.pool,call,token)
+        self.conn.execute("UPDATE chat_requests SET status='failed' WHERE id=%s",(rid,))
+        return dict(operation_id=str(uuid4()),environment='development',call_id=call,
+            expected_reserved_nano=1000000,amount_nano=amount,
+            decision='verified_charge' if amount else 'verified_no_charge',
+            reason='VERIFIED_PROVIDER_CHARGE' if amount else 'VERIFIED_PROVIDER_NO_CHARGE',
+            operator='owner',evidence_type='provider_statement',evidence_ref='synthetic-001',evidence_sha256='a'*64)
+
+    def settle_decision(self, decision):
+        from tools.reconcile_ai_budget import reconcile
+        preview=reconcile(self.conn,decision)
+        return reconcile(self.conn,decision,execute=True,confirm=preview['confirmation'])
+
+    def test_reconciliation_preview_zero_and_idempotency(self):
+        from tools.reconcile_ai_budget import reconcile,ReconciliationError
+        d=self.reconciliation_case()
+        before=self.conn.execute('SELECT * FROM ai_provider_calls').fetchone()
+        preview=reconcile(self.conn,d)
+        self.assertEqual(before,self.conn.execute('SELECT * FROM ai_provider_calls').fetchone())
+        with self.assertRaises(ReconciliationError):reconcile(self.conn,d,execute=True,confirm='bad')
+        result=self.settle_decision(d);self.assertEqual(result['outcome'],'settled')
+        self.assertEqual(self.settle_decision(d)['outcome'],'already_settled')
+        ai_budget.finish(self.pool,d['call_id'],response())
+        self.assertEqual(self.conn.execute('SELECT settled_nano FROM ai_budget_periods').fetchone()[0],0)
+        state,reserved,amount,usage,finished=self.conn.execute('SELECT state,reserved_nano,settled_nano,usage,finished_at FROM ai_provider_calls').fetchone()
+        self.assertEqual((state,reserved,amount),('settled',1000000,0))
+        self.assertEqual(set(usage),{'reconciliation'})
+        self.assertEqual(usage['reconciliation']['decision'],d)
+        self.assertEqual(usage['reconciliation']['decided_at'],finished.isoformat())
+        with self.assertRaises(ReconciliationError):self.settle_decision({**d,'operation_id':str(uuid4())})
+
+    def test_reconciliation_original_month_and_overrun(self):
+        d=self.reconciliation_case(1200000)
+        self.conn.execute("INSERT INTO ai_budget_periods SELECT environment,(month-INTERVAL '1 month')::date,0 FROM ai_budget_periods")
+        self.conn.execute("UPDATE ai_provider_calls SET budget_month=(budget_month-INTERVAL '1 month')::date")
+        self.settle_decision(d)
+        self.assertEqual(self.conn.execute('SELECT settled_nano FROM ai_budget_periods ORDER BY month').fetchall(),[(1200000,),(0,)])
+        self.assertFalse(self.conn.execute('SELECT enabled FROM ai_budget_policies').fetchone()[0])
+        self.assertEqual(self.conn.execute('SELECT count(DISTINCT chat_request_id) FROM ai_provider_calls').fetchone()[0],1)
+
+    def test_reconciliation_rejections_and_no_automatic_release(self):
+        from tools.reconcile_ai_budget import reconcile,ReconciliationError
+        d=self.reconciliation_case()
+        for changes in ({'environment':'production'},{'expected_reserved_nano':1},{'amount_nano':-1}):
+            with self.assertRaises(ReconciliationError):reconcile(self.conn,{**d,**changes})
+        self.conn.execute("UPDATE chat_requests SET status='processing',lease_expires_at=now()-INTERVAL '1 day'")
+        with self.assertRaises(ReconciliationError):reconcile(self.conn,d)
+        self.conn.execute("UPDATE chat_requests SET status='failed'")
+        self.conn.execute("INSERT INTO ai_call_permits SELECT call_id,chat_request_id,attempt_token,'ai-default',now(),now()+INTERVAL '1 minute' FROM ai_provider_calls")
+        with self.assertRaises(ReconciliationError):reconcile(self.conn,d)
+        self.conn.execute("UPDATE ai_call_permits SET expires_at=now()-INTERVAL '1 day'")
+        with self.conn.transaction():ai_budget.cleanup(self.conn)
+        self.assertEqual(self.conn.execute('SELECT state FROM ai_provider_calls').fetchone()[0],'unknown')
+        for state in ('reserved','dispatched'):
+            self.conn.execute('UPDATE ai_provider_calls SET state=%s',(state,))
+            with self.assertRaises(ReconciliationError):reconcile(self.conn,d)
+
+    def test_reconciliation_rollback_after_call_update(self):
+        import psycopg
+        d=self.reconciliation_case(100)
+        self.conn.execute("CREATE FUNCTION reject_reconciliation_period() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic rollback'; END $$")
+        self.conn.execute('CREATE TRIGGER reject_period BEFORE UPDATE ON ai_budget_periods FOR EACH ROW EXECUTE FUNCTION reject_reconciliation_period()')
+        try:
+            with self.assertRaises(psycopg.Error):self.settle_decision(d)
+            self.assertEqual(self.conn.execute('SELECT state,settled_nano,usage FROM ai_provider_calls').fetchone(),('unknown',None,None))
+            self.assertEqual(self.conn.execute('SELECT settled_nano FROM ai_budget_periods').fetchone()[0],0)
+        finally:
+            self.conn.execute('DROP TRIGGER reject_period ON ai_budget_periods');self.conn.execute('DROP FUNCTION reject_reconciliation_period()')
+
+    def test_reconciliation_concurrent_duplicate_and_conflict(self):
+        import psycopg
+        from tools.reconcile_ai_budget import reconcile,ReconciliationError
+        d=self.reconciliation_case(100)
+        confirm=reconcile(self.conn,d)['confirmation']
+        def one(_):
+            with psycopg.connect(DSN,autocommit=True) as conn:return reconcile(conn,d,execute=True,confirm=confirm)['outcome']
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            self.assertCountEqual(list(workers.map(one,range(2))),['settled','already_settled'])
+        self.assertEqual(self.conn.execute('SELECT settled_nano FROM ai_budget_periods').fetchone()[0],100)
+        with self.assertRaises(ReconciliationError):self.settle_decision({**d,'amount_nano':101})
+
+    def test_reconciliation_race_with_provider_finish(self):
+        import psycopg
+        from tools.reconcile_ai_budget import reconcile,ReconciliationError
+        d=self.reconciliation_case(100)
+        confirm=reconcile(self.conn,d)['confirmation']
+        def manual():
+            with psycopg.connect(DSN,autocommit=True) as conn:
+                try:return reconcile(conn,d,execute=True,confirm=confirm)['outcome']
+                except ReconciliationError:return 'provider_won'
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            a=workers.submit(manual);b=workers.submit(ai_budget.finish,self.pool,d['call_id'],response())
+            a.result();b.result()
+        total=self.conn.execute('SELECT settled_nano FROM ai_budget_periods').fetchone()[0]
+        self.assertIn(total,(100,400000))
+        self.assertEqual(total,self.conn.execute('SELECT settled_nano FROM ai_provider_calls').fetchone()[0])
+
+    def test_reconciliation_race_with_admission(self):
+        import psycopg
+        from tools.reconcile_ai_budget import reconcile
+        d=self.reconciliation_case();confirm=reconcile(self.conn,d)['confirmation']
+        self.conn.execute('UPDATE ai_budget_policies SET monthly_budget_nano=1000000')
+        req=self.request()
+        def manual():
+            with psycopg.connect(DSN,autocommit=True) as conn:reconcile(conn,d,execute=True,confirm=confirm)
+        def admit():
+            try:self.admit(1000000,req);return True
+            except ai_budget.BudgetUnavailable:return False
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            a=workers.submit(manual);b=workers.submit(admit);a.result();b.result()
+        held=self.conn.execute("SELECT COALESCE(sum(reserved_nano),0) FROM ai_provider_calls WHERE state IN ('reserved','dispatched','unknown')").fetchone()[0]
+        self.assertLessEqual(held,1000000)
+
+    def test_reconciliation_retention_and_account_unlinking(self):
+        d=self.reconciliation_case()
+        self.conn.execute("UPDATE ai_provider_calls SET created_at=now()-INTERVAL '14 months',quota_month=(quota_month-INTERVAL '1 month')::date")
+        self.settle_decision(d)
+        with self.conn.transaction():ai_budget.cleanup(self.conn)
+        self.assertEqual(self.conn.execute('SELECT user_id,chat_request_id,attempt_token FROM ai_provider_calls').fetchone(),(None,None,None))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],1)
+        self.conn.execute("UPDATE ai_provider_calls SET finished_at=now()-INTERVAL '12 months'+INTERVAL '1 day'")
+        with self.conn.transaction():ai_budget.cleanup(self.conn)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],1)
+        self.conn.execute("UPDATE ai_provider_calls SET finished_at=now()-INTERVAL '12 months'-INTERVAL '1 day'")
+        with self.conn.transaction():ai_budget.cleanup(self.conn)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],0)
