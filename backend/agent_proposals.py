@@ -186,14 +186,12 @@ def execute(conn,user,decision,chat_id,lease_token):
 
 def presentation_text(action,args,target,temporal):
     from datetime import date
-    from agent_time import display_day
+    from agent_response import day as display_day, interval as display_interval, COMPLETIONS
     titles={'create_reservation':'יצירת הזמנה','update_reservation':'עדכון הזמנה','cancel_reservation':'ביטול הזמנה',
             'create_maintenance':'הוספת טיפול','update_maintenance':'עדכון טיפול',
             'complete_maintenance':'סימון טיפול כהושלם','delete_maintenance':'מחיקת טיפול'}
     def interval(first,last):
-        if first.date()==last.date():
-            return [display_day(first.date()),first.strftime('%H:%M')+'–'+last.strftime('%H:%M')]
-        return [display_day(first.date())+' '+first.strftime('%H:%M')+' — '+display_day(last.date())+' '+last.strftime('%H:%M')]
+        return [display_interval(first,last)]
     vehicle=target.get('vehicle')
     old=target.get('reservation')
     lines=['רכב: '+(vehicle[1] if vehicle else old[5] if old and old[5] else 'הזמנה כללית')]
@@ -211,11 +209,7 @@ def presentation_text(action,args,target,temporal):
     if args.get('description'): lines.append(args['description'])
     elif target.get('maintenance'):
         old=target['maintenance']; day=date.fromisoformat(str(old[2])); lines.extend([old[1],display_day(day)])
-    completed={'create_reservation':'ההזמנה נוצרה בהצלחה','update_reservation':'ההזמנה עודכנה בהצלחה',
-               'cancel_reservation':'ההזמנה בוטלה בהצלחה','create_maintenance':'הטיפול נוסף בהצלחה',
-               'update_maintenance':'הטיפול עודכן בהצלחה','complete_maintenance':'הטיפול סומן כהושלם',
-               'delete_maintenance':'הטיפול נמחק בהצלחה'}
-    return {'title':titles[action],'lines':lines,'completion_text':completed[action]}
+    return {'title':titles[action],'lines':lines,'completion_text':COMPLETIONS[action]}
 
 
 def expire_pending(conn,user,limit=50):

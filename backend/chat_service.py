@@ -509,7 +509,7 @@ def _finalize_completed_action(
         raise ChatError(
             503,
             "CHAT_RECOVERY_REQUIRED",
-            "הפעולה נשמרה והבקשה עדיין מתאוששת. נסו שוב עם אותו מזהה בעוד רגע.",
+            "הפעולה נשמרה, אך התשובה עדיין מתעדכנת. אפשר לנסות שוב בעוד רגע מתוך ההודעה הקיימת.",
             2,
         ) from error
 
@@ -686,7 +686,7 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
             raise ChatError(
                 503,
                 "CHAT_RECOVERY_REQUIRED",
-                "הבקשה עדיין מתאוששת. נסו שוב עם אותו מזהה בעוד רגע.",
+                "עדיין נבדקת תוצאת הבקשה. אפשר לנסות שוב בעוד רגע מתוך ההודעה הקיימת.",
                 2,
             ) from error
         raise safe_error from error

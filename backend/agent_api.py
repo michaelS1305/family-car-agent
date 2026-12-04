@@ -85,10 +85,8 @@ def decision(body:Decision,response:Response,user=Depends(get_current_user)):
             try: info=get(conn,user,body.proposal_id)
             except ProposalError: info=None
             state=info['state'] if info else 'failed'
-            text={'completed':'הפעולה הושלמה בהצלחה.','cancelled':'ההצעה בוטלה ולא בוצעה פעולה.',
-                  'expired':'תוקף ההצעה פג. יש להכין הצעה חדשה.','failed':'הפעולה לא בוצעה. יש לבדוק את הפרטים מחדש.'}.get(state,
-                  'הפעולה לא בוצעה. יש לבדוק את ההצעה מחדש.')
-            if not result.get('success') and state=='completed': text='הפעולה כבר בוצעה; הבקשה החדשה לא שינתה אותה.'
+            from agent_response import decision_text
+            text=decision_text(state,result.get('success'),info['presentation'] if info else {})
             reply={**_response(body.request_id,text),'proposals':[info] if info else [],'action_result':result}
             conn.execute('''INSERT INTO conversation_messages(user_id,role,content,created_at,chat_request_id)
                 VALUES(%s,'assistant',%s,%s,%s)''',(user.user_id,text,reply['assistant_message']['created_at'],chat_id))

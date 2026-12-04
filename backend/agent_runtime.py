@@ -8,7 +8,8 @@ from agent_contracts import ACTIONS
 from agent_proposals import scope,prepare,ProposalError,encoded
 from agent_time import ZONE,resolve_date,wall_instant,parse_clock,TemporalClarification,display_day
 import agent_reads
-SUPPORT='מדריכים ועזרה זמינים במרכז התמיכה הרשמי: https://familycaragent.com/support'
+from agent_response import choice_label, choice_question
+SUPPORT='אפשר למצוא מדריכים ועזרה במרכז התמיכה: https://familycaragent.com/support'
 MUTATIONS=frozenset(ACTIONS)
 EXISTING=MUTATIONS-{'create_reservation','create_maintenance'}
 VERSION=3
@@ -86,8 +87,8 @@ class AgentTools:
                     result={'code':error.code,'text':str(error)}
                 except (TemporalClarification,ValueError) as error:
                     if str(error) in ('COMPLETE_DATASET_LIMIT_EXCEEDED','SEARCH_RANGE_EXCEEDED','ANALYTICS_RANGE_EXCEEDED'):
-                        result={'code':str(error),'text':'הבקשה חורגת ממגבלת העיבוד. צמצמו את הטווח; לא מוצגת תוצאה חלקית.'}
-                    else:result={'code':getattr(error,'code','INVALID_INPUT'),'text':'נדרש הבהרה של התאריך או השעה. ציינו תאריך מלא ושעות מדויקות.'}
+                        result={'code':str(error),'text':'הטווח גדול מכדי להציג תשובה מלאה. איזה טווח קצר יותר תרצה לבדוק?'}
+                    else:result={'code':getattr(error,'code','INVALID_INPUT'),'text':'התאריך או השעות אינם ברורים. מה התאריך ומהן שעות ההתחלה והסיום?'}
                 self._save(conn,task if result.pop('retain',True) else None)
                 _check_attempt_on_connection(conn,self.chat_id,self.lease_token)
                 self.outcomes.append((name,result));emit(self.chat_id,name,'success',self.request_id,result.get('code'))
@@ -112,7 +113,10 @@ class AgentTools:
         for key,value in f.items():
             if key.endswith('date') and isinstance(value,dict) and value.get('anchor')!='selected':resolve_date(value,self.reference)
         if name in ('support','capabilities','unsupported'):
-            return {'retain':False,'code':name.upper(),'text':SUPPORT if name=='support' else 'אפשר לבדוק רכבים, הזמנות, טיפולים והיסטוריה; ליצור ולשנות הזמנות אישיות וטיפולים בכפוף להרשאה ולאישור בכרטיס.'}
+            text={'support':SUPPORT,
+                  'capabilities':'אפשר לעזור עם רכבי המשפחה, הזמנות, טיפולים, זמינות והיסטוריית שימוש. אפשר גם להכין הזמנות וטיפולים חדשים או לשנות קיימים, בהתאם להרשאות שלך. כל שינוי דורש את האישור שלך בכרטיס.',
+                  'unsupported':'את הפעולה הזאת אי אפשר לבצע דרך הסוכן. אפשר לעזור עם רכבים, הזמנות, טיפולים, זמינות והיסטוריית שימוש.'}[name]
+            return {'retain':False,'code':name.upper(),'text':text}
         if name not in MUTATIONS:return self._read(conn,name,f,task)
         if 'reservation' in name and f.get('owner') not in (None,'self'):
             return {'retain':False,'code':'OWNERSHIP_DENIED','text':'אפשר לשנות רק הזמנות אישיות שלך.'}
@@ -130,20 +134,20 @@ class AgentTools:
                 creator=conn.execute('SELECT created_by_user_id FROM families WHERE id=%s',(self.user.family_id,)).fetchone()
                 if not creator or creator[0]!=self.user.user_id:return {'retain':False,'code':'MAINTENANCE_FORBIDDEN','text':'רק יוצר המשפחה רשאי לנהל טיפולים.'}
                 rows=conn.execute('SELECT m.maintenance_ref,m.description,m.scheduled_date,m.completed FROM vehicle_maintenance m JOIN vehicles v ON v.id=m.vehicle_id WHERE v.family_id=%s AND v.vehicle_ref=%s AND (%s::date IS NULL OR m.scheduled_date=%s) ORDER BY m.scheduled_date,m.id LIMIT 6',(self.user.family_id,vehicle[0],*[resolve_date(f['target_date'],self.reference) if f.get('target_date') else None]*2)).fetchall()
-            if len(rows)>5:task.pop('candidates',None);return {'code':'NARROW_TARGET','text':'נמצאו יותר מחמש רשומות. ציינו תאריך כדי לצמצם; לא מוצגת רשימה חלקית.'}
-            if not rows:return {'code':'NO_TARGET','text':'לא נמצאו רשומות זמינות לרכב ולתאריך המבוקשים.'}
+            if len(rows)>5:task.pop('candidates',None);return {'code':'NARROW_TARGET','text':'נמצאו כמה אפשרויות. באיזה תאריך מדובר?'}
+            if not rows:return {'code':'NO_TARGET','text':'לא נמצאו הזמנות זמינות לשינוי ברכב ובתאריך שביקשת.' if name.endswith('reservation') else 'לא נמצאו טיפולים ברכב ובתאריך שביקשת.'}
             candidate=f.get('candidate');offers=task.get('candidates',[])
             if candidate:
                 chosen=next((x for x in offers if x['handle']==candidate),None)
                 if not chosen or datetime.fromisoformat(task['choice_expires'])<=self.reference:
                     f.pop('candidate',None);task.pop('candidates',None)
-                    return {'code':'STALE_CHOICE','text':'הבחירה אינה זמינה. בקשו שוב את רשימת הרשומות.'}
+                    return {'code':'STALE_CHOICE','text':'האפשרות שבחרת כבר אינה זמינה. אפשר לבקש את הרשימה מחדש.'}
                 old=next((r for r in rows if [str(x) for x in r]==chosen['fingerprint']),None)
-                if old is None:task.pop('candidates',None);return {'code':'TARGET_CHANGED','text':'הרשומה השתנתה. בקשו שוב את הרשימה ובחרו מחדש.'}
+                if old is None:task.pop('candidates',None);return {'code':'TARGET_CHANGED','text':'הפרטים השתנו מאז שהרשימה הוצגה. יש לבקש רשימה עדכנית ולבחור שוב.'}
             else:
-                task['candidates']=[{'handle':str(uuid4()),'label':' · '.join(str(x) for x in r[1:]),'fingerprint':[str(x) for x in r]} for r in rows]
+                task['candidates']=[{'handle':str(uuid4()),'label':choice_label(name,r,vehicle[1],self.reference),'fingerprint':[str(x) for x in r]} for r in rows]
                 task['choice_expires']=(self.reference+timedelta(seconds=600)).isoformat()
-                return {'code':'SELECT_TARGET','text':'בחרו במפורש את הרשומה המתאימה:\n'+'\n'.join(f'{i+1}. {x["label"]}' for i,x in enumerate(task['candidates']))}
+                return {'code':'SELECT_TARGET','text':choice_question(name)+'\n'+'\n'.join(f'{i+1}. {x["label"]}' for i,x in enumerate(task['candidates']))}
         data={'action':name,'vehicle_ref':str(vehicle[0])};temporal=None
         if old:
             data['reservation_ref' if name.endswith('reservation') else 'maintenance_ref']=str(old[0])
@@ -178,7 +182,7 @@ class AgentTools:
             data['temporal_ref']=str(uuid4());temporal={'reference_at':self.reference.isoformat(),'date':str(day),'start_time':datetime.combine(day,start).isoformat(),'end_time':datetime.combine(last,end).isoformat(),'timezone':'Asia/Jerusalem'}
         p=prepare(conn,self.user,self.chat_id,data,temporal);self.proposals=[p]
         # prepare increments the same context revision; subsequent _save is in this transaction.
-        return {'retain':False,'code':'PROPOSAL_PERSISTED','text':'ההצעה נשמרה. בדקו את הפרטים ואשרו בכרטיס. לא בוצעה פעולה עדיין.'}
+        return {'retain':False,'code':'PROPOSAL_PERSISTED','text':'הפרטים מוכנים לבדיקה בכרטיס. השינוי יתבצע רק לאחר האישור שלך.'}
     def _read(self,conn,name,f,task):
         if name=='more':
             saved=self._task(self.context)
@@ -186,7 +190,7 @@ class AgentTools:
             name=saved['read']['action'];args=saved['read']['args'];task.update(saved)
         else:
             if name=='reservations' and (f.get('from_date') is not None or f.get('to_date') is not None) and f.get('period','upcoming')!='range':
-                return {'code':'RESERVATION_FILTER_CONFLICT','text':'צוין מסנן תאריך ללא קריאת טווח. הבהירו אם להציג טווח תאריכים או הזמנות קרובות/היסטוריות; לא בוצעה קריאה.'}
+                return {'code':'RESERVATION_FILTER_CONFLICT','text':'להציג הזמנות בטווח התאריכים שציינת, הזמנות קרובות או הזמנות מהעבר?'}
             args={};car=self._vehicle(conn,f.get('vehicle'),sole=name=='maintenance')
             if f.get('vehicle') and not car:return {'code':'MISSING_VEHICLE','text':'בחרו רכב מהרשימה.'}
             if car:args['vehicle_ref']=str(car[0])
@@ -220,4 +224,4 @@ class AgentTools:
             task['read']={'action':name,'args':{**args,'cursor':result['next_cursor']}}
         else:task.pop('read',None)
         from agent_response import render
-        return {'code':'READ_RESULT','text':render(name,result),'result':result,'retain':bool(result.get('has_more'))}
+        return {'code':'READ_RESULT','text':render(name,result,self.reference),'result':result,'retain':bool(result.get('has_more'))}

@@ -4,6 +4,26 @@ from uuid import uuid4
 from unittest.mock import Mock,patch
 
 class SimplifiedRuntimeChecks:
+    def test_hebrew_presentation_preserves_selection_and_proposal_boundary(self):
+        ref=self.seed_target(True)
+        result=self.turn('update_maintenance',{'description':'תיאור חדש'})
+        self.assertEqual(result['code'],'SELECT_TARGET')
+        self.assertIn('איזה טיפול תרצה לעדכן?',result['text'])
+        self.assertIn('Synthetic car',result['text'])
+        self.assertIn('טרם בוצע',result['text'])
+        self.assertNotIn('False',result['text'])
+        task=self.task();candidate=task['candidates'][0]
+        self.assertNotIn(candidate['handle'],result['text'])
+        self.assertEqual(candidate['fingerprint'][0],str(ref))
+        self.assertEqual(task['fields']['description'],'תיאור חדש')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_action_proposals WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
+        result=self.turn('update_maintenance',{'context':'continue','candidate':candidate['handle']})
+        self.assertEqual(result['code'],'PROPOSAL_PERSISTED')
+        self.assertIn('רק לאחר האישור',result['text'])
+        self.assertEqual(self.last_tools.proposals[0]['state'],'pending')
+        self.assertEqual(self.last_tools.proposals[0]['presentation']['completion_text'],'הטיפול עודכן.')
+        self.assertNotEqual(self.conn.execute('SELECT description FROM vehicle_maintenance WHERE maintenance_ref=%s',(ref,)).fetchone()[0],'תיאור חדש')
+
     def test_approval_survives_missing_environment_and_disabled_budget(self):
         from agent_contracts import Decision
         from agent_api import decision
