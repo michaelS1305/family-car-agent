@@ -13,6 +13,27 @@ protocol ObservableObject: AnyObject {}
     var pause = false
     var continuation: CheckedContinuation<Void, Never>?
     var wrongReply = false
+    var enabled = false
+    var cards: [ChatProposal] = []
+    var replyCards: [ChatProposal] = []
+    var proposalReads = 0
+    var durable: [UUID: ChatPendingRecord] = [:]
+    var storageFails = false
+    var submitted: [ChatPendingRecord] = []
+    func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool { enabled }
+    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { proposalReads += 1; return cards }
+    func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord? {
+        if storageFails { throw ChatFailure.uncertain }
+        return durable[identity.owner].flatMap { $0.matches(identity) ? $0 : nil }
+    }
+    func chatPersist(identity: ChatIdentity, pending: ChatPendingRecord?) throws {
+        if storageFails { throw ChatFailure.uncertain }
+        durable[identity.owner] = pending
+    }
+    func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage {
+        submitted.append(pending)
+        return try await chatSend(identity: identity, id: pending.id, message: pending.text)
+    }
     func chatHistory(identity: ChatIdentity) async throws -> [ChatMessage] {
         historyCalls += 1
         if pause { await withCheckedContinuation { continuation = $0 } }
@@ -23,7 +44,7 @@ protocol ObservableObject: AnyObject {}
         calls.append((id, message))
         if pause { await withCheckedContinuation { continuation = $0 } }
         if let failure { throw failure }
-        return ChatMessage(requestID: wrongReply ? UUID() : id, role: .assistant, content: "תשובה", timestamp: Date(), delivery: .completed)
+        return ChatMessage(requestID: wrongReply ? UUID() : id, role: .assistant, content: "תשובה", timestamp: Date(), delivery: .completed, proposals: replyCards)
     }
     func release() { pause = false; continuation?.resume(); continuation = nil }
 }
@@ -67,7 +88,7 @@ protocol ObservableObject: AnyObject {}
             (503,"AI_UNAVAILABLE",.terminal,false), (503,"CHAT_ATTEMPTS_EXHAUSTED",.terminal,false),
             (409,"CHAT_IN_PROGRESS",.inProgress,true), (409,"CHAT_CONCURRENCY_LIMITED",.inProgress,true),
             (409,"CHAT_LEASE_LOST",.inProgress,true), (503,"CHAT_RECOVERY_REQUIRED",.uncertain,true),
-            (503,"GEMINI_CAPACITY_UNAVAILABLE",.uncertain,true), (500,"",.unknown,true), (404,"",.unknown,false)] {
+            (503,"GEMINI_CAPACITY_UNAVAILABLE",.uncertain,true), (503,"AI_CAPACITY_UNAVAILABLE",.uncertain,true), (500,"",.unknown,true), (404,"",.unknown,false)] {
             let failure = ChatFailure.parse(status: status, data: Data("{\"detail\":{\"code\":\"\(code)\"}}".utf8), retryHeader: nil)
             check(failure.kind == kind && failure.retryable == retryable, "error classification")
         }
@@ -120,6 +141,58 @@ protocol ObservableObject: AnyObject {}
         check(model.error?.kind == .uncertain && model.pending != nil && model.messages.count == 1, "mismatched reply not accepted")
         gateway.chatIdentity = nil; model.synchronize()
         check(model.messages.isEmpty && model.pending == nil && !model.canSend, "logout")
+        let upgraded = MockChat(); upgraded.enabled = true
+        let card = ChatProposal(proposal_id: UUID(), revision: 3, state: "pending",
+            presentation: .init(title: "הזמנה", lines: ["רכב בדיקה", "2031-01-06 17:00–19:00"]), expires_at: "2031-01-01T10:10:00Z")
+        upgraded.cards = [card]
+        let first = ChatModel(gateway: upgraded); first.enter(); await first.waitForOperation()
+        check(first.agentEnabled && first.proposals == [card], "capability and structured card")
+        upgraded.failure = .uncertain
+        check(first.decide(card, approve: true), "structured approval")
+        await first.waitForOperation()
+        let durable = first.pending!.record
+        check(upgraded.durable[durable.owner] == durable && durable.decision?.revision == 3, "persist before uncertain decision")
+        check(!first.decide(card, approve: true), "no concurrent decision")
+        let restarted = ChatModel(gateway: upgraded); restarted.enter()
+        check(restarted.pending?.record == durable, "restart restores exact decision")
+        upgraded.failure = nil
+        check(restarted.retry(), "retry restored decision"); await restarted.waitForOperation()
+        check(upgraded.submitted.suffix(2).allSatisfy { $0 == durable }, "lost response identical payload")
+        check(upgraded.durable[durable.owner] == nil && restarted.pending == nil, "acknowledgment clears exact request")
+        upgraded.storageFails = true; restarted.draft = "בדיקה"
+        let before = upgraded.submitted.count
+        check(!restarted.send() && upgraded.submitted.count == before, "storage failure prevents network")
+        upgraded.storageFails = false
+        let other = ChatIdentity(owner: UUID(), user: 4, family: 8, generation: 1, version: 1)
+        upgraded.durable[durable.owner] = durable; upgraded.chatIdentity = other
+        restarted.enter(); await restarted.waitForOperation()
+        check(restarted.pending == nil && upgraded.durable[durable.owner] == durable, "account switch preserves isolated pending")
+        let inline = MockChat(); inline.enabled = true
+        let origin = UUID()
+        let proposalID = UUID()
+        let presentation = ChatProposal.Presentation(title: "ביטול הזמנה", lines: ["יום שלישי, 01/12/2026", "17:00–19:00"], completion_text: "ההזמנה בוטלה בהצלחה")
+        let anchored = ChatProposal(proposal_id: proposalID, revision: 1, state: "pending", presentation: presentation,
+            expires_at: "2031-01-01T10:10:00Z", origin_request_id: origin, created_at: "2031-01-01T10:00:00Z")
+        inline.cards = [anchored]
+        let date = ISO8601DateFormatter().date(from: "2031-01-01T10:00:00Z")!
+        inline.history = [ChatMessage(requestID: origin, role: .assistant, content: "בדקו את הכרטיס", timestamp: date, delivery: .completed),
+            ChatMessage(requestID: UUID(), role: .user, content: "שאלה חדשה", timestamp: date.addingTimeInterval(60), delivery: .completed)]
+        let inlineModel = ChatModel(gateway: inline); inlineModel.enter(); await inlineModel.waitForOperation()
+        let beforeMessages = inlineModel.messages
+        let reads = inline.proposalReads
+        inline.replyCards = [ChatProposal(proposal_id: proposalID, revision: 1, state: "completed", presentation: presentation,
+            expires_at: anchored.expires_at, origin_request_id: origin, created_at: anchored.created_at)]
+        check(inlineModel.decide(anchored, approve: true), "inline approval")
+        check(inlineModel.messages == beforeMessages, "no synthetic approval message")
+        await inlineModel.waitForOperation()
+        check(inlineModel.messages == beforeMessages, "no redundant assistant success")
+        check(inlineModel.proposals[0].state == "completed", "authoritative inline result")
+        check(inline.proposalReads == reads, "card does not await follow-up GET")
+        let timeline = ChatTimeline.rows(inlineModel.messages, proposals: inlineModel.proposals)
+        check(timeline.map(\.id) == beforeMessages.map(\.id), "card never changes chronological position")
+        let truncated = ChatTimeline.rows(Array(beforeMessages.suffix(1)), proposals: inlineModel.proposals)
+        check(truncated.count == 2 && truncated[0].requestID == origin, "history truncation restores original anchor")
+        check(ChatTimeline.rows(truncated, proposals: inlineModel.proposals).count == 2, "anchor recovery is idempotent")
         print("Chat checks passed: \(count). Synthetic only; no network or device requests.")
     }
 }

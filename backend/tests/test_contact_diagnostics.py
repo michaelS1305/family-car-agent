@@ -13,13 +13,34 @@ import contact_security as security
 from tests.test_contact import CONFIG, FIELDS, ContactTests
 
 
+@contextlib.contextmanager
+def diagnostic_level():
+    previous = diag.logger.level
+    # setLevel invalidates logging.isEnabledFor caches; assigning level does not.
+    diag.logger.setLevel(logging.INFO)
+    try:
+        yield
+    finally:
+        diag.logger.setLevel(previous)
+
+
 class DiagnosticTests(unittest.TestCase):
     def setUp(self):
         self.token = diag.request_id.set('a' * 32)
         self.addCleanup(diag.request_id.reset, self.token)
         self.enterContext(patch.object(diag.logger, 'handlers', [diag.SafeHandler()]))
-        self.enterContext(patch.object(diag.logger, 'level', logging.INFO))
+        self.enterContext(diagnostic_level())
         self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_level_setup_clears_preexisting_disabled_cache(self):
+        with diagnostic_level():
+            diag.logger.setLevel(logging.WARNING)
+            self.assertFalse(diag.logger.isEnabledFor(logging.INFO))
+            with diagnostic_level():
+                diag.report('request', 'unexpected_failure')
+            self.assertEqual(diag.logger.level, logging.WARNING)
+            self.assertFalse(diag.logger.isEnabledFor(logging.INFO))
+        self.assertIn('code=unexpected_failure', self.output.getvalue())
 
     def test_smtp_categories_preserve_results(self):
         for stage, error, code, result in [
@@ -159,7 +180,7 @@ class ApiDiagnosticTests(ContactTests):
         self.deliver.assert_not_called()
 
     def test_configuration_and_unexpected_match_response_id(self):
-        with patch.object(diag.logger, 'handlers', [diag.SafeHandler()]), patch.object(diag.logger, 'level', logging.INFO):
+        with patch.object(diag.logger, 'handlers', [diag.SafeHandler()]), diagnostic_level():
             for configuration, code in [(None, 'configuration_invalid'), (CONFIG, 'unexpected_failure')]:
                 self.load.return_value = configuration
                 self.verify_turnstile.side_effect = RuntimeError('PRIVATE')

@@ -112,7 +112,7 @@ class VehicleApiTests(unittest.TestCase):
                 self.assertIsNone(item['started_at'])
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class VehicleApiPostgresTests(unittest.TestCase):
     setUp = fixtures.LifecyclePostgresTests.setUp
     connection = fixtures.LifecyclePostgresTests.connection

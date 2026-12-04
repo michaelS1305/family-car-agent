@@ -13,7 +13,7 @@ import native_push_worker as worker
 from tests import test_native_push as fixture
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'), 'Requires disposable local PostgreSQL')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')), 'Requires disposable local PostgreSQL')
 class InboxTests(unittest.TestCase):
     connection = fixture.PostgresTests.connection
     query = fixture.PostgresTests.query

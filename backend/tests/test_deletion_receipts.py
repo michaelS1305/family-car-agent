@@ -81,7 +81,7 @@ class ReceiptApiTests(DeletionApiTests):
             self.assertEqual(self.client.post('/api/account/deletion/status',headers={'Authorization':header}).status_code,401)
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'),'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')),'Local PostgreSQL not configured')
 class ReceiptPostgresTests(unittest.TestCase):
     def setUp(self):
         self.fixture=AccountDeletionPostgresTests(methodName='runTest')

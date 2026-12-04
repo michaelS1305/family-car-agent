@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from tests import test_device_bindings as fixtures
 from vehicle_identity import VehicleIdentityError
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Isolated PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Isolated PostgreSQL not configured')
 class SharedHomeIsolationPostgresTests(fixtures.BindingPostgresTests):
     def setUp(self):
         super().setUp()

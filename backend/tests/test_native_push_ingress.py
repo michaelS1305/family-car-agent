@@ -13,7 +13,7 @@ import vehicle_bindings
 from tests import test_device_bindings as fixtures
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'),'Requires disposable PostgreSQL')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')),'Requires disposable PostgreSQL')
 class IngressTests(unittest.TestCase):
     connection=fixtures.BindingPostgresTests.connection
     drop_schema=fixtures.BindingPostgresTests.drop_schema

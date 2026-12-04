@@ -15,10 +15,10 @@ import deletion_receipts as receipts
 import apple_revocation
 from tests.test_deletion_receipts import secret
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Disposable local PostgreSQL required')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Disposable local PostgreSQL required')
 class ActualReceiptMigrationTests(unittest.TestCase):
     def setUp(self):
-        dsn=os.environ['GEMINI_TEST_DATABASE_URL']
+        dsn=(os.environ.get('AI_TEST_DATABASE_URL') or os.environ['GEMINI_TEST_DATABASE_URL'])
         url=urlsplit(dsn)
         if url.hostname not in {'localhost','127.0.0.1','::1'} or url.path!='/test_gemini':
             raise RuntimeError('Only disposable localhost test_gemini allowed')

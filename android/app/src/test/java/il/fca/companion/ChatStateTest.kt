@@ -113,6 +113,11 @@ class ChatStateTest {
         assertEquals("wait", e.serverMessage); assertEquals(7L, e.retryAfterSeconds); assertTrue(e.retryable)
         assertEquals(ChatFailure.Kind.AUTH, ChatFailure.parse(403, """{"detail":"Forbidden"}""", null).kind)
         assertTrue(ChatFailure.parse(502, "not json", null).retryable)
+        for (code in listOf("GEMINI_CAPACITY_UNAVAILABLE", "AI_CAPACITY_UNAVAILABLE")) {
+            val failure = ChatFailure.parse(503, """{"detail":{"code":"$code"}}""", null)
+            assertEquals(ChatFailure.Kind.UNCERTAIN, failure.kind)
+            assertTrue(failure.retryable)
+        }
         assertFalse(ChatFailure.parse(502, """{"detail":{"code":"AI_UNAVAILABLE"}}""", null).retryable)
     }
     @Test fun responseAndHistoryContract() {

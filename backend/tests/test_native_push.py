@@ -129,10 +129,10 @@ class SecurityTests(unittest.TestCase):
         load.assert_not_called()
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'),'Requires disposable local PostgreSQL')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')),'Requires disposable local PostgreSQL')
 class PostgresTests(unittest.TestCase):
     def setUp(self):
-        self.dsn=os.environ['GEMINI_TEST_DATABASE_URL']
+        self.dsn=(os.environ.get('AI_TEST_DATABASE_URL') or os.environ['GEMINI_TEST_DATABASE_URL'])
         url=urlsplit(self.dsn)
         if url.hostname not in ('127.0.0.1','localhost','::1') or url.path!='/test_gemini':
             raise RuntimeError('Only disposable local test_gemini allowed')

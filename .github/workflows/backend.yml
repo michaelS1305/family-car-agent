@@ -51,7 +51,8 @@ jobs:
     timeout-minutes: 15
     env:
       # No integration database or application startup in this job.
-      GEMINI_TEST_DATABASE_URL: ''
+      AI_TEST_DATABASE_URL: ''
+      GEMINI_TEST_DATABASE_URL: '' # Temporary legacy local-test compatibility; always empty in CI.
       RUN_DB_INIT: 'false'
     steps:
       - uses: actions/checkout@v4

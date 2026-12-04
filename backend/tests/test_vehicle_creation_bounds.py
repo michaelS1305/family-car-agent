@@ -28,7 +28,7 @@ class CreationContracts(unittest.TestCase):
                          (10, 50, 5, 30, 20, 100))
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class CreationPostgresTests(unittest.TestCase):
     setUp = fixtures.LifecyclePostgresTests.setUp
     connection = fixtures.LifecyclePostgresTests.connection
@@ -230,7 +230,7 @@ class CreationPostgresTests(unittest.TestCase):
         self.assertEqual(self.register(key), self.register(key))
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class CreationMigrationPostgresTests(unittest.TestCase):
     setUp = deletion_fixtures.AccountDeletionPostgresTests.setUp
     connection = deletion_fixtures.AccountDeletionPostgresTests.connection

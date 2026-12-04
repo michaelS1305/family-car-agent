@@ -175,7 +175,8 @@ internal fun AuthenticatedAppShell(
                     send = chat::sendMessage,
                     retry = chat::retryPendingRequest,
                     reloadHistory = chat::loadHistory,
-                    userName = authenticatedName
+                    userName = authenticatedName,
+                    decide = chat::decide
                 )
 
                 androidx.compose.animation.AnimatedVisibility(

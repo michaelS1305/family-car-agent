@@ -417,6 +417,5 @@ class WorkflowChecks(unittest.TestCase):
         self.assertIn(':app:testProdDebugUnitTest',regression['run'])
         self.assertIn(':app:lintProdDebug',regression['run'])
 
-
 if __name__ == '__main__':
     unittest.main()

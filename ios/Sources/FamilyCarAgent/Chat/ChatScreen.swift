@@ -13,7 +13,7 @@ struct ChatScreen: View {
     @State private var bottomY: CGFloat = 0
     @State private var dragging = false
     @FocusState private var composing: Bool
-    private var keys: [String] { model.messages.map(\.id) + (model.sending ? ["waiting"] : []) }
+    private var keys: [String] { model.messages.map(\.id) + model.proposals.map { $0.id.uuidString + ":" + $0.state } + (model.sending ? ["waiting"] : []) }
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { viewport in
@@ -28,8 +28,13 @@ struct ChatScreen: View {
                                 Text("לא ניתן לטעון את השיחה כרגע").font(.footnote)
                                 Button("נסה שוב", action: retryHistory)
                             }
-                            ForEach(model.messages) { message in bubble(message) }
-                            if model.sending {
+                            ForEach(ChatTimeline.rows(model.messages, proposals: model.proposals)) { message in
+                                if !message.content.isEmpty { bubble(message) }
+                                if message.role == .assistant {
+                                    ForEach(model.proposals.filter { $0.origin_request_id == message.requestID }) { proposal in proposalCard(proposal) }
+                                }
+                            }
+                            if model.sending && model.pending?.record.decision == nil {
                                 HStack { Spacer(); Text("...").padding(.horizontal, 16).padding(.vertical, 10)
                                     .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18)) }
                                     .accessibilityLabel("ממתין לתשובת הסוכן")
@@ -126,9 +131,39 @@ struct ChatScreen: View {
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
         }
     }
+    private func proposalCard(_ proposal: ChatProposal) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(proposal.presentation.title).font(.headline)
+            ForEach(Array(proposal.presentation.lines.enumerated()), id: \.offset) { _, line in
+                Text(line).font(.body).fixedSize(horizontal: false, vertical: true)
+            }
+            if model.pending?.record.decision?.proposal_id == proposal.id && model.sending {
+                ProgressView("מעבד את הבקשה")
+            } else if proposal.canDecide {
+                // Vertical actions remain readable at narrow widths and large text sizes.
+                Button { model.decide(proposal, approve: true) } label: {
+                    Text("אישור").foregroundStyle(FCAColors.color(.onPrimaryAction))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.borderedProminent).tint(FCAColors.color(.primaryAction))
+                Button { model.decide(proposal, approve: false) } label: {
+                    Text("ביטול").frame(maxWidth: .infinity, minHeight: 44)
+                }.buttonStyle(.bordered).tint(FCAColors.color(.secondaryAction))
+            } else {
+                Text(["completed":proposal.presentation.completion_text ?? "הפעולה הושלמה", "cancelled":"ההצעה בוטלה", "expired":"תוקף ההצעה פג",
+                      "superseded":"ההצעה הוחלפה", "failed":"הפעולה לא בוצעה"][proposal.state] ?? "הבקשה בעיבוד")
+                    .font(.footnote)
+            }
+        }
+        .disabled(model.pending != nil || !model.agentEnabled)
+        .padding(14).foregroundStyle(FCAColors.color(.incomingText))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18))
+        .frame(maxWidth: 320).frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityElement(children: .contain)
+    }
     private func bubble(_ message: ChatMessage) -> some View {
         VStack(alignment: message.role == .user ? .leading : .trailing, spacing: 8) {
-            Text(message.content).font(.system(size: 14)).lineSpacing(6)
+            Text(message.role == .user ? AttributedString(message.content) : safeAnswer(message.content)).font(.system(size: 14)).lineSpacing(6)
                 .foregroundStyle(message.role == .user ? FCAColors.color(.outgoingText) : FCAColors.color(.incomingText))
                 .padding(.horizontal, 14).padding(.vertical, 12)
                 .background(message.role == .user ? FCAColors.color(.outgoingBubble) : ChatStyle.incoming,
@@ -153,5 +188,16 @@ struct ChatScreen: View {
         return Text(String(String.UnicodeScalarView(scalars))).font(.system(size: 9, weight: .heavy))
             .frame(width: 26, height: 26).background(ChatStyle.selected, in: Circle())
             .overlay(Circle().stroke(ChatStyle.border, lineWidth: 1)).accessibilityHidden(true)
+    }
+
+    private func safeAnswer(_ text: String) -> AttributedString {
+        var value = (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+        for run in value.runs {
+            if let url = run.link,
+               !(url.scheme == "https" && url.host == "familycaragent.com" && url.user == nil && url.password == nil && url.port == nil) {
+                value[run.range].link = nil
+            }
+        }
+        return value
     }
 }

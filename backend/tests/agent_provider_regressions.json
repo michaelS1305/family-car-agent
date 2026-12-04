@@ -1,0 +1,154 @@
+[
+  {
+    "case": "A",
+    "message": "תסמן את טיפול החלפת השמן של היונדאי כטיפול שבוצע",
+    "reference": "2026-12-01T13:35:43.864476+00:00",
+    "payloads": [
+      {
+        "name": "prepare_complete_maintenance",
+        "args": {
+          "target": "החלפת שמן",
+          "vehicle": "יונדאי"
+        }
+      },
+      {
+        "name": "list_maintenance",
+        "args": {
+          "vehicle_ref": "יונדאי"
+        }
+      }
+    ]
+  },
+  {
+    "case": "B",
+    "message": "תזמין לי את היונדאי בתאריך 02/12/2026 בין 17:00 ל 19:00",
+    "reference": "2026-12-01T13:40:56.528528+00:00",
+    "payloads": [
+      {
+        "name": "prepare_create_reservation",
+        "args": {
+          "time_expression": "17:00 ל 19:00",
+          "date_expression": "02/12/2026",
+          "vehicle": "יונדאי"
+        }
+      }
+    ]
+  },
+  {
+    "case": "C",
+    "message": "תבטל את ההזמנה שלי למחר",
+    "reference": "2026-12-01T13:40:59.341015+00:00",
+    "payloads": [
+      {
+        "name": "prepare_cancel_reservation",
+        "args": {
+          "target_date_expression": "מחר"
+        }
+      }
+    ]
+  },
+  {
+    "case": "D",
+    "message": "תזמין לי את הרכב למחר בין חמש לשבע בערב",
+    "reference": "2026-12-01T13:41:01.087513+00:00",
+    "payloads": [
+      {
+        "name": "prepare_create_reservation",
+        "args": {
+          "time_expression": "17:00-19:00",
+          "date_expression": "מחר"
+        }
+      },
+      {
+        "name": "list_vehicles",
+        "args": {}
+      },
+      {
+        "name": "prepare_create_reservation",
+        "args": {
+          "time_expression": "17:00-19:00",
+          "vehicle": "יונדאי",
+          "date_expression": "מחר"
+        }
+      }
+    ]
+  },
+  {
+    "case": "E",
+    "message": "תשנה את התאריך של טיפול החלפת השמן של היונדאי ליום שני הקרוב",
+    "reference": "2026-12-01T13:47:29.754595+00:00",
+    "payloads": [
+      {
+        "name": "prepare_update_maintenance",
+        "args": {
+          "target": "החלפת שמן",
+          "vehicle": "יונדאי",
+          "date_expression": "יום שני הקרוב"
+        }
+      },
+      {
+        "name": "list_maintenance",
+        "args": {
+          "vehicle_ref": "יונדאי"
+        }
+      }
+    ]
+  },
+  {
+    "case": "F",
+    "message": "תמחק את טיפול החלפת השמן של היונדאי",
+    "reference": "2026-12-01T13:47:32.412932+00:00",
+    "payloads": [
+      {
+        "name": "prepare_delete_maintenance",
+        "args": {
+          "target": "החלפת השמן",
+          "vehicle": "יונדאי"
+        }
+      }
+    ]
+  },
+  {
+    "case": "G",
+    "message": "תשנה את ההזמנה שלי למחר לשמונה עד עשר בערב",
+    "reference": "2026-12-01T13:47:33.384243+00:00",
+    "payloads": [
+      {
+        "name": "prepare_update_reservation",
+        "args": {
+          "time_expression": "8 עד 10 בערב",
+          "date_expression": "מחר"
+        }
+      },
+      {
+        "name": "list_reservations",
+        "args": {
+          "period": "upcoming"
+        }
+      },
+      {
+        "name": "prepare_update_reservation",
+        "args": {
+          "date_expression": "2026-12-02",
+          "target": "יונדאי",
+          "time_expression": "8 עד 10 בערב"
+        }
+      }
+    ]
+  },
+  {
+    "case": "H",
+    "message": "תוסיף לי טיפול החלפת שמן ליונדאי בתאריך 06/12/2026",
+    "reference": "2026-12-01T13:47:36.766047+00:00",
+    "payloads": [
+      {
+        "name": "prepare_create_maintenance",
+        "args": {
+          "description": "החלפת שמן",
+          "date_expression": "06/12/2026",
+          "vehicle": "יונדאי"
+        }
+      }
+    ]
+  }
+]

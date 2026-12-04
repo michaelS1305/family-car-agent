@@ -42,7 +42,7 @@ class BudgetTests(unittest.TestCase):
         self.assertIn('Already applied or conflicting index', source)
 
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Local PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Local PostgreSQL not configured')
 class BoundedAdmissionPostgresTests(unittest.TestCase):
     setUp = fixtures.VehicleAdmissionPostgresTests.setUp
     connection = fixtures.VehicleAdmissionPostgresTests.connection

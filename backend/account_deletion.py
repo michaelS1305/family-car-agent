@@ -85,11 +85,11 @@ def _drained(conn, auth_user_id, user_id, family_id, last_member):
         return False
     if user_id is None:
         return True
-    conn.execute('''SELECT p.permit_id FROM gemini_call_permits p
+    conn.execute('''SELECT p.permit_id FROM ai_call_permits p
         JOIN chat_requests cr ON cr.id=p.chat_request_id
         WHERE cr.user_id=%s OR (%s AND cr.family_id=%s)
         ORDER BY p.permit_id FOR UPDATE OF p''', (user_id,last_member,family_id)).fetchall()
-    return not conn.execute('''SELECT 1 FROM gemini_call_permits p
+    return not conn.execute('''SELECT 1 FROM ai_call_permits p
         JOIN chat_requests cr ON cr.id=p.chat_request_id
         WHERE (cr.user_id=%s OR (%s AND cr.family_id=%s))
           AND p.expires_at>clock_timestamp() LIMIT 1''',
@@ -131,7 +131,7 @@ def cleanup(pool, auth_user_id):
             if family_id is not None:
                 conn.execute('SELECT pg_advisory_xact_lock(%s,%s)', (RESERVATION_LOCK, family_id))
             ids = [row[0] for row in requests_]
-            conn.execute('DELETE FROM gemini_call_permits WHERE chat_request_id=ANY(%s)', (ids,))
+            conn.execute('DELETE FROM ai_call_permits WHERE chat_request_id=ANY(%s)', (ids,))
             conn.execute('DELETE FROM chat_tool_actions WHERE chat_request_id=ANY(%s)', (ids,))
             conn.execute('DELETE FROM conversation_messages WHERE chat_request_id=ANY(%s) OR user_id=%s', (ids, user_id))
             conn.execute('DELETE FROM chat_requests WHERE id=ANY(%s)', (ids,))

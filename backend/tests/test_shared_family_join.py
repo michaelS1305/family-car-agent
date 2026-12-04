@@ -14,7 +14,7 @@ database, LEGAL_ACCEPTANCE = fixtures.database, fixtures.LEGAL_ACCEPTANCE
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATION = ROOT / 'supabase/manual_migrations/2026112601_join_location_verification.sql'
 
-@unittest.skipUnless(os.environ.get('GEMINI_TEST_DATABASE_URL'), 'Isolated PostgreSQL not configured')
+@unittest.skipUnless((os.environ.get('AI_TEST_DATABASE_URL') or os.environ.get('GEMINI_TEST_DATABASE_URL')), 'Isolated PostgreSQL not configured')
 class SharedJoinPostgresTests(unittest.TestCase):
     connection = fixtures.FamilyAddressPostgresTests.connection
     drop_schema = fixtures.FamilyAddressPostgresTests.drop_schema

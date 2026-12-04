@@ -27,7 +27,7 @@ class DisabledTests(unittest.TestCase):
             reminders.schedule(None, 'unused')
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'), 'Disposable local PostgreSQL required')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')), 'Disposable local PostgreSQL required')
 class ReminderTests(unittest.TestCase):
     connection = fixtures.PostgresTests.connection
     cleanup = fixtures.PostgresTests.cleanup
@@ -215,10 +215,10 @@ class ReminderTests(unittest.TestCase):
     event = fixtures.PostgresTests.event
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'), 'Disposable local PostgreSQL required')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')), 'Disposable local PostgreSQL required')
 class ExactMigrationTests(unittest.TestCase):
     def test_unmodified_migration_acl_rls_and_reexecution_rollback(self):
-        dsn=os.environ['GEMINI_TEST_DATABASE_URL']
+        dsn=(os.environ.get('AI_TEST_DATABASE_URL') or os.environ['GEMINI_TEST_DATABASE_URL'])
         parsed=urlsplit(dsn)
         if parsed.hostname not in ('127.0.0.1','localhost','::1') or parsed.path!='/test_gemini':
             raise RuntimeError('Only disposable loopback test_gemini allowed')

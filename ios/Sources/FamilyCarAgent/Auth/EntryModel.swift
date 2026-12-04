@@ -337,6 +337,65 @@ import Combine
         try ChatCodec.reply(await chatRequest(identity: identity, id: id, message: message), expected: id)
     }
 
+    private func agentRequest(identity: ChatIdentity, path: String, body: Data? = nil) async throws -> Data {
+        guard let transport = api as? any AgentChatTransport, let sessions else { throw AuthFailure.configuration }
+        func attempt(force: Bool) async throws -> Data {
+            guard chatIdentity == identity else { throw AuthFailure.stale }
+            let token = try await sessions.access(owner: identity.owner, force: force)
+            guard chatIdentity == identity else { throw AuthFailure.stale }
+            let data = try await transport.agentChat(token: token, path: path, body: body)
+            guard chatIdentity == identity else { throw AuthFailure.stale }
+            return data
+        }
+        do { return try await attempt(force: false) }
+        catch let error as ChatFailure where error.status == 401 { return try await attempt(force: true) }
+    }
+    func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool {
+        struct Capabilities: Decodable { let `protocol`: String; let enabled: Bool }
+        do {
+            let value = try JSONDecoder().decode(Capabilities.self, from: await agentRequest(identity: identity, path: "api/chat/agent/capabilities"))
+            return value.protocol == "agent-proposals-v1" && value.enabled
+        } catch let error as ChatFailure where error.status == 404 { return false }
+    }
+    func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] {
+        try ChatProposal.decode(await agentRequest(identity: identity, path: "api/chat/agent/proposals"))
+    }
+    func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage {
+        guard pending.matches(identity) else { throw AuthFailure.stale }
+        if !pending.upgraded { return try await chatSend(identity: identity, id: pending.id, message: pending.text) }
+        var body: [String: Any] = ["request_id": pending.id.uuidString.lowercased(), "protocol": "agent-proposals-v1"]
+        let path: String
+        if let decision = pending.decision {
+            path = "api/chat/agent/decisions"
+            body["proposal_id"] = decision.proposal_id.uuidString.lowercased()
+            body["revision"] = decision.revision; body["decision"] = decision.decision
+        } else {
+            path = "api/chat"; body.removeValue(forKey: "protocol")
+            body["agent_protocol"] = "agent-proposals-v1"; body["message"] = pending.text
+        }
+        do {
+            return try ChatCodec.reply(await agentRequest(identity: identity, path: path,
+                body: JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])), expected: pending.id)
+        } catch let error as ChatFailure where error.status == 404 || error.status == 422 {
+            // A mixed-version node cannot establish whether another node committed it.
+            throw ChatFailure.uncertain
+        }
+    }
+    #if os(iOS)
+    func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord? {
+        guard chatIdentity == identity, let api = api as? AuthAPI else { throw AuthFailure.stale }
+        return try ChatPendingDisk.read(environment: api.environment, identity: identity)
+    }
+    func chatPersist(identity: ChatIdentity, pending: ChatPendingRecord?) throws {
+        guard chatIdentity == identity, let api = api as? AuthAPI, let pending else { throw AuthFailure.stale }
+        try ChatPendingDisk.write(environment: api.environment, identity: identity, record: pending)
+    }
+    func chatComplete(identity: ChatIdentity, pending: ChatPendingRecord) throws {
+        guard chatIdentity == identity, let api = api as? AuthAPI else { throw AuthFailure.stale }
+        try ChatPendingDisk.complete(environment: api.environment, identity: identity, record: pending)
+    }
+    #endif
+
     init(sessions: SessionManager, api: any BackendTransport, providers: any NativeAuthProvider) {
         self.sessions = sessions; self.api = api; self.providers = providers
         observeSessionInvalidation()

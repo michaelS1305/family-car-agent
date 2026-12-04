@@ -7,7 +7,7 @@ from tests import test_account_deletion as fixture
 from push_security import PushSubscriptionLimitError
 
 
-@unittest.skipUnless(os.getenv('GEMINI_TEST_DATABASE_URL'), 'local PostgreSQL not configured')
+@unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')), 'local PostgreSQL not configured')
 class PushLimitsPostgresTests(unittest.TestCase):
     connection = fixture.AccountDeletionPostgresTests.connection
     drop_schema = fixture.AccountDeletionPostgresTests.drop_schema

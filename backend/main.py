@@ -15,6 +15,7 @@ from vehicle_reference_api import router as vehicle_reference_router
 from device_api import router as device_router
 from native_push_api import router as native_push_router
 from contact_api import router as contact_router
+from agent_api import router as agent_router
 from native_push_worker import native_lifespan
 from deletion_gate import IdentityUnavailable
 
@@ -139,6 +140,7 @@ app.include_router(vehicle_reference_router)
 app.include_router(device_router)
 app.include_router(native_push_router)
 app.include_router(contact_router)
+app.include_router(agent_router)
 from account_deletion_api import DeletionProtocolMiddleware
 app.add_middleware(DeletionProtocolMiddleware)
 
@@ -410,6 +412,7 @@ def chat(
             request.request_id,
             request.message,
             current_user,
+            **({"agent_protocol": request.agent_protocol} if request.agent_protocol else {}),
         )
     except ChatError as error:
         _raise_chat_error(error)
