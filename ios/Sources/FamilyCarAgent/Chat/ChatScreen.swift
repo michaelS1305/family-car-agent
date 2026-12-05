@@ -33,8 +33,6 @@ struct ChatScreen: View {
                                 Text("לא ניתן לטעון את השיחה כרגע").font(.footnote)
                                 Button("נסה שוב", action: retryHistory)
                             }
-                            Button("רענון השיחה",action:model.loadHistory).disabled(model.historyLoading)
-                            if model.pending != nil { Text("נותרה בקשה שצריך לברר את תוצאתה").font(.footnote) }
                             if model.nextCursor != nil {
                                 ProgressView().id(model.nextCursor).onAppear { olderAnchor=model.messages.first?.id;model.loadOlder() }
                             }

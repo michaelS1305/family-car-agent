@@ -33,7 +33,7 @@ struct DashboardScreen: View {
     }
     private func quotaRow(_ title:String,_ icon:String,_ period:ChatQuota.Period?) -> some View {
         HStack(spacing:8) {
-            AppAssetImage(path:"icons/archive/"+icon+".png").frame(width:28,height:28).accessibilityHidden(true)
+            AppAssetImage(path:"icons/archive/"+icon+".png", monochromeControl:true).frame(width:28,height:28).accessibilityHidden(true)
             Text(title).font(.system(size:14)).frame(width:86,alignment:.leading)
             GeometryReader { geometry in
                 ZStack(alignment:.leading) {
