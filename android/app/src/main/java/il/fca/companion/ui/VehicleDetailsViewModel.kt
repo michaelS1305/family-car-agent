@@ -147,6 +147,7 @@ internal class VehicleDetailsViewModel(private val api: VehicleDetailsGateway, p
             catch (e: Exception) {
                 if (valid(who, version)) {
                     state = state.copy(busy = false, operationError = when {
+                        e is HttpFailure && LicensePlate.error(e.status, e.diagnosticCode) != null -> LicensePlate.error(e.status, e.diagnosticCode)
                         e is HttpFailure && e.status == 403 -> "אין הרשאה לביצוע הפעולה"
                         dialog == VehicleDialog.RETIRE && e is HttpFailure && e.status == 409 -> "לא ניתן להוציא את הרכב משימוש כעת. ייתכן שהוא בשימוש."
                         dialog == VehicleDialog.MAINTENANCE && item != null -> "לא ניתן לאשר שהשינוי נשמר. בדקו את רשימת הטיפולים לפני ניסיון נוסף."

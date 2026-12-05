@@ -21,7 +21,7 @@ class VehicleDetailsTest {
     private val ref = UUID(0, 1).toString()
     private val maker = Manufacturer(1, "יונדאי")
     private fun vehicle(retired: Boolean = false) = ManagedVehicle(ref, "יונדאי", Instant.EPOCH,
-        if (retired) Instant.EPOCH else null, VehicleCategory.HATCHBACK, 1, maker.name, "i20", "ABC-12")
+        if (retired) Instant.EPOCH else null, VehicleCategory.HATCHBACK, 1, maker.name, "i20", "0012345")
     private inner class Gateway : VehicleDetailsGateway {
         var row = VehicleDetail(vehicle(), false)
         var admin = true
@@ -77,7 +77,7 @@ class VehicleDetailsTest {
         assertEquals("לא פעיל", VehicleDetail(vehicle(true), true).status)
         assertEquals(R.drawable.single_car_icon, vehicleIllustration(null))
         assertEquals("יונדאי", vehicle().manufacturerName)
-        assertEquals("i20", vehicle().model); assertEquals("ABC-12", vehicle().plate)
+        assertEquals("i20", vehicle().model); assertEquals("0012345", vehicle().plate)
     }
     @Test fun maintenanceCompletionWaitsForServerAndChecksIdentity() = runBlocking {
         val item = VehicleMaintenance(UUID(0, 8).toString(), "טיפול", LocalDate.of(2030, 1, 1))

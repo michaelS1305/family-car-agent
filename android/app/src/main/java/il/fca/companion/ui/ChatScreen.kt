@@ -65,8 +65,34 @@ internal fun ChatScreen(
     retry: () -> Boolean,
     reloadHistory: () -> Unit,
     userName: String,
+    loadOlder: () -> Unit = {},
+    onConnected: () -> Unit = {},
+    onBackground: () -> Unit = {},
     decide: (il.fca.companion.net.ChatProposal, Boolean) -> Boolean = { _, _ -> false },
 ) {
+    val context=androidx.compose.ui.platform.LocalContext.current
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycle) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP) onBackground()
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reloadHistory();onConnected() }
+        }
+        lifecycle.lifecycle.addObserver(observer)
+        val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
+        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        val callback=object:android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network:android.net.Network) { main.post { if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) onConnected() } }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        onDispose { onBackground(); lifecycle.lifecycle.removeObserver(observer);manager.unregisterNetworkCallback(callback) }
+    }
+    val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
+    var copyText by remember { mutableStateOf<String?>(null) }
+    copyText?.let { text ->
+        DropdownMenu(expanded=true,onDismissRequest={copyText=null}) {
+            DropdownMenuItem(text={Text("העתקה")},onClick={clipboard.setPrimaryClip(android.content.ClipData.newPlainText("",text));copyText=null})
+        }
+    }
     val ink = fcaColor(Color(0xFF243341), FcaColorRole.TEXT)
     val density = LocalDensity.current
     val scroll = rememberScrollState()
@@ -87,8 +113,13 @@ internal fun ChatScreen(
         }
     }
     val currentState by rememberUpdatedState(state)
+    LaunchedEffect(scroll,state.nextCursor) {
+        snapshotFlow { scroll.value }.collect { value ->
+            if(value==0 && scroll.maxValue>0 && currentState.nextCursor!=null && !currentState.historyLoading) loadOlder()
+        }
+    }
     LaunchedEffect(scroll) {
-        var previousKeys = emptyList<String>()
+        var previousMessageKeys = emptyList<String>()
         var previousMax = 0
         var pendingPrepend = false
         snapshotFlow {
@@ -96,8 +127,9 @@ internal fun ChatScreen(
                 currentState.historyLoaded || currentState.messages.isNotEmpty(), scroll.maxValue)
         }.collect { (keys, ready, maximum) ->
             if (maximum == Int.MAX_VALUE) return@collect // Not measured yet.
-            if (previousKeys.isNotEmpty() && keys.size > previousKeys.size &&
-                keys.takeLast(previousKeys.size) == previousKeys) pendingPrepend = true
+            val messageKeys=currentState.messages.map { it.message.requestId+":"+it.message.role }
+            if (previousMessageKeys.isNotEmpty() && messageKeys.size > previousMessageKeys.size &&
+                messageKeys.takeLast(previousMessageKeys.size) == previousMessageKeys) pendingPrepend = true
             val follow = scrollPolicy.update(keys, ready)
             if (pendingPrepend) {
                 if (maximum != previousMax) {
@@ -108,7 +140,7 @@ internal fun ChatScreen(
                 // Immediate positioning avoids fighting the user's drag with a long animation.
                 scroll.scrollTo(maximum)
             }
-            previousKeys = keys
+            previousMessageKeys = messageKeys
             previousMax = maximum
         }
     }
@@ -254,6 +286,8 @@ internal fun ChatScreen(
                     }
                 }
 
+                TextButton(onClick=reloadHistory,enabled=!state.historyLoading) { Text("רענון השיחה") }
+                if(state.pendingRequest!=null) Text("נותרה בקשה שצריך לברר את תוצאתה")
                 messages.forEachIndexed { index, message ->
                     if (message.text.isNotEmpty()) {
                     Column(
@@ -272,6 +306,7 @@ internal fun ChatScreen(
                         Text(
                             text = if (message.fromUser) AnnotatedString(message.text) else safeChatAnswer(message.text),
                             modifier = Modifier
+                                .combinedClickable(onClick={},onLongClick={copyText=if(message.fromUser) message.text else safeChatAnswer(message.text).text},onLongClickLabel="העתקה")
                                 .background(
                                     color =
                                         if (message.fromUser) {
@@ -542,6 +577,7 @@ internal fun ChatScreen(
             }
 
             // Composer
+            state.quota?.hint?.let { Text(it,color=ink,fontSize=13.sp,modifier=Modifier.padding(horizontal=16.dp)) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

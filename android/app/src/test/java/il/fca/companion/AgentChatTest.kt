@@ -32,13 +32,13 @@ class AgentChatTest {
         val model=ChatViewModel(gateway,{"synthetic"},testScope=this,activeFamily={5L})
         model.enter();yield()
         val before=model.state.messages;val beforeReads=reads
-        assertTrue(model.decide(card,true));yield()
+        assertTrue(model.decide(card,true));yield();yield()
         assertEquals(before,model.state.messages)
-        assertEquals(beforeReads,reads)
+        assertEquals(beforeReads+1,reads)
         assertEquals("completed",model.state.proposals.single().state)
         assertEquals(before,chatTimeline(before,model.state.proposals))
         val restored=chatTimeline(before.takeLast(1),model.state.proposals)
-        assertEquals(origin,restored.first().message.requestId)
+        assertEquals(before.takeLast(1),restored)
         assertEquals(restored,chatTimeline(restored,model.state.proposals))
     }
     @Test fun supportLinksAreReadableAndRestricted() {
@@ -55,7 +55,7 @@ class AgentChatTest {
     private val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private fun disk() = ChatPendingDisk(app) { key }
     private val pending = PendingChatRequest("synthetic-owner", "123e4567-e89b-42d3-a456-426614174000", "synthetic", 5, true,
-        "{\"proposal_id\":\"123e4567-e89b-42d3-a456-426614174001\",\"revision\":2,\"decision\":\"approve\"}")
+        "{\"proposal_id\":\"123e4567-e89b-42d3-a456-426614174001\",\"revision\":2,\"decision\":\"approve\"}", startedAt=java.time.Instant.now().toString())
     @Test fun sqliteRestartPreservesExactPayloadAndIsolation() {
         app.deleteDatabase("agent_pending.db")
         disk().use { it.save(pending); it.save(pending); assertNull(it.read(pending.owner, 6)); assertNull(it.read("other", 5)) }
@@ -96,10 +96,10 @@ class AgentChatTest {
         }
         val first=ChatViewModel(gateway,{pending.owner},testScope=this,activeFamily={5L},pendingStore=store)
         first.enter();assertTrue(first.retryPendingRequest());yield()
-        assertEquals(pending,store.read(pending.owner,5))
+        assertEquals(pending.copy(retryAt=store.read(pending.owner,5)!!.retryAt),store.read(pending.owner,5))
         val restarted=ChatViewModel(gateway,{pending.owner},testScope=this,activeFamily={5L},pendingStore=store)
         restarted.enter();assertTrue(restarted.retryPendingRequest());yield()
-        assertEquals(listOf(pending,pending),received);assertNull(store.read(pending.owner,5));assertNull(restarted.state.pendingRequest)
+        assertTrue(received.size==2 && received.all { it.copy(retryAt=0)==pending });assertNull(store.read(pending.owner,5));assertNull(restarted.state.pendingRequest)
         store.close()
     }
     @Test fun corruptedCiphertextIsNotAnEmptyStore() {

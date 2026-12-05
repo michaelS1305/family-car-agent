@@ -1,5 +1,7 @@
 package il.fca.companion.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -53,10 +55,11 @@ private val DashboardBackground: Color
 
 @Composable
 internal fun DashboardScreen(name: String, openCategory: (DashboardCategory) -> Unit,
-                             logout: () -> Unit, logoutBusy: Boolean, logoutError: String?) {
+                             logout: () -> Unit, logoutBusy: Boolean, logoutError: String?, quota: il.fca.companion.net.ChatQuota? = null,
+                             quotaStale:Boolean=false, quotaLoading:Boolean=false) {
     BoxWithConstraints(Modifier.fillMaxSize().background(DashboardBackground)) {
         val compact = maxHeight < 540.dp
-        Column(Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
+        Column(Modifier.fillMaxWidth().then(if(maxHeight<560.dp) Modifier.verticalScroll(rememberScrollState()) else Modifier).heightIn(min=maxHeight.coerceAtLeast(560.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             val wordmarkBlend = if (LocalFcaDark.current) BlendMode.SrcOver else BlendMode.Multiply
             Image(painterResource(if (LocalFcaDark.current) R.drawable.family_car_agent_road_logo_1__dark else R.drawable.fca_header_wordmark), "Family Car Agent",
@@ -68,7 +71,7 @@ internal fun DashboardScreen(name: String, openCategory: (DashboardCategory) -> 
             Text(dashboardGreeting(name), color = DashboardInk,
                 fontSize = if (compact) 24.sp else 28.sp, fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center, maxLines = 2)
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            BoxWithConstraints(Modifier.height((this@BoxWithConstraints.maxHeight - (if(compact) 104.dp else 133.dp) - 132.dp).coerceAtLeast(252.dp)).fillMaxWidth()) {
                 val diameter = minOf(maxWidth, maxHeight - 70.dp -
                     (if (logoutError != null) 32.dp else 0.dp)).coerceAtLeast(0.dp)
                 Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -91,7 +94,34 @@ internal fun DashboardScreen(name: String, openCategory: (DashboardCategory) -> 
                     }
                 }
             }
+            QuotaCard(quota,quotaStale,quotaLoading)
         }
+    }
+}
+
+@Composable
+private fun QuotaCard(quota:il.fca.companion.net.ChatQuota?,stale:Boolean,loading:Boolean) {
+    val ink=fcaColor(Color(0xFF14395E), FcaColorRole.TEXT)
+    val track=fcaColor(Color(0xFFD8E2F0),FcaColorRole.ELEVATED)
+    Column(Modifier.padding(horizontal=12.dp,vertical=6.dp).fillMaxWidth()
+        .background(fcaColor(Color.White,FcaColorRole.SURFACE).copy(alpha=.8f),RoundedCornerShape(28.dp))
+        .border(1.dp,track.copy(alpha=.5f),RoundedCornerShape(28.dp)).padding(14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        listOf(Triple("מכסה יומית",R.drawable.daily_usage_bar_icon,quota?.daily),
+            Triple("מכסה חודשית",R.drawable.monthly_usage_icon,quota?.monthly)).forEach { (title,icon,period) ->
+            Row(Modifier.fillMaxWidth().semantics(mergeDescendants=true) {
+                contentDescription=title+", "+(period?.let { "${it.remaining}% נותרו" } ?: "לא זמין")
+            },verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                Image(painterResource(icon),null,Modifier.size(28.dp))
+                Text(title,color=ink,fontSize=14.sp,modifier=Modifier.width(86.dp))
+                Box(Modifier.weight(1f).height(11.dp).background(track,RoundedCornerShape(50))) {
+                    if(period!=null) Box(Modifier.fillMaxHeight().fillMaxWidth(period.remaining/100f).background(ink,RoundedCornerShape(50)))
+                }
+                Text(period?.let { "${it.remaining}%" } ?: "—",color=ink,fontWeight=FontWeight.SemiBold,
+                    textAlign=TextAlign.Center,modifier=Modifier.width(52.dp).background(track.copy(alpha=.6f),RoundedCornerShape(50)).padding(vertical=4.dp))
+            }
+        }
+        if(stale || quota==null) Text(if(loading) "מעדכן מכסות…" else if(quota==null) "נתוני המכסה אינם זמינים כרגע" else "מוצגים נתוני המכסה האחרונים",
+            fontSize=11.sp,color=ink)
     }
 }
 
