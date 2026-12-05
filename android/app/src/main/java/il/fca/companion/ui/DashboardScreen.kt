@@ -19,6 +19,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
@@ -59,69 +63,92 @@ internal fun DashboardScreen(name: String, openCategory: (DashboardCategory) -> 
                              quotaStale:Boolean=false, quotaLoading:Boolean=false) {
     BoxWithConstraints(Modifier.fillMaxSize().background(DashboardBackground)) {
         val compact = maxHeight < 540.dp
-        Column(Modifier.fillMaxWidth().then(if(maxHeight<560.dp) Modifier.verticalScroll(rememberScrollState()) else Modifier).heightIn(min=maxHeight.coerceAtLeast(560.dp)).padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            val wordmarkBlend = if (LocalFcaDark.current) BlendMode.SrcOver else BlendMode.Multiply
-            Image(painterResource(if (LocalFcaDark.current) R.drawable.family_car_agent_road_logo_1__dark else R.drawable.fca_header_wordmark), "Family Car Agent",
-                Modifier.widthIn(max = 255.dp).fillMaxWidth().height(if (compact) 64.dp else 85.dp)
-                    .scale(.9f).graphicsLayer {
-                        compositingStrategy = CompositingStrategy.Offscreen
-                        blendMode = wordmarkBlend
-                    })
-            Text(dashboardGreeting(name), color = DashboardInk,
-                fontSize = if (compact) 24.sp else 28.sp, fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center, maxLines = 2)
-            BoxWithConstraints(Modifier.height((this@BoxWithConstraints.maxHeight - (if(compact) 104.dp else 133.dp) - 132.dp).coerceAtLeast(252.dp)).fillMaxWidth()) {
-                val diameter = minOf(maxWidth, maxHeight - 70.dp -
-                    (if (logoutError != null) 32.dp else 0.dp)).coerceAtLeast(0.dp)
-                Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Spacer(Modifier.height(6.dp))
-                    DashboardWheel(diameter, openCategory)
-                    Column(Modifier.weight(1f).fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center) {
-                        if (logoutError != null) {
-                            Text(logoutError, color = DashboardInk, fontSize = 12.sp, textAlign = TextAlign.Center)
-                        }
-                        TextButton(onClick = logout, enabled = !logoutBusy,
-                            modifier = Modifier.widthIn(min = 144.dp).height(48.dp)
-                                .background(fcaColor(Color.White, FcaColorRole.SURFACE).copy(alpha = .65f), RoundedCornerShape(50))
-                                .border(1.dp, fcaColor(Color.White, FcaColorRole.SURFACE), RoundedCornerShape(50))) {
-                            Image(painterResource(R.drawable.logout_icon), null, Modifier.size(36.dp), colorFilter = fcaControlIconFilter())
-                            Spacer(Modifier.width(4.dp))
-                            Text("התנתקות", color = DashboardInk, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        }
+        val viewport = with(LocalDensity.current) { maxHeight.roundToPx() }
+        SubcomposeLayout(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=8.dp,vertical=4.dp)) { constraints ->
+            val loose=constraints.copy(minHeight=0,maxHeight=Constraints.Infinity)
+            val header=subcompose("header") {
+                val wordmarkBlend=if (LocalFcaDark.current) BlendMode.SrcOver else BlendMode.Multiply
+                Image(painterResource(if (LocalFcaDark.current) R.drawable.family_car_agent_road_logo_1__dark else R.drawable.fca_header_wordmark),"Family Car Agent",
+                    Modifier.widthIn(max=255.dp).fillMaxWidth().height(if(compact) 64.dp else 85.dp).scale(.9f)
+                        .graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen;blendMode=wordmarkBlend })
+            }.single().measure(loose.copy(minWidth=0))
+            val greeting=subcompose("greeting") {
+                Text(dashboardGreeting(name),color=DashboardInk,fontSize=if(compact) 24.sp else 28.sp,
+                    fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth())
+            }.single().measure(loose)
+            val logoutArea=subcompose("logout") {
+                Column(Modifier.fillMaxWidth().heightIn(min=70.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
+                    if(logoutError!=null) Text(logoutError,color=DashboardInk,fontSize=12.sp,textAlign=TextAlign.Center)
+                    TextButton(onClick=logout,enabled=!logoutBusy,modifier=Modifier.widthIn(min=144.dp).heightIn(min=48.dp)
+                        .background(fcaColor(Color.White,FcaColorRole.SURFACE).copy(alpha=.65f),RoundedCornerShape(50))
+                        .border(1.dp,fcaColor(Color.White,FcaColorRole.SURFACE),RoundedCornerShape(50))) {
+                        Image(painterResource(R.drawable.logout_icon),null,Modifier.size(36.dp),colorFilter=fcaControlIconFilter())
+                        Spacer(Modifier.width(4.dp))
+                        Text("התנתקות",color=DashboardInk,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     }
                 }
+            }.single().measure(loose)
+            val quotaArea=subcompose("quota") { QuotaCard(quota,quotaStale,quotaLoading) }.single().measure(loose)
+            val gap=6.dp.roundToPx()
+            val fixed=header.height+greeting.height+logoutArea.height+quotaArea.height+gap
+            val diameter=minOf(constraints.maxWidth,maxOf(192.dp.roundToPx(),viewport-8.dp.roundToPx()-fixed))
+            val wheel=subcompose("wheel") { DashboardWheel(diameter.toDp(),openCategory) }.single().measure(Constraints.fixed(diameter,diameter))
+            val height=maxOf(viewport-8.dp.roundToPx(),fixed+diameter)
+            layout(constraints.maxWidth,height) {
+                var y=0
+                header.placeRelative((constraints.maxWidth-header.width)/2,y);y+=header.height
+                greeting.placeRelative(0,y);y+=greeting.height+gap
+                wheel.placeRelative((constraints.maxWidth-diameter)/2,y);y+=diameter
+                logoutArea.placeRelative(0,y);y+=logoutArea.height
+                quotaArea.placeRelative(0,y)
             }
-            QuotaCard(quota,quotaStale,quotaLoading)
         }
     }
 }
 
 @Composable
-private fun QuotaCard(quota:il.fca.companion.net.ChatQuota?,stale:Boolean,loading:Boolean) {
+internal fun QuotaCard(quota:il.fca.companion.net.ChatQuota?,stale:Boolean,loading:Boolean) {
     val ink=fcaColor(Color(0xFF14395E), FcaColorRole.TEXT)
     val track=fcaColor(Color(0xFFD8E2F0),FcaColorRole.ELEVATED)
     Column(Modifier.padding(horizontal=12.dp,vertical=6.dp).fillMaxWidth()
         .background(fcaColor(Color.White,FcaColorRole.SURFACE).copy(alpha=.8f),RoundedCornerShape(28.dp))
         .border(1.dp,track.copy(alpha=.5f),RoundedCornerShape(28.dp)).padding(14.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        listOf(Triple("מכסה יומית",R.drawable.daily_usage_bar_icon,quota?.daily),
-            Triple("מכסה חודשית",R.drawable.monthly_usage_icon,quota?.monthly)).forEach { (title,icon,period) ->
-            Row(Modifier.fillMaxWidth().semantics(mergeDescendants=true) {
-                contentDescription=title+", "+(period?.let { "${it.remaining}% נותרו" } ?: "לא זמין")
-            },verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                Image(painterResource(icon),null,Modifier.size(28.dp))
-                Text(title,color=ink,fontSize=14.sp,modifier=Modifier.width(86.dp))
-                Box(Modifier.weight(1f).height(11.dp).background(track,RoundedCornerShape(50))) {
-                    if(period!=null) Box(Modifier.fillMaxHeight().fillMaxWidth(period.remaining/100f).background(ink,RoundedCornerShape(50)))
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val measurer=rememberTextMeasurer()
+            val density=LocalDensity.current
+            val titleStyle=TextStyle(fontSize=14.sp)
+            val badgeStyle=TextStyle(fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            val titleWidth=with(density) { maxOf(measurer.measure("מכסה יומית",titleStyle).size.width,measurer.measure("מכסה חודשית",titleStyle).size.width).toDp()+2.dp }
+            val badgeWidth=with(density) { measurer.measure("100%",badgeStyle).size.width.toDp()+16.dp }
+            val stacked=maxWidth < 28.dp+titleWidth+badgeWidth+24.dp+48.dp
+            Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                listOf(Triple("מכסה יומית",R.drawable.daily_usage_bar_icon,quota?.daily),
+                    Triple("מכסה חודשית",R.drawable.monthly_usage_icon,quota?.monthly)).forEach { (title,icon,period) ->
+                    Column(Modifier.fillMaxWidth().semantics(mergeDescendants=true) {
+                        contentDescription=title+", "+(period?.let { "${it.remaining}% נותרו" } ?: "לא זמין")
+                    },verticalArrangement=Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                            Image(painterResource(icon),null,Modifier.size(28.dp),colorFilter=fcaControlIconFilter())
+                            Text(title,color=ink,style=titleStyle,maxLines=if(stacked) Int.MAX_VALUE else 1,
+                                modifier=if(stacked) Modifier.weight(1f) else Modifier.width(titleWidth))
+                            if(!stacked) QuotaTrack(period?.remaining,ink,track,Modifier.weight(1f))
+                            Text(period?.let { "${it.remaining}%" } ?: "—",color=ink,style=badgeStyle,maxLines=1,softWrap=false,
+                                textAlign=TextAlign.Center,modifier=Modifier.width(badgeWidth).background(track.copy(alpha=.6f),RoundedCornerShape(50)).padding(vertical=4.dp))
+                        }
+                        if(stacked) QuotaTrack(period?.remaining,ink,track,Modifier.fillMaxWidth())
+                    }
                 }
-                Text(period?.let { "${it.remaining}%" } ?: "—",color=ink,fontWeight=FontWeight.SemiBold,
-                    textAlign=TextAlign.Center,modifier=Modifier.width(52.dp).background(track.copy(alpha=.6f),RoundedCornerShape(50)).padding(vertical=4.dp))
             }
         }
         if(stale || quota==null) Text(if(loading) "מעדכן מכסות…" else if(quota==null) "נתוני המכסה אינם זמינים כרגע" else "מוצגים נתוני המכסה האחרונים",
             fontSize=11.sp,color=ink)
+    }
+}
+
+@Composable
+private fun QuotaTrack(remaining:Int?,ink:Color,track:Color,modifier:Modifier) {
+    Box(modifier.height(11.dp).background(track,RoundedCornerShape(50))) {
+        if(remaining!=null) Box(Modifier.fillMaxHeight().fillMaxWidth(remaining/100f).background(ink,RoundedCornerShape(50)))
     }
 }
 

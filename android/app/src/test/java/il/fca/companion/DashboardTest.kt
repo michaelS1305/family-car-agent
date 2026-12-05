@@ -26,7 +26,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h640dp-mdpi")
 class DashboardTest {
     @OptIn(ExperimentalComposeUiApi::class)
-    @Test fun renderedDashboardHasOnlyFiveCategoryActionsAndLogoutAndNoScrolling() {
+    @Test fun renderedDashboardKeepsSixActionsAndMakesOverflowReachable() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val clicked = mutableListOf<DashboardCategory>()
         var signedOut = false
@@ -45,6 +45,7 @@ class DashboardTest {
             view.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(560, View.MeasureSpec.EXACTLY))
             view.layout(0, 0, 360, 560)
+            shadowOf(Looper.getMainLooper()).idle()
             fun findRoot(candidate: View): ViewRootForTest? {
                 if (candidate is ViewRootForTest) return candidate
                 if (candidate is ViewGroup) for (i in 0 until candidate.childCount) {
@@ -69,8 +70,15 @@ class DashboardTest {
                 ?.any { text -> DashboardCategory.entries.any { it.label == text.text } } == true })
             assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)
                 ?.any { it.text == "היי, דנה" } == true })
-            assertFalse(nodes.any { it.config.contains(SemanticsActions.ScrollBy) ||
-                it.config.contains(SemanticsProperties.VerticalScrollAxisRange) })
+            val ranges=nodes.mapNotNull { it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) }
+            assertEquals(1, ranges.size)
+            assertTrue(ranges.single().maxValue().isFinite())
+            val scrollNode=nodes.single { it.config.contains(SemanticsActions.ScrollBy) }
+            assertTrue(checkNotNull(scrollNode.config[SemanticsActions.ScrollBy].action).invoke(0f,10000f))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(ranges.single().maxValue(),ranges.single().value(),0.1f)
+            checkNotNull(scrollNode.config[SemanticsActions.ScrollBy].action).invoke(0f,-10000f)
+            shadowOf(Looper.getMainLooper()).idle()
             val logout = actions.single { it.config.getOrNull(SemanticsProperties.ContentDescription) == null }
             checkNotNull(logout.config[SemanticsActions.OnClick].action).invoke()
             assertTrue(signedOut)

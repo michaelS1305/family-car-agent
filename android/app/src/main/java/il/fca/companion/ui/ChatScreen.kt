@@ -87,12 +87,7 @@ internal fun ChatScreen(
         onDispose { onBackground(); lifecycle.lifecycle.removeObserver(observer);manager.unregisterNetworkCallback(callback) }
     }
     val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
-    var copyText by remember { mutableStateOf<String?>(null) }
-    copyText?.let { text ->
-        DropdownMenu(expanded=true,onDismissRequest={copyText=null}) {
-            DropdownMenuItem(text={Text("העתקה")},onClick={clipboard.setPrimaryClip(android.content.ClipData.newPlainText("",text));copyText=null})
-        }
-    }
+
     val ink = fcaColor(Color(0xFF243341), FcaColorRole.TEXT)
     val density = LocalDensity.current
     val scroll = rememberScrollState()
@@ -286,8 +281,6 @@ internal fun ChatScreen(
                     }
                 }
 
-                TextButton(onClick=reloadHistory,enabled=!state.historyLoading) { Text("רענון השיחה") }
-                if(state.pendingRequest!=null) Text("נותרה בקשה שצריך לברר את תוצאתה")
                 messages.forEachIndexed { index, message ->
                     if (message.text.isNotEmpty()) {
                     Column(
@@ -303,10 +296,17 @@ internal fun ChatScreen(
                                 max = 264.dp
                             )
                     ) {
+                        var copyMenu by remember(message) { mutableStateOf(false) }
+                        Box {
+                        DropdownMenu(expanded=copyMenu,onDismissRequest={copyMenu=false}) {
+                            DropdownMenuItem(text={Text("העתקה")},onClick={
+                                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("",if(message.fromUser) message.text else safeChatAnswer(message.text).text));copyMenu=false
+                            })
+                        }
                         Text(
                             text = if (message.fromUser) AnnotatedString(message.text) else safeChatAnswer(message.text),
                             modifier = Modifier
-                                .combinedClickable(onClick={},onLongClick={copyText=if(message.fromUser) message.text else safeChatAnswer(message.text).text},onLongClickLabel="העתקה")
+                                .combinedClickable(onClick={},onLongClick={copyMenu=true},onLongClickLabel="העתקה")
                                 .background(
                                     color =
                                         if (message.fromUser) {
@@ -331,6 +331,7 @@ internal fun ChatScreen(
                             fontSize = 14.sp,
                             lineHeight = 20.sp
                         )
+                        }
 
                         CompositionLocalProvider(
                             LocalLayoutDirection provides
