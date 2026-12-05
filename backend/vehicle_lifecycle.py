@@ -16,6 +16,8 @@ import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, model_validator
+from psycopg.errors import UniqueViolation
+from license_plates import normalize as normalize_plate
 
 from deletion_gate import require_auth
 from vehicle_admission import CAR_TRANSITION_LOCK_NAMESPACE, _bounded_connection
@@ -48,6 +50,12 @@ class VehicleCreationMetadata(VehicleMetadata):
         # Domain-separated, unambiguous encoding; never change the legacy digest.
         payload = [self.display_name, self.category, self.manufacturer_id, self.model, self.license_plate]
         return policy.fingerprint('vehicle-metadata-v1:' + json.dumps(
+            payload, ensure_ascii=False, separators=(',', ':')))
+
+    def canonical_fingerprint(self):
+        payload = [self.display_name, self.category, self.manufacturer_id, self.model,
+                   normalize_plate(self.license_plate)]
+        return policy.fingerprint('vehicle-metadata-v2:' + json.dumps(
             payload, ensure_ascii=False, separators=(',', ':')))
 
 
@@ -115,8 +123,23 @@ def _vehicle_details(conn, current_user, vehicle_id):
 @contextmanager
 def _creation_scope(conn, current_user):
     # Same finite DB/deadline guard as admission, without exposing an HTTP API.
-    with _bounded_connection(conn) as bounded, _scope(bounded, current_user):
-        yield bounded
+    try:
+        with _bounded_connection(conn) as bounded, _scope(bounded, current_user):
+            yield bounded
+    except UniqueViolation as error:
+        # _scope has rolled back its transaction/savepoint before mapping this denial.
+        if error.diag.constraint_name != 'vehicles_active_license_plate_key':
+            raise
+        raise VehicleIdentityError('VEHICLE_LICENSE_PLATE_IN_USE',
+                                   'License plate is assigned to an active vehicle', 409) from error
+
+
+def _plate(value):
+    try:
+        return normalize_plate(value)
+    except ValueError:
+        raise VehicleIdentityError('INVALID_VEHICLE_LICENSE_PLATE',
+                                   'License plate must contain 7 or 8 ASCII digits', 422) from None
 
 
 def _device_view(row):
@@ -174,13 +197,17 @@ def create_vehicle(conn, current_user, request: VehicleCreationMetadata, *, requ
     request = VehicleCreationMetadata.model_validate(request)
     with _creation_scope(conn, current_user) as conn:
         name = _name(conn, {'display_name': request.display_name})
-        digest = request.fingerprint()
         previous = conn.execute(
             'SELECT id,vehicle_ref,display_name,retired_at,creation_fingerprint,created_by_user_id '
             'FROM vehicles WHERE family_id=%s AND creation_request_id=%s',
             (current_user.family_id, key)).fetchone()
         if previous:
-            if bytes(previous[4]) != digest or previous[5] != current_user.user_id:
+            digests = {request.fingerprint()}
+            try:
+                digests.add(request.canonical_fingerprint())
+            except ValueError:
+                pass  # Historical retries must prove the exact original payload.
+            if bytes(previous[4]) not in digests or previous[5] != current_user.user_id:
                 policy.conflict()
             # Replay is not a new creation. Preserve pre-transition member replays,
             # retired results and retries after manufacturer deactivation.
@@ -189,6 +216,8 @@ def create_vehicle(conn, current_user, request: VehicleCreationMetadata, *, requ
                                (current_user.family_id,)).fetchone()
         if not creator or creator[0] != current_user.user_id:
             raise VehicleIdentityError('VEHICLE_CREATION_FORBIDDEN', 'Only the family creator can create vehicles', 403)
+        plate = _plate(request.license_plate)
+        digest = request.canonical_fingerprint()
         if request.category is not None:
             for field, value in (('MODEL', request.model), ('LICENSE_PLATE', request.license_plate)):
                 if not conn.execute("SELECT %s::text !~ '^[[:space:]]*$'", (value,)).fetchone()[0]:
@@ -209,7 +238,7 @@ def create_vehicle(conn, current_user, request: VehicleCreationMetadata, *, requ
             'VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) '
             'RETURNING id,vehicle_ref,display_name,retired_at',
             (current_user.family_id, current_user.user_id, name, key, digest,
-             request.category, request.manufacturer_id, request.model, request.license_plate),
+             request.category, request.manufacturer_id, request.model, plate),
         ).fetchone()
         return _vehicle_details(conn, current_user, row[0])
 
@@ -222,6 +251,7 @@ def update_vehicle(conn, current_user, vehicle_ref, request: VehicleUpdateMetada
         _require_active(row)
         request = VehicleUpdateMetadata.model_validate(request)
         name = _name(conn, {'display_name': request.display_name})
+        plate = _plate(request.license_plate)
         for field, value in (('MODEL', request.model), ('LICENSE_PLATE', request.license_plate)):
             if not conn.execute("SELECT %s::text !~ '^[[:space:]]*$'", (value,)).fetchone()[0]:
                 raise VehicleIdentityError('INVALID_VEHICLE_' + field, 'Vehicle field must not be blank', 422)
@@ -231,7 +261,7 @@ def update_vehicle(conn, current_user, vehicle_ref, request: VehicleUpdateMetada
         updated = conn.execute(
             'UPDATE vehicles SET display_name=%s,category=%s,manufacturer_id=%s,model=%s,license_plate=%s '
             'WHERE id=%s RETURNING id,vehicle_ref,display_name,retired_at',
-            (name, request.category, request.manufacturer_id, request.model, request.license_plate, row[0]),
+            (name, request.category, request.manufacturer_id, request.model, plate, row[0]),
         ).fetchone()
         return _vehicle_details(conn, current_user, updated[0])
 

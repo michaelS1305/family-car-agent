@@ -3,13 +3,29 @@ import copy
 import unittest
 from datetime import date, datetime, timezone
 from agent_response import (render, day, interval, duration, choice_label, choice_question,
-                            decision_text, COMPLETIONS, EVENTS, CATEGORIES)
+                            decision_text, vehicle_choice_text, COMPLETIONS, EVENTS, CATEGORIES)
 from agent_proposals import presentation_text
 
 REF = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
 
 
 class AgentResponseTests(unittest.TestCase):
+    def test_vehicle_choices_identify_active_not_available_cars(self):
+        choices=[{'handle':'private-1','label':'יונדאי · מספר רישוי 1234567'},
+                 {'handle':'private-2','label':'יונדאי · מספר רישוי 7654321'}]
+        text=vehicle_choice_text(choices,missing=True)
+        self.assertIn('לא מצאתי',text)
+        self.assertIn('1. יונדאי · מספר רישוי 1234567',text)
+        self.assertIn('2. יונדאי · מספר רישוי 7654321',text)
+        self.assertNotIn('private',text);self.assertNotIn('פנוי',text)
+        self.assertIn('להעביר את ההזמנה',vehicle_choice_text(choices,replacement=True))
+        self.assertIn('השתנתה',vehicle_choice_text(choices,changed=True))
+
+    def test_empty_vehicle_choices_do_not_ask_to_choose(self):
+        text=vehicle_choice_text([],missing=True)
+        self.assertIn('אין כרגע רכבים פעילים',text)
+        self.assertNotIn('?',text);self.assertNotIn('1.',text)
+
     def test_dates_keep_wall_time_and_convert_aware_instants(self):
         self.assertEqual(day(date(2026, 12, 5), REF), 'יום שבת, 05/12')
         self.assertIn('2031', day('2031-01-06', REF))
@@ -34,7 +50,7 @@ class AgentResponseTests(unittest.TestCase):
     def test_vehicle_identifying_details_preserved(self):
         text = render('vehicles', {'items': [{'display_name': 'רכב בדיקה', 'status': 'in_use',
             'current_driver': 'דנה', 'manufacturer': 'יצרן', 'model': 'דגם', 'license_plate': '1234567'}]}, REF)
-        for part in ('רכב בדיקה', 'דנה', 'יצרן', 'דגם', '1234567'): self.assertIn(part, text)
+        for part in ('רכב בדיקה', 'דנה', 'יצרן', 'דגם', '12-345-67'): self.assertIn(part, text)
 
     def test_single_multiple_and_empty(self):
         row = {'display_name': 'יונדאי', 'status': 'available'}

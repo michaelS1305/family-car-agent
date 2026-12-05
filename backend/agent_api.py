@@ -16,7 +16,7 @@ def enabled(): return os.getenv('SMART_AGENT_ENABLED','false').lower()=='true'
 def capabilities(response: Response,user=Depends(get_current_user)):
     response.headers['Cache-Control']='no-store'
     return {'protocol':PROTOCOL,'enabled':enabled(),'confirmation':'structured_user_decision',
-            'proposal_ttl_seconds':600,'max_active_proposals':1}
+            'proposal_ttl_seconds':600,'max_active_proposals':1, **recovery_capabilities()}
 
 
 @router.get('/proposals')
@@ -49,7 +49,7 @@ def decision(body:Decision,response:Response,user=Depends(get_current_user)):
                               _log_chat_processing_failure)
     response.headers['Cache-Control']='no-store'
     token=str(uuid4())
-    canonical=encoded(body.model_dump(mode='json'))
+    canonical=encoded(body.model_dump(mode='json',exclude={'started_at','recovery_protocol'}))
     # A disabled feature must still acknowledge previously committed requests.
     if not enabled():
         with pool.connection() as conn:
@@ -61,7 +61,8 @@ def decision(body:Decision,response:Response,user=Depends(get_current_user)):
         raise HTTPException(503,detail={'code':'AGENT_PROTOCOL_UNAVAILABLE'})
     try:
         claim=_claim_request(user,body.request_id,canonical,token,
-                             display_message='אישור הפעולה' if body.decision=='approve' else 'ביטול ההצעה')
+                             display_message='אישור הפעולה' if body.decision=='approve' else 'ביטול ההצעה',
+                             started_at=body.started_at,recovery_protocol=body.recovery_protocol)
         if claim['outcome']=='completed': return claim['response']
         if claim['outcome']=='processing':
             raise ChatError(409,'CHAT_IN_PROGRESS','הבקשה עדיין בעיבוד.',2)
@@ -106,3 +107,45 @@ def decision(body:Decision,response:Response,user=Depends(get_current_user)):
 def _check_deadline(conn,chat_id):
     from chat_service import _check_finalization_deadline
     _check_finalization_deadline(conn,chat_id)
+
+
+def recovery_capabilities():
+    from datetime import datetime, timezone
+    from chat_recovery import enabled, PROTOCOL as RECOVERY
+    return {'recovery_protocol': RECOVERY if enabled() else None,
+            'server_time':datetime.now(timezone.utc).isoformat()}
+
+@router.get('/history')
+def weekly_history(response:Response,before:str|None=None,user=Depends(get_current_user)):
+    from database import pool
+    from chat_recovery import enabled, history
+    from chat_service import ChatError
+    response.headers['Cache-Control']='no-store'
+    if not enabled(): raise HTTPException(503,detail={'code':'CHAT_PROTOCOL_UNAVAILABLE'})
+    try: return history(pool,user,before)
+    except ChatError as e: raise HTTPException(e.status_code,detail=e.detail()) from None
+    except ProposalError as e: raise HTTPException(e.status,detail={"code":e.code}) from None
+
+@router.post('/requests/{request_id}/status')
+def request_status(request_id:UUID,response:Response,user=Depends(get_current_user)):
+    from database import pool
+    from chat_recovery import enabled, inspect_request
+    from chat_service import ChatError
+    response.headers['Cache-Control']='no-store'
+    if not enabled(): raise HTTPException(503,detail={'code':'CHAT_PROTOCOL_UNAVAILABLE'})
+    try: return inspect_request(pool,user,request_id)
+    except ChatError as e: raise HTTPException(e.status_code,detail=e.detail()) from None
+    except ProposalError as e: raise HTTPException(e.status,detail={"code":e.code}) from None
+
+
+@router.get('/usage')
+def usage_status(response:Response,user=Depends(get_current_user)):
+    from database import pool
+    from ai_budget import quota_status,BudgetUnavailable
+    from environment import EnvironmentUnavailable
+    response.headers['Cache-Control']='no-store'
+    try: return quota_status(pool,user)
+    except (BudgetUnavailable,EnvironmentUnavailable):
+        raise HTTPException(503,detail={'code':'AI_USAGE_UNAVAILABLE'}) from None
+    except ProposalError as error:
+        raise HTTPException(error.status,detail={'code':error.code}) from None

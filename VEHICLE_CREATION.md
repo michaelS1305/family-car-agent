@@ -1,5 +1,67 @@
 # Vehicle/device creation bounds (MC-SEC-002)
 
+## Israeli license plates — local implementation, deployment pending
+
+The current `/api/vehicles` create/edit paths require 7 or 8 ASCII digits.
+ASCII spaces and `-` are accepted at the API boundary and removed; other
+characters and more than 8 digits are rejected, never truncated. Leading zeroes
+survive. Clients send strings, and display `12-345-67` / `123-45-678` without
+changing the underlying value. Keyboard input supports incomplete drafts but
+cannot submit them. Existing clients sending valid formatted plates remain
+compatible; new requests missing metadata no longer create vehicles.
+
+`2026120401_vehicle_license_plates.sql` performs no data cleanup. Under an
+exclusive table lock it rejects NULL/noncanonical plates or duplicate active
+plates, then adds NOT NULL, the format CHECK, and the global partial unique
+index `vehicles_active_license_plate_key WHERE retired_at IS NULL`. Retired
+duplicates remain valid. ACLs, RLS, existing FKs and fingerprints are unchanged.
+
+Only that index's UniqueViolation maps to HTTP 409
+`VEHICLE_LICENSE_PLATE_IN_USE`, after transaction/savepoint rollback. No foreign
+family information is returned. HTTP 422 `INVALID_VEHICLE_LICENSE_PLATE` handles
+invalid plate syntax. Mobile clients offer the existing contact page for a
+plate conflict and allow correction after these definitive rejections; uncertain
+failures preserve existing retry/review safeguards.
+
+New creation fingerprints use domain `vehicle-metadata-v2` and the canonical
+plate. Replays accept either the existing exact legacy digest or the new
+canonical digest, with original creator checks unchanged. Legacy fingerprints
+are never recalculated from mutable current metadata. An unprovable legacy
+representation change conflicts. Recovery precedes availability checks, so a
+retry of a retired vehicle never creates another vehicle or claims its plate.
+
+Retirement releases the plate atomically; rollback does not release it. Active
+use still blocks retirement. User deletion alone does not release family
+plates; creator deletion transfers management when another member remains.
+Last-member family deletion cascades vehicles and releases their plates.
+There is no reactivation endpoint. A direct future reactivation is still subject
+to the unique index. Reuse always creates a new vehicle_ref, never transfers
+events, reservations, maintenance, device bindings or push history.
+
+### Coordinated deployment
+
+1. Re-run read-only plate preflight on the actual target database; back up before
+   the approved maintenance window. Do not infer live state from local tests.
+2. Drain/stop old Backend writers, including old instances. Apply the unmodified
+   migration; a preflight, lock or constraint error rolls back the transaction.
+3. Deploy the matching Backend before reopening writes. Verify canonical writes,
+   conflict mapping, same-request replay and family isolation with approved tests.
+4. Release Android/iOS after device acceptance. Older clients may show raw digits
+   and generic errors; they can still submit valid plates with ASCII separators.
+5. Rollback must retain a compatible Backend: old code cannot safely write
+   formatted/missing plates under the new constraints and cannot recognize v2
+   fingerprints. Do not drop uniqueness or rewrite history as an automatic rollback.
+
+No migration is run against live databases by local tests. The dedicated exact
+migration test requires a fresh local PostgreSQL 17 database named
+`plate_migration_test`; lifecycle tests use isolated schemas in `test_gemini`.
+Test URLs and synthetic credentials stay outside tracked files. Physical iOS and
+Android keyboard/paste/accessibility acceptance and full Xcode validation remain
+release requirements; Linux Swift checks do not establish UIKit runtime behavior.
+
+The sections below describe the original creation-bounds foundation; its lock,
+quota and identity rules remain in force.
+
 Internal-only services; no public endpoint, native ingestion activation, Android
 or frontend integration. Clients must generate a UUID4 once per logical action
 and pass `request_id` to `create_vehicle` / `register_device`. No key means a

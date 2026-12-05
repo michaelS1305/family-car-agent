@@ -1,6 +1,7 @@
 """Hebrew presentation of authoritative results; never interprets or changes data."""
 from datetime import date, datetime
 from agent_time import ZONE, display_day
+from license_plates import display as display_plate
 
 EVENTS = {'take': 'לקיחת רכב', 'return': 'החזרת רכב', 'handover': 'העברת רכב',
           'vehicle_switch': 'מעבר לרכב אחר', 'current_state_reconciliation': 'עדכון מצב ההחזקה'}
@@ -74,6 +75,15 @@ def choice_question(action):
             'complete_maintenance': 'איזה טיפול בוצע?'}[action]
 
 
+def vehicle_choice_text(choices, *, missing=False, replacement=False, changed=False):
+    if not choices:
+        return 'אין כרגע רכבים פעילים במשפחה, ולכן אין רכב שאפשר לבחור עבור הבקשה.'
+    prefix = ('רשימת הרכבים השתנתה. יש לבחור שוב מהרשימה המעודכנת.\n' if changed else
+              'לא מצאתי את הרכב המבוקש בין רכבי המשפחה הפעילים.\n' if missing else '')
+    question = 'לאיזה רכב תרצה להעביר את ההזמנה?' if replacement else 'לאיזה רכב התכוונת?'
+    return prefix + question + '\n' + '\n'.join(f'{i}. {item["label"]}' for i, item in enumerate(choices, 1))
+
+
 def decision_text(state, success, presentation):
     if state == 'completed':
         return (presentation.get('completion_text') or 'הפעולה הושלמה.') if success else 'הפעולה כבר בוצעה. לא בוצע שינוי נוסף.'
@@ -88,7 +98,7 @@ def _row(action, row, reference):
         text = f"{row.get('display_name') or 'רכב ללא שם'} — {STATUSES.get(row.get('status'), 'המצב אינו ידוע')}"
         if row.get('current_driver'): text += f"; אצל {row['current_driver']}"
         details = [str(row[k]) for k in ('manufacturer', 'model') if row.get(k)]
-        if row.get('license_plate'): details.append('מספר רישוי ' + str(row['license_plate']))
+        if row.get('license_plate'): details.append('מספר רישוי ' + display_plate(row['license_plate']))
         if row.get('category'): details.append(CATEGORIES.get(row['category'], 'סוג רכב לא ידוע'))
         return text + ('\n' + ' · '.join(details) if details else '')
     if action == 'reservations':

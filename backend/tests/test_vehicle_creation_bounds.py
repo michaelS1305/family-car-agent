@@ -38,10 +38,12 @@ class CreationPostgresTests(unittest.TestCase):
     delete = fixtures.LifecyclePostgresTests.delete
     call = fixtures.LifecyclePostgresTests.call
     event = fixtures.LifecyclePostgresTests.event
+    payload = fixtures.LifecyclePostgresTests.payload
 
     def create(self, key=None, name='Car', user=None):
         with self.connection() as conn:
-            return lifecycle.create_vehicle(conn, user or self.current, {'display_name': name}, request_id=key or uuid4())
+            key = key or uuid4()
+            return lifecycle.create_vehicle(conn, user or self.current, self.payload(name, key), request_id=key)
 
     def register(self, key=None, platform='ios', user=None):
         with self.connection() as conn:
@@ -61,9 +63,9 @@ class CreationPostgresTests(unittest.TestCase):
         self.assertEqual(self.create(key), first)
         self.expect('CREATION_IDEMPOTENCY_CONFLICT', lambda: self.create(key, 'Different'))
         self.expect('CREATION_IDEMPOTENCY_CONFLICT', lambda: self.create(key, user=self.peer))
-        self.query("INSERT INTO vehicle_manufacturers(id,name_he) VALUES(1,'Maker')")
+        self.query("INSERT INTO vehicle_manufacturers(id,name_he) VALUES(1,'Maker') ON CONFLICT(id) DO NOTHING")
         self.call(lifecycle.update_vehicle, first.vehicle_ref, dict(
-            display_name='Renamed', category='sedan', manufacturer_id=1, model='Model', license_plate='ABC'))
+            display_name='Renamed', category='sedan', manufacturer_id=1, model='Model', license_plate='12345678'))
         retired = self.call(lifecycle.retire_vehicle, first.vehicle_ref)
         self.assertEqual(self.create(key), retired)
         self.create()

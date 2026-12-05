@@ -130,12 +130,17 @@ def _valid_completed_action(row):
     )
 
 
-def _claim_request(current_user, request_id, message, lease_token, *, display_message=None):
+def _claim_request(current_user, request_id, message, lease_token, *, display_message=None, started_at=None, recovery_protocol=None):
     with pool.connection() as conn:
         require_user(conn, current_user.user_id)
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s, %s)",
                          (1178686275, current_user.user_id))
+            from chat_recovery import enabled as recovery_enabled, admission
+            if recovery_enabled():
+                settled = admission(conn, current_user, request_id, message, started_at, recovery_protocol)
+                if settled is not None:
+                    return {"outcome": "completed", "response": settled}
             existing = conn.execute(
                 """SELECT id, family_id, original_message, status, final_response,
                           error_http_status, error_payload,
@@ -212,6 +217,8 @@ def _claim_request(current_user, request_id, message, lease_token, *, display_me
                 raise ChatError(429, "CHAT_RATE_LIMITED", "נשלחו הרבה הודעות. נסו שוב בעוד דקה.", 60)
             if _active_attempts(conn, current_user.user_id) >= 2:
                 raise ChatError(429, "CHAT_CONCURRENCY_LIMITED", "יש הודעות שעדיין בעיבוד. נסו שוב בעוד רגע.", 5)
+            if recovery_enabled():
+                conn.execute("SELECT set_config('fca.chat_started_at',%s,true)", (started_at or '',))
             created = conn.execute(
                 """INSERT INTO chat_requests
                    (request_id, user_id, family_id, status, original_message, lease_token,
@@ -251,7 +258,7 @@ def _check_attempt_on_connection(conn, chat_request_id, lease_token):
     if not conn.execute(
         """SELECT id FROM chat_requests WHERE id = %s AND lease_token = %s
            AND status = 'processing'
-           AND lease_expires_at - INTERVAL '45 seconds' > clock_timestamp()""",
+           AND lease_expires_at - INTERVAL '45 seconds' > clock_timestamp() FOR SHARE""",
         (chat_request_id, lease_token),
     ).fetchone():
         raise ChatLeaseLostError()
@@ -260,7 +267,7 @@ def _check_attempt_on_connection(conn, chat_request_id, lease_token):
 def _check_finalization_deadline(conn, chat_request_id):
     if not conn.execute(
         """SELECT id FROM chat_requests WHERE id = %s
-           AND lease_expires_at - INTERVAL '45 seconds' > clock_timestamp()""",
+           AND lease_expires_at - INTERVAL '45 seconds' > clock_timestamp() FOR SHARE""",
         (chat_request_id,),
     ).fetchone():
         raise ChatLeaseLostError()
@@ -309,6 +316,9 @@ def _load_model_history(current_user, limit=MODEL_HISTORY_LIMIT):
 
 
 def get_chat_history(current_user, limit=CHAT_HISTORY_LIMIT):
+    from chat_recovery import enabled, history
+    if enabled():
+        return history(pool,current_user,limit=limit)["messages"]
     safe_limit = min(max(int(limit), 1), 50)
     with pool.connection() as conn:
         rows = conn.execute(
@@ -514,7 +524,7 @@ def _finalize_completed_action(
         ) from error
 
 
-def process_chat_message(request_id, message, current_user: CurrentUser, *, agent_protocol=None):
+def process_chat_message(request_id, message, current_user: CurrentUser, *, agent_protocol=None, started_at=None, recovery_protocol=None):
     event('request','started',request_id=request_id)
     if current_user.family_id is None:
         raise ChatError(403, "FAMILY_REQUIRED", "המשתמש אינו משויך למשפחה.")
@@ -530,7 +540,7 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
     started = time.monotonic()
     lease_token = str(uuid4())
     try:
-        claim = _claim_request(current_user, request_id, message, lease_token)
+        claim = _claim_request(current_user, request_id, message, lease_token, started_at=started_at, recovery_protocol=recovery_protocol)
     except Exception as error:
         _log_chat_processing_failure(error, "claim", request_id)
         raise

@@ -84,7 +84,7 @@ class VehicleMetadataTests(unittest.TestCase):
         self.parent = CurrentUser(8, 'Parent', 11, auth_user_id='parent')
         self.other = CurrentUser(9, 'Other', 22, auth_user_id='other')
         self.full = dict(display_name=' רכב ', category='hatchback', manufacturer_id=1,
-                         model=' דגם ', license_plate=' 12-ABC ')
+                         model=' דגם ', license_plate=' 12-345-67 ')
         bounded = patch.object(lifecycle, '_bounded_connection', side_effect=lambda conn: nullcontext(conn))
         read_bounded = patch.object(api, '_bounded_connection', side_effect=lambda conn: nullcontext(conn))
         gate = patch.object(lifecycle, 'require_auth')
@@ -100,7 +100,7 @@ class VehicleMetadataTests(unittest.TestCase):
 
     def create(self, payload=None, key=None, user=None):
         return lifecycle.create_vehicle(self.conn, user or self.user,
-                                        payload or {'display_name': 'Old'}, request_id=key or uuid4())
+                                        payload or self.full, request_id=key or uuid4())
 
     def assert_error(self, code, action):
         with self.assertRaises(VehicleIdentityError) as caught:
@@ -109,9 +109,10 @@ class VehicleMetadataTests(unittest.TestCase):
 
     def test_legacy_nulls_replay_and_original_digest(self):
         key = uuid4()
-        first = self.create(key=key)
+        self.conn.rows[(11, key)] = ([1, uuid4(), 'Old', None, self.conn.clock, None, None, None, None, None], policy.fingerprint('Old'), 7)
+        first = self.create({'display_name': 'Old'}, key=key)
         self.assertEqual(self.conn.rows[(11, key)][1], policy.fingerprint('Old'))
-        self.assertEqual(self.create(key=key), first)
+        self.assertEqual(self.create({'display_name': 'Old'}, key=key), first)
         nulls = dict(display_name='Old', category=None, manufacturer_id=None, model=None, license_plate=None)
         self.assertEqual(self.create(nulls, key), first)
         self.assertEqual(len(self.conn.rows), 1)
@@ -126,7 +127,7 @@ class VehicleMetadataTests(unittest.TestCase):
                 vehicle = self.create({**self.full, 'category': category})
                 self.assertEqual(vehicle.category, category)
                 for field in ('display_name', 'model', 'license_plate'):
-                    self.assertEqual(getattr(vehicle, field), self.full[field])
+                    self.assertEqual(getattr(vehicle, field), '1234567' if field == 'license_plate' else self.full[field])
                 self.assertEqual(vehicle.manufacturer_name_he, 'יצרן')
 
     def test_full_replay_after_deactivation_and_retirement(self):
@@ -204,7 +205,7 @@ class VehicleMetadataTests(unittest.TestCase):
         key = str(uuid4())
         response = self.client.post('/api/vehicles', json={**self.full, 'request_id': key})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()['license_plate'], self.full['license_plate'])
+        self.assertEqual(response.json()['license_plate'], '1234567')
         self.assertEqual(self.client.post('/api/vehicles', json={**self.full, 'request_id': key}).json(), response.json())
         self.user = self.parent
         denied = self.client.post('/api/vehicles', json={'display_name': 'Old', 'request_id': str(uuid4())})

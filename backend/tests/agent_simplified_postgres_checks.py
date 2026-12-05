@@ -4,6 +4,80 @@ from uuid import uuid4
 from unittest.mock import Mock,patch
 
 class SimplifiedRuntimeChecks:
+    def test_missing_vehicle_all_business_paths_offer_family_choices(self):
+        actions=('vehicles','reservations','maintenance','availability','history','statistics','latest_event',
+                 'create_reservation','update_reservation','cancel_reservation','create_maintenance',
+                 'update_maintenance','delete_maintenance','complete_maintenance')
+        self.conn.execute("UPDATE vehicles SET license_plate='1234567' WHERE vehicle_ref=%s",(self.vehicle,))
+        for action in actions:
+            with self.subTest(action=action):
+                result=self.turn(action,{'vehicle':str(uuid4())})
+                self.assertEqual(result['code'],'MISSING_VEHICLE')
+                self.assertIn('לא מצאתי',result['text'])
+                self.assertIn('1. Synthetic car · מספר רישוי 12-345-67',result['text'])
+                self.assertNotIn(str(self.vehicle),result['text'])
+                self.assertNotIn('פנוי',result['text'])
+                self.assertEqual(self.task()['vehicle_choice']['options'][0]['handle'],str(self.vehicle))
+                self.assertEqual(self.last_tools.proposals,[])
+
+    def test_vehicle_choice_preserves_read_filters_and_null_cannot_broaden_scope(self):
+        original={'vehicle':str(uuid4()),'from_date':{'date':'2031-01-06'},'to_date':{'date':'2031-01-07'},'member':'self'}
+        self.turn('history',original)
+        self.assertEqual(self.turn('history',{'context':'continue','vehicle':None})['code'],'MISSING_VEHICLE')
+        self.assertEqual(self.task()['fields']['from_date'],original['from_date'])
+        result=self.turn('history',{'context':'continue','vehicle':str(self.vehicle)})
+        self.assertEqual(result['code'],'READ_RESULT')
+        self.assertEqual(self.last_tools.proposals,[])
+
+    def test_vehicle_offer_changes_require_reselection_and_preserve_details(self):
+        self.turn('create_maintenance',{'vehicle':str(uuid4()),'description':'preserve description','date':{'date':'2031-01-07'}})
+        offered=self.last_tools.prompt_context()['task']['vehicle_choice']
+        self.assertEqual(offered,self.task()['vehicle_choice'])
+        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Second synthetic')",(self.family,))
+        result=self.turn('create_maintenance',{'context':'continue','vehicle':str(self.vehicle)})
+        self.assertEqual(result['code'],'MISSING_VEHICLE');self.assertIn('השתנתה',result['text'])
+        self.assertIn('2. Second synthetic',result['text'])
+        result=self.turn('create_maintenance',{'context':'continue','vehicle':str(self.vehicle)})
+        self.assertEqual(result['code'],'PROPOSAL_PERSISTED')
+        self.assertEqual(self.last_tools.proposals[0]['presentation']['details']['description'],'preserve description')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM vehicle_maintenance WHERE created_by_user_id=%s',(self.uid,)).fetchone()[0],0)
+
+    def test_vehicle_choice_empty_retired_and_foreign_are_not_exposed(self):
+        other=self.conn.execute("INSERT INTO families(name) VALUES('Foreign') RETURNING id").fetchone()[0]
+        foreign=self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Private foreign car') RETURNING vehicle_ref",(other,)).fetchone()[0]
+        result=self.turn('vehicles',{'vehicle':str(foreign)})
+        self.assertNotIn('Private foreign',result['text']);self.assertIn('Synthetic car',result['text'])
+        self.conn.execute('UPDATE vehicles SET retired_at=now() WHERE vehicle_ref=%s',(self.vehicle,))
+        result=self.turn('vehicles',{'context':'continue','vehicle':str(self.vehicle)})
+        self.assertIn('אין כרגע רכבים פעילים',result['text'])
+        self.assertEqual(self.task()['vehicle_choice']['options'],[])
+        result=self.turn('create_maintenance',{})
+        self.assertIn('אין כרגע רכבים פעילים',result['text'])
+
+    def test_replacement_vehicle_choice_retains_original_record(self):
+        self.seed_target()
+        self.turn('update_reservation',{'replacement_vehicle':str(uuid4()),'start_time':'13:00','end_time':'15:00'})
+        candidate=self.task()['candidates'][0]['handle']
+        result=self.turn('update_reservation',{'context':'continue','candidate':candidate})
+        self.assertEqual(result['code'],'MISSING_VEHICLE')
+        self.assertIn('להעביר את ההזמנה',result['text'])
+        self.assertEqual(self.task()['fields']['candidate'],candidate)
+        result=self.turn('update_reservation',{'context':'continue','replacement_vehicle':str(self.vehicle)})
+        self.assertEqual(result['code'],'PROPOSAL_PERSISTED')
+        self.assertIn('13:00',self.last_tools.proposals[0]['presentation']['details']['start_time'])
+
+    def test_vehicle_question_keeps_fields_and_offers_choices(self):
+        self.turn('create_maintenance',{'vehicle':str(uuid4()),'description':'keep','question':'איזה רכב?'})
+        task=self.task()
+        self.assertEqual(task['fields']['description'],'keep')
+        self.assertEqual(task['vehicle_choice']['field'],'vehicle')
+        result=self.turn('create_maintenance',{'context':'continue','vehicle':str(self.vehicle)})
+        self.assertEqual(result['code'],'MISSING_DATE')
+        self.assertEqual(self.task()['fields']['description'],'keep')
+        # A new independent read must not inherit the pending vehicle choice.
+        self.turn('maintenance',{'vehicle':str(uuid4())})
+        self.assertEqual(self.turn('vehicles',{})['code'],'READ_RESULT')
+
     def test_hebrew_presentation_preserves_selection_and_proposal_boundary(self):
         ref=self.seed_target(True)
         result=self.turn('update_maintenance',{'description':'תיאור חדש'})

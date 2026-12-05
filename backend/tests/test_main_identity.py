@@ -683,6 +683,7 @@ class ChatRouteTests(unittest.TestCase):
         request = types.SimpleNamespace(
             request_id="request-id",
             agent_protocol=None,
+            started_at=None, recovery_protocol=None,
             message="מי עם הרכב?",
             user_id=999,
             family_id=888,

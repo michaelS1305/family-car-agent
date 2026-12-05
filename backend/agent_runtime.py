@@ -8,7 +8,8 @@ from agent_contracts import ACTIONS
 from agent_proposals import scope,prepare,ProposalError,encoded
 from agent_time import ZONE,resolve_date,wall_instant,parse_clock,TemporalClarification,display_day
 import agent_reads
-from agent_response import choice_label, choice_question
+from agent_response import choice_label, choice_question, vehicle_choice_text
+from license_plates import display as display_plate
 SUPPORT='אפשר למצוא מדריכים ועזרה במרכז התמיכה: https://familycaragent.com/support'
 MUTATIONS=frozenset(ACTIONS)
 EXISTING=MUTATIONS-{'create_reservation','create_maintenance'}
@@ -32,6 +33,7 @@ class AgentTools:
         public_task={k:v for k,v in task.items() if k in ('action','fields')} if task else None
         if task and task.get('read'):public_task['read_state']={'action':task['read']['action'],'has_more':True}
         if task and task.get('candidates'):public_task['candidates']=[{'handle':x['handle'],'label':x['label']} for x in task['candidates']]
+        if task and task.get('vehicle_choice'):public_task['vehicle_choice']=task['vehicle_choice']
         return {'local_date':local.date().isoformat(),'local_time':local.strftime('%H:%M'),'weekday':local.weekday(),'weekday_name':display_day(local.date()),'timezone':'Asia/Jerusalem',
                 'vehicles':[{'handle':str(ref),'name':name} for ref,name in cars],
                 'members':[{'handle':'self' if uid==self.user.user_id else str(ref),'name':name} for ref,name,uid in members],
@@ -81,7 +83,14 @@ class AgentTools:
                 task=old if same else self._new_task(name,merged);task['fields']=merged
                 if same and any(k in fields and fields[k]!=previous.get(k) for k in ('vehicle','target_date')):
                     task.pop('candidates',None);merged.pop('candidate',None)
-                if q.question and name not in ('support','unsupported','capabilities'):self._save(conn,task);return {'code':'CLARIFICATION','text':q.question}
+                if q.question and name not in ('support','unsupported','capabilities'):
+                    result=None
+                    if 'vehicle' in MODELS[name].model_fields:
+                        result=self._vehicle_clarification(conn,merged,task,required=name in MUTATIONS or name=='maintenance')
+                        if result is None and name=='update_reservation' and merged.get('replacement_vehicle') is not None:
+                            result=self._vehicle_clarification(conn,merged,task,field='replacement_vehicle')
+                    self._save(conn,task)
+                    return result or {'code':'CLARIFICATION','text':q.question}
                 try:result=self._run(conn,name,merged,task,fields)
                 except ReservationValidationError as error:
                     result={'code':error.code,'text':str(error)}
@@ -103,12 +112,33 @@ class AgentTools:
                 self.outcomes.append((name,result))
                 return result
             error.chat_tool=name;error.chat_failure_category=category(error);error.chat_failure_reason=failure_reason(error);raise
-    def _vehicle(self,conn,handle,sole=False):
-        rows=conn.execute('SELECT vehicle_ref,display_name FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 66',(self.user.family_id,)).fetchall()
+    def _vehicle_rows(self,conn):
+        rows=conn.execute('SELECT vehicle_ref,display_name,license_plate FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 66',(self.user.family_id,)).fetchall()
         if len(rows)>64:raise ProposalError('COMPLETE_DATASET_LIMIT_EXCEEDED')
+        return rows
+    def _vehicle(self,conn,handle,sole=False):
+        rows=self._vehicle_rows(conn)
         if handle is None:return rows[0] if sole and len(rows)==1 else None
         matches=[r for r in rows if str(r[0])==handle]
         return matches[0] if len(matches)==1 else None
+    def _vehicle_clarification(self,conn,fields,task,*,field='vehicle',required=False):
+        rows=self._vehicle_rows(conn)
+        choices=[{'handle':str(ref),'label':(name or 'רכב ללא שם')+(' · מספר רישוי '+display_plate(plate) if plate else '')} for ref,name,plate in rows]
+        pending=task.get('vehicle_choice')
+        pending=pending if pending and pending['field']==field else None
+        handle=fields.get(field)
+        changed=bool(pending and pending['options']!=choices)
+        valid=any(x['handle']==handle for x in choices)
+        # A pending explicit choice cannot silently become an all-vehicle read or a sole-vehicle default.
+        if not changed and (valid or (pending is None and handle is None and (not required or len(rows)==1))):
+            if pending:task.pop('vehicle_choice',None)
+            return None
+        task['vehicle_choice']={'field':field,'options':choices}
+        task.pop('read',None)
+        if field=='vehicle':
+            task.pop('candidates',None);fields.pop('candidate',None)
+        return {'code':'MISSING_VEHICLE','text':vehicle_choice_text(choices,missing=handle is not None and not valid,
+                replacement=field=='replacement_vehicle',changed=changed)}
     def _run(self,conn,name,f,task,incoming):
         for key,value in f.items():
             if key.endswith('date') and isinstance(value,dict) and value.get('anchor')!='selected':resolve_date(value,self.reference)
@@ -120,8 +150,9 @@ class AgentTools:
         if name not in MUTATIONS:return self._read(conn,name,f,task)
         if 'reservation' in name and f.get('owner') not in (None,'self'):
             return {'retain':False,'code':'OWNERSHIP_DENIED','text':'אפשר לשנות רק הזמנות אישיות שלך.'}
+        clarification=self._vehicle_clarification(conn,f,task,required=True)
+        if clarification:return clarification
         vehicle=self._vehicle(conn,f.get('vehicle'),sole=True)
-        if not vehicle:return {'code':'MISSING_VEHICLE','text':'באיזה רכב מדובר?'}
         f['vehicle']=str(vehicle[0]);old=None
         if name in EXISTING:
             if name.endswith('reservation'):
@@ -171,9 +202,10 @@ class AgentTools:
             last=resolve_date(f['end_date'],self.reference,original_end.date() if old else None) if f.get('end_date') else day+((original_end.date()-original.date()) if old else timedelta())
             low,high=wall_instant(day,start),wall_instant(last,end)
             if low>=high:raise TemporalClarification('INVALID_INTERVAL')
-            if f.get('replacement_vehicle'):
+            if f.get('replacement_vehicle') is not None or task.get('vehicle_choice',{}).get('field')=='replacement_vehicle':
+                clarification=self._vehicle_clarification(conn,f,task,field='replacement_vehicle')
+                if clarification:return clarification
                 replacement=self._vehicle(conn,f['replacement_vehicle'])
-                if not replacement:return {'code':'MISSING_VEHICLE','text':'בחרו רכב חלופי זמין.'}
                 data['vehicle_ref']=str(replacement[0])
             check={'vehicle_ref':data['vehicle_ref'],'interval':{'start':low,'end':high}}
             if old:check['exclude_reservation_ref']=str(old[0])
@@ -191,10 +223,12 @@ class AgentTools:
         else:
             if name=='reservations' and (f.get('from_date') is not None or f.get('to_date') is not None) and f.get('period','upcoming')!='range':
                 return {'code':'RESERVATION_FILTER_CONFLICT','text':'להציג הזמנות בטווח התאריכים שציינת, הזמנות קרובות או הזמנות מהעבר?'}
-            args={};car=self._vehicle(conn,f.get('vehicle'),sole=name=='maintenance')
-            if f.get('vehicle') and not car:return {'code':'MISSING_VEHICLE','text':'בחרו רכב מהרשימה.'}
+            args={}
+            if 'vehicle' in MODELS[name].model_fields:
+                clarification=self._vehicle_clarification(conn,f,task,required=name=='maintenance')
+                if clarification:return clarification
+            car=self._vehicle(conn,f.get('vehicle'),sole=name=='maintenance')
             if car:args['vehicle_ref']=str(car[0])
-            if name=='maintenance' and not car:return {'code':'MISSING_VEHICLE','text':'באיזה רכב מדובר?'}
             member=f.get('member')
             if member:
                 rows=conn.execute('SELECT member_public_id,id FROM users WHERE family_id=%s',(self.user.family_id,)).fetchall()

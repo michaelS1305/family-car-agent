@@ -413,6 +413,7 @@ def chat(
             request.message,
             current_user,
             **({"agent_protocol": request.agent_protocol} if request.agent_protocol else {}),
+            **({"started_at":request.started_at,"recovery_protocol":request.recovery_protocol} if request.recovery_protocol or request.started_at else {}),
         )
     except ChatError as error:
         _raise_chat_error(error)

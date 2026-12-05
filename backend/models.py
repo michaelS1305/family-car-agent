@@ -275,6 +275,8 @@ class ChatRequest(BaseModel):
     request_id: UUID
     message: str
     agent_protocol: str | None = None
+    started_at: str | None = None
+    recovery_protocol: str | None = None
 
     @field_validator("agent_protocol")
     @classmethod

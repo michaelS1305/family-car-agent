@@ -17,6 +17,8 @@ class Decision(Contract):
     revision: int = Field(strict=True, ge=1)
     decision: Literal['approve', 'cancel']
     protocol: Literal['agent-proposals-v1']
+    started_at: str | None = None
+    recovery_protocol: str | None = None
 
 class Page(Contract):
     limit: int = Field(default=50, strict=True, ge=1, le=50)
