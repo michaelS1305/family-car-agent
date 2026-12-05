@@ -165,7 +165,9 @@ enum VehicleDetailsSheet: String, Identifiable { case edit, maintenance, retire,
             } catch {
                 guard self.valid(version) else { return }
                 self.busy = false; self.requiresReview = true; self.deleteConfirmation = false
-                if case AuthFailure.rejected(403, _) = error { self.operationError = "אין הרשאה לביצוע הפעולה" }
+                if let message = LicensePlate.error(error) {
+                    self.requiresReview = false; self.operationError = message
+                } else if case AuthFailure.rejected(403, _) = error { self.operationError = "אין הרשאה לביצוע הפעולה" }
                 else if case .retire = operation, case AuthFailure.rejected(409, _) = error {
                     self.operationError = "לא ניתן להוציא את הרכב משימוש כעת. ייתכן שהוא בשימוש."
                 } else { self.operationError = "לא ניתן לאשר שהשינוי נשמר. רעננו ובדקו את נתוני הרכב והטיפולים לפני פעולה נוספת." }

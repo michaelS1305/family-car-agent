@@ -35,7 +35,7 @@ struct AuthenticatedAppShell: View {
                     .allowsHitTesting(chat.mode == .chat)
                     .accessibilityHidden(chat.mode != .chat)
                 if chat.mode == .dashboard {
-                    DashboardScreen(name: entry.me?.name ?? "", busy: entry.busy,
+                    DashboardScreen(name: entry.me?.name ?? "", busy: entry.busy, quota:chat.quota, quotaStale:chat.quotaStale, quotaLoading:chat.quotaLoading,
                                     open: { navigation.open($0) }, logout: entry.logout)
                 }
             }
@@ -81,7 +81,7 @@ struct AuthenticatedAppShell: View {
         }
         .overlay { if errors.isPresented { AppErrorDialog(presentation: errors) } }
         .onChange(of: chat.historyError) { _, _ in presentHistoryError() }
-        .onChange(of: chat.mode) { _, _ in errors.reset() }
+        .onChange(of: chat.mode) { _, _ in errors.reset();chat.refreshQuota() }
         .task {
             navigation.synchronize(entry.chatIdentity); chat.enter()
             firstVehicleSetup.activate(entry.chatIdentity)
@@ -99,6 +99,7 @@ struct AuthenticatedAppShell: View {
             errors.reset()
             if previous.contains(.vehicles) && !path.contains(.vehicles) { vehicles.stop() }
             if !path.contains(.vehicles) { navigation.vehicleHelpPresented = false }
+            if navigation.isRoot { chat.refreshQuota() }
             if navigation.isRoot && firstVehicleSetup.needsCheck(entry.chatIdentity) { vehicles.start() }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notification in

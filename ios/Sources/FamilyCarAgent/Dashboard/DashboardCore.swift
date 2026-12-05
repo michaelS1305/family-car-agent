@@ -26,21 +26,22 @@ enum DashboardDestination: String, CaseIterable, Hashable {
 }
 
 struct DashboardLayout {
+    let quotaHeight:Double = 132
     let compact: Bool
     let headerHeight: Double
     let greetingHeight: Double
     let diameter: Double
     let contentHeight: Double
-    var logoutHeight: Double { contentHeight - 8 - headerHeight - greetingHeight - 6 - diameter }
+    var logoutHeight: Double { contentHeight - 8 - headerHeight - greetingHeight - 6 - diameter - quotaHeight }
     init(width: Double, height: Double) {
         compact = height < 540
         headerHeight = compact ? 64 : 85
         greetingHeight = compact ? 32 : 38
         // 176 points guarantees 44-point category hit widths. Extremely short
         // viewports scroll rather than overlap logout, greeting or category targets.
-        let minimum = 8 + headerHeight + greetingHeight + 6 + 176 + 70
+        let minimum = 8 + headerHeight + greetingHeight + 6 + 176 + 70 + quotaHeight
         contentHeight = max(height, minimum)
-        diameter = max(0, min(max(0, width - 16), contentHeight - 8 - headerHeight - greetingHeight - 6 - 70))
+        diameter = max(0, min(max(0, width - 16), contentHeight - 8 - headerHeight - greetingHeight - 6 - 70 - quotaHeight))
     }
     static let startAngle = -126.0
     static let sweep = 72.0

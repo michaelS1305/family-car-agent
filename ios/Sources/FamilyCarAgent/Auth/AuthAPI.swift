@@ -216,10 +216,16 @@ final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, AgentChatTr
         return data
     }
     func agentChat(token: String, path: String, body: Data?) async throws -> Data {
-        let reads: Set<String> = ["api/chat/agent/capabilities", "api/chat/agent/proposals"]
+        let reads: Set<String> = ["api/chat/agent/capabilities", "api/chat/agent/proposals", "api/chat/agent/usage"]
         let writes: Set<String> = ["api/chat", "api/chat/agent/decisions"]
-        guard body == nil ? reads.contains(path) : writes.contains(path) else { throw AuthFailure.configuration }
-        var request = URLRequest(url: environment.backendURL.appendingPathComponent(path))
+        let parts=path.split(separator:"?",maxSplits:1).map(String.init)
+        guard !parts.isEmpty else { throw AuthFailure.configuration }
+        let page=path.range(of:"^api/chat/agent/history(?:\\?before=[A-Za-z0-9_%=-]+)?$",options:.regularExpression) != nil
+        let status=parts[0].hasPrefix("api/chat/agent/requests/") && parts[0].hasSuffix("/status") && UUID(uuidString:String(parts[0].dropFirst("api/chat/agent/requests/".count).dropLast("/status".count))) != nil
+        guard body == nil ? (reads.contains(path) || page) : (writes.contains(path) || (status && parts.count==1)) else { throw AuthFailure.configuration }
+        var components=URLComponents(url:environment.backendURL.appendingPathComponent(parts[0]),resolvingAgainstBaseURL:false)!
+        if parts.count==2 { components.percentEncodedQuery=parts[1] }
+        var request = URLRequest(url:components.url!)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body; request.timeoutInterval = body == nil ? 15 : 90
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -460,7 +466,7 @@ final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, AgentChatTr
         }
         let detail = json["detail"] as? [String: Any]
         let code = (detail?["code"] ?? json["error_code"] ?? json["error"]) as? String ?? ""
-        let allowed = Set(["ACCOUNT_UNAVAILABLE", "AUTH_USER_ALREADY_MAPPED", "AUTH_SESSION_INVALID", "UNAUTHORIZED",
+        let allowed = Set(["VEHICLE_LICENSE_PLATE_IN_USE", "INVALID_VEHICLE_LICENSE_PLATE", "ACCOUNT_UNAVAILABLE", "AUTH_USER_ALREADY_MAPPED", "AUTH_SESSION_INVALID", "UNAUTHORIZED",
                            "INVALID_JOIN_STEP", "JOIN_LOCKED", "INVALID_FAMILY_NAME", "INVALID_USER_NAME",
                            "ADDRESS_RESOLUTION_EXPIRED", "FAMILY_ALREADY_EXISTS_AT_ADDRESS", "JOIN_FAMILY_NAME_NOT_FOUND",
                            "INVALID_FAMILY_CODE", "JOIN_FAMILY_ADDRESS_NOT_FOUND", "ADDRESS_NOT_FOUND", "INVALID_ADDRESS_FORMAT",

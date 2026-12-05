@@ -147,7 +147,9 @@ import Combine
             } catch {
                 guard let self, self.valid(version), self.pending == request else { return }
                 self.submitting = false; self.submissionTask = nil
-                if case AuthFailure.rejected(403, _) = error {
+                if let message = LicensePlate.error(error) {
+                    self.pending = nil; self.submitError = message
+                } else if case AuthFailure.rejected(403, _) = error {
                     self.canCreate = false
                     self.pending = nil
                     self.submitError = "אין הרשאה להוספת רכב"

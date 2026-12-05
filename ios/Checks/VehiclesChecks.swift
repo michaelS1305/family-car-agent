@@ -15,6 +15,7 @@ protocol ObservableObject: AnyObject {}
     var requests: [VehicleSubmission] = []
     var calls: [String] = []
     var forbidden = false
+    var createError: AuthFailure?
     func vehiclesRequest(identity: ChatIdentity, operation: VehiclesOperation) async throws -> VehiclesReply {
         let key: String
         let reply: VehiclesReply
@@ -25,6 +26,7 @@ protocol ObservableObject: AnyObject {}
         case .create(let request): key = "create"; requests.append(request); reply = .created(rows[0])
         }
         calls.append(key)
+        if key == "create", let createError { throw createError }
         if pause == key { await withCheckedContinuation { continuation = $0 } }
         if failures.contains(key) { throw forbidden ? AuthFailure.rejected(403, "") : AuthFailure.network }
         return reply
@@ -44,9 +46,28 @@ protocol ObservableObject: AnyObject {}
         return try JSONDecoder().decode(ManagedVehicle.self, from: Data(json.utf8))
     }
     static func draft() -> VehicleDraft {
-        VehicleDraft(name: "  רכב !  ", category: .sedan, manufacturer: VehicleManufacturer(id: 1, name_he: "יצרן בדיקה"), manufacturerQuery: "יצרן בדיקה", model: " דגם/自由 ", plate: " AB- 12 ")
+        VehicleDraft(name: "  רכב !  ", category: .sedan, manufacturer: VehicleManufacturer(id: 1, name_he: "יצרן בדיקה"), manufacturerQuery: "יצרן בדיקה", model: " דגם/自由 ", plate: " 12-345-67 ")
     }
     @MainActor static func main() async throws {
+        for (status, code) in [(409, "VEHICLE_LICENSE_PLATE_IN_USE"), (422, "INVALID_VEHICLE_LICENSE_PLATE")] {
+            let data = try JSONSerialization.data(withJSONObject: ["detail": ["code": code, "message": "private synthetic detail"]])
+            let failure = AuthAPI.failure(status: status, data: data, path: "/api/vehicles")
+            check(LicensePlate.error(failure) != nil, "plate errors survive sanitized HTTP decoding")
+        }
+        check(LicensePlate.input(" 00-123-45 ") == "0012345", "ASCII separators only")
+        check(LicensePlate.display("0012345") == "00-123-45", "seven digits and zeroes")
+        check(LicensePlate.display("00123456") == "001-23-456", "eight digits")
+        for bad in ["", "123456", "123456789", "１２３４５６７", "١٢٣٤٥٦٧", "123\t4567", "a1234567", "12–34567"] {
+            check(!LicensePlate.valid(bad), "reject invalid input")
+            check(LicensePlate.input(bad) == bad, "never truncate or repair invalid input")
+        }
+        let expanded = LicensePlate.edit(displayed: "00-123-45", range: NSRange(location: 9, length: 0), replacement: "6")
+        check(expanded.raw == "00123456" && expanded.cursor == 10, "seven to eight cursor")
+        let deleted = LicensePlate.edit(displayed: "00-123-45", range: NSRange(location: 2, length: 1), replacement: "")
+        check(deleted.raw == "012345", "backspace adjacent to separator deletes digit")
+        let pasted = LicensePlate.edit(displayed: "", range: NSRange(location: 0, length: 0), replacement: "001-23-456")
+        check(pasted.raw == "00123456" && pasted.cursor == 10, "formatted paste")
+
         check(VehicleCategory.allCases.map(\.rawValue) == ["hatchback", "sedan", "crossover", "minivan", "suv"], "categories exact")
         let expected = ["vehicles/hatchback/vehicle_hatchback.png", "vehicles/sedan/vehicle_sedan.png", "vehicles/crossover/vehicle_crossover.png", "vehicles/van/modern_silver_minivan.png", "vehicles/suv/suv_silver.png"]
         for (category, asset) in zip(VehicleCategory.allCases, expected) {
@@ -65,12 +86,22 @@ protocol ObservableObject: AnyObject {}
         d = draft(); d.manufacturerQuery = "arbitrary"; check(!d.valid, "catalog selection exact")
         let submission = VehicleSubmission(requestID: UUID(), draft: draft())
         let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(submission)) as! [String: Any]
-        check(body.count == 6 && body["display_name"] as? String == draft().name && body["license_plate"] as? String == draft().plate, "exact body six fields")
+        check(body.count == 6 && body["display_name"] as? String == draft().name && body["license_plate"] as? String == LicensePlate.input(draft().plate), "exact body six fields")
         check(body["manufacturer_id"] as? Int == 1 && body["request_id"] as? String == submission.requestID.uuidString.lowercased(), "numeric manufacturer and UUID")
         let apiClient = try AuthAPI(environment: .development, publicKey: "sb_publishable_synthetic")
         check(apiClient.vehiclesURL(.list).path == "/api/vehicles" && apiClient.vehiclesURL(.list).query == "include_retired=true", "query separate from path")
         check(VehiclesOperation.permission.path == "/api/family" && VehiclesOperation.manufacturers.path == "/api/reference/manufacturers", "GET endpoints")
         check(VehiclesOperation.create(submission).method == "POST", "POST create")
+        let conflictAPI = VehiclesMock(); conflictAPI.rows = [try row(1)]
+        conflictAPI.createError = .rejected(409, "VEHICLE_LICENSE_PLATE_IN_USE")
+        let conflictModel = VehiclesModel(gateway: conflictAPI)
+        conflictModel.start(); await settle(); conflictModel.add(); await settle()
+        conflictModel.edit(draft()); conflictModel.submit(); await settle()
+        check(conflictModel.pending == nil && conflictModel.editable && conflictModel.submitError == LicensePlate.takenMessage, "definitive conflict permits correction")
+        conflictAPI.createError = .rejected(500, "VEHICLE_LICENSE_PLATE_IN_USE")
+        conflictModel.submit(); await settle()
+        check(conflictModel.pending != nil && !conflictModel.editable, "unknown failure preserves retry payload")
+        conflictModel.stop()
         let api = VehiclesMock(); let model = VehiclesModel(gateway: api)
         model.start(); model.start(); await settle()
         check(api.calls.count == 2 && model.loaded && model.visibleRows.isEmpty && model.mayAdd, "empty admin atomic load once")

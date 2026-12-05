@@ -1,5 +1,51 @@
 import Foundation
 
+enum LicensePlate {
+    static let invalidMessage = "יש להזין מספר רישוי ישראלי בן 7 או 8 ספרות"
+    static let takenMessage = "מספר הרישוי כבר משויך לרכב פעיל. בדקו את המספר או פנו לתמיכה במרכז התמיכה."
+    static func input(_ value: String) -> String {
+        guard value.utf8.allSatisfy({ (48...57).contains($0) || $0 == 32 || $0 == 45 }) else { return value }
+        return value.replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "-", with: "")
+    }
+    static func valid(_ value: String) -> Bool {
+        let raw = input(value)
+        return (7...8).contains(raw.utf8.count) && raw.utf8.allSatisfy { (48...57).contains($0) }
+    }
+    static func display(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let raw = input(value)
+        guard raw.count <= 8, raw.utf8.allSatisfy({ (48...57).contains($0) }) else { return value }
+        let cuts = raw.count == 8 ? [3, 5] : [2, 5]
+        return raw.enumerated().map { (cuts.contains($0.offset) ? "-" : "") + String($0.element) }.joined()
+    }
+    static func edit(displayed: String, range: NSRange, replacement: String) -> (raw: String, cursor: Int) {
+        let source = displayed as NSString
+        var range = range
+        if replacement.isEmpty, range.length == 1, range.location > 0,
+           source.substring(with: range) == "-" { range = NSRange(location: range.location - 1, length: 2) }
+        let next = source.replacingCharacters(in: range, with: replacement)
+        let raw = input(next)
+        let prefix = (next as NSString).substring(to: range.location + (replacement as NSString).length)
+        if raw.utf8.allSatisfy({ (48...57).contains($0) }), raw.count <= 8 {
+            let digits = input(prefix).count
+            let formatted = display(raw)!
+            if digits == 0 { return (raw, 0) }
+            var seen = 0
+            for (i, c) in formatted.enumerated() {
+                if c != "-" { seen += 1 }
+                if seen == digits { return (raw, i + 1) }
+            }
+        }
+        return (raw, min((display(raw)! as NSString).length, (prefix as NSString).length))
+    }
+    static func error(_ error: Error) -> String? {
+        guard case AuthFailure.rejected(let status, let code) = error else { return nil }
+        if status == 409 && code == "VEHICLE_LICENSE_PLATE_IN_USE" { return takenMessage }
+        if status == 422 && code == "INVALID_VEHICLE_LICENSE_PLATE" { return invalidMessage }
+        return nil
+    }
+}
+
 enum VehicleCategory: String, CaseIterable, Sendable {
     case hatchback, sedan, crossover, minivan, suv
     var label: String { self == .suv ? "SUV" : rawValue.capitalized }
@@ -77,7 +123,7 @@ struct VehicleDraft: Equatable, Sendable {
             errors[.manufacturer] = manufacturerQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "יש לבחור יצרן" : "יש לבחור יצרן מהרשימה"
         }
         if model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { errors[.model] = "יש להזין דגם" }
-        if plate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { errors[.plate] = "יש להזין מספר רכב" }
+        if !LicensePlate.valid(plate) { errors[.plate] = LicensePlate.invalidMessage }
         return errors
     }
 }
@@ -93,7 +139,7 @@ struct VehicleSubmission: Equatable, Sendable, Encodable {
         try c.encode(draft.category!.rawValue, forKey: .category)
         try c.encode(draft.manufacturer!.id, forKey: .manufacturer_id)
         try c.encode(draft.model, forKey: .model)
-        try c.encode(draft.plate, forKey: .license_plate)
+        try c.encode(LicensePlate.input(draft.plate), forKey: .license_plate)
     }
 }
 enum VehiclesOperation: Sendable {
@@ -182,7 +228,7 @@ struct VehicleEdit: Encodable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(draft.name, forKey: .display_name); try c.encode(draft.category!.rawValue, forKey: .category)
         try c.encode(draft.manufacturer!.id, forKey: .manufacturer_id)
-        try c.encode(draft.model, forKey: .model); try c.encode(draft.plate, forKey: .license_plate)
+        try c.encode(draft.model, forKey: .model); try c.encode(LicensePlate.input(draft.plate), forKey: .license_plate)
     }
 }
 struct MaintenanceEdit: Encodable, Sendable {

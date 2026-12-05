@@ -25,31 +25,43 @@ enum ChatPendingDisk {
     static func read(environment: AppEnvironment, identity: ChatIdentity, directory override: URL? = nil) throws -> ChatPendingRecord? {
         let directory = try override ?? VehicleEventQueue.applicationDirectory()
         return try live(directory, environment, identity) {
-            return try load(file(directory, environment, identity), identity)
+            let url=file(directory,environment,identity)
+            guard var record=try load(url,identity) else { return nil }
+            if (record.startedAt == nil || record.startedAt! < Date().addingTimeInterval(-30*86400)) && !record.text.isEmpty {
+                record.text="";record.lookupOnly=true
+                try store(record,url)
+            }
+            return record
         }
     }
     static func write(environment: AppEnvironment, identity: ChatIdentity, record: ChatPendingRecord, directory override: URL? = nil) throws {
         guard record.matches(identity) else { throw AuthFailure.stale }
         let directory = try override ?? VehicleEventQueue.applicationDirectory()
         try live(directory, environment, identity) {
-            var url = file(directory, environment, identity)
+            let url = file(directory, environment, identity)
             if let existing = try load(url, identity) {
-                guard existing == record else { throw AuthFailure.storage }
-                return
+                var comparable=existing
+                comparable.automaticAttempts=record.automaticAttempts;comparable.retryAt=record.retryAt
+                guard comparable == record, (record.automaticAttempts ?? 0) >= (existing.automaticAttempts ?? 0), (record.automaticAttempts ?? 0)<=3 else { throw AuthFailure.storage }
             }
-            #if os(iOS)
-            let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
-            #else
-            let options: Data.WritingOptions = [.atomic]
-            #endif
-            try JSONEncoder().encode(record).write(to: url, options: options)
-            var attributes = URLResourceValues(); attributes.isExcludedFromBackup = true
-            try url.setResourceValues(attributes)
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.synchronize()
-            try VehicleEventQueue.synchronizeDirectory(directory)
+            try store(record,url)
+
         }
+    }
+    private static func store(_ record:ChatPendingRecord,_ destination:URL) throws {
+        var url=destination
+        #if os(iOS)
+        let options: Data.WritingOptions = [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        #else
+        let options: Data.WritingOptions = [.atomic]
+        #endif
+        try JSONEncoder().encode(record).write(to: url, options: options)
+        var attributes = URLResourceValues(); attributes.isExcludedFromBackup = true
+        try url.setResourceValues(attributes)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.synchronize()
+        try VehicleEventQueue.synchronizeDirectory(url.deletingLastPathComponent())
     }
     static func complete(environment: AppEnvironment, identity: ChatIdentity, record: ChatPendingRecord, directory override: URL? = nil) throws {
         let directory = try override ?? VehicleEventQueue.applicationDirectory()

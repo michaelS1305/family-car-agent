@@ -17,26 +17,13 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     let timestamp: Date
     var delivery: Delivery
     var proposals: [ChatProposal] = []
+    var sequence: Int64? = nil
     var id: String { requestID.uuidString + ":" + role.rawValue }
 }
 
 enum ChatTimeline {
     static func rows(_ messages: [ChatMessage], proposals: [ChatProposal]) -> [ChatMessage] {
-        var result = messages
-        for card in proposals {
-            guard let origin = card.origin_request_id,
-                  !result.contains(where: { $0.requestID == origin && $0.role == .assistant }),
-                  let raw = card.created_at else { continue }
-            let formatter = ISO8601DateFormatter()
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let fractional = formatter.date(from: raw)
-            formatter.formatOptions = [.withInternetDateTime]
-            guard let date = fractional ?? formatter.date(from: raw) else { continue }
-            let anchor = ChatMessage(requestID: origin, role: .assistant, content: "", timestamp: date, delivery: .completed)
-            let index = result.firstIndex(where: { $0.timestamp > date }) ?? result.endIndex
-            result.insert(anchor, at: index)
-        }
-        return result
+        return messages
     }
 }
 
@@ -47,8 +34,15 @@ enum ChatCodec {
         let content: String
         let created_at: String
         let request_status: String?
+        let message_id: Int64?
     }
     private struct History: Decodable { let messages: [Row] }
+    static func page(_ data:Data) throws -> ChatPage {
+        struct Meta:Decodable { let proposals:[ChatProposal];let next_cursor:String?;let server_time:String }
+        let meta=try JSONDecoder().decode(Meta.self,from:data)
+        guard let date=ChatPage.date(meta.server_time) else { throw ChatFailure.uncertain }
+        return ChatPage(messages:try history(data),proposals:meta.proposals,cursor:meta.next_cursor,serverTime:date)
+    }
     private struct Reply: Decodable { let request_id: UUID; let status: String; let assistant_message: Row; let proposals: [ChatProposal]? }
     private static func message(_ row: Row, id: UUID, status: String) throws -> ChatMessage {
         let formatter = ISO8601DateFormatter()
@@ -56,11 +50,11 @@ enum ChatCodec {
         let fractional = formatter.date(from: row.created_at)
         formatter.formatOptions = [.withInternetDateTime]
         guard let date = fractional ?? formatter.date(from: row.created_at),
-              let role = ChatMessage.Role(rawValue: row.role), ["completed", "failed"].contains(status) else {
+              let role = ChatMessage.Role(rawValue: row.role), ["processing", "completed", "failed"].contains(status) else {
             throw ChatFailure.uncertain
         }
         return ChatMessage(requestID: id, role: role, content: row.content, timestamp: date,
-                           delivery: status == "failed" ? .failed : .completed)
+                           delivery: status == "processing" ? .pending : status == "failed" ? .failed : .completed, sequence:row.message_id)
     }
     static func history(_ data: Data) throws -> [ChatMessage] {
         do {
@@ -147,8 +141,18 @@ struct ChatScrollPolicy {
     }
 }
 
+struct ChatPage: Sendable {
+    let messages:[ChatMessage];let proposals:[ChatProposal];let cursor:String?;let serverTime:Date?
+    static func date(_ text:String)->Date? {
+        let f=ISO8601DateFormatter();f.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+        if let date=f.date(from:text) { return date };f.formatOptions=[.withInternetDateTime];return f.date(from:text)
+    }
+}
 @MainActor protocol ChatGateway: AnyObject {
     var chatIdentity: ChatIdentity? { get }
+    func chatQuota(identity: ChatIdentity) async throws -> ChatQuota
+    func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage
+    func chatResolve(identity:ChatIdentity,pending:ChatPendingRecord) async throws -> ChatMessage
     func chatHistory(identity: ChatIdentity) async throws -> [ChatMessage]
     func chatSend(identity: ChatIdentity, id: UUID, message: String) async throws -> ChatMessage
     func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool
@@ -160,6 +164,11 @@ struct ChatScrollPolicy {
 }
 
 extension ChatGateway {
+    func chatQuota(identity: ChatIdentity) async throws -> ChatQuota { throw ChatFailure.uncertain }
+    func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
+        ChatPage(messages:try await chatHistory(identity:identity),proposals:try await chatProposals(identity:identity),cursor:nil,serverTime:nil)
+    }
+    func chatResolve(identity:ChatIdentity,pending:ChatPendingRecord) async throws -> ChatMessage { throw ChatFailure.uncertain }
     func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool { false }
     func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { [] }
     func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage {
@@ -202,11 +211,15 @@ struct ChatPendingRecord: Codable, Equatable, Sendable {
     let user: Int64
     let family: Int64
     let id: UUID
-    let text: String
+    var text: String
     let upgraded: Bool
     let decision: ChatDecision?
+    var startedAt: Date? = nil
+    var automaticAttempts: Int? = nil
+    var retryAt: Date? = nil
+    var lookupOnly: Bool? = nil
     func matches(_ identity: ChatIdentity) -> Bool {
-        owner == identity.owner && user == identity.user && family == identity.family && ChatCodec.validInput(text) &&
+        owner == identity.owner && user == identity.user && family == identity.family && (ChatCodec.validInput(text) || (lookupOnly == true && text.isEmpty)) &&
         (decision == nil || (upgraded && decision!.revision > 0 && ["approve", "cancel"].contains(decision!.decision)))
     }
 }
@@ -217,4 +230,28 @@ protocol AgentChatTransport: Sendable {
 
 protocol ChatTransport: Sendable {
     func chat(token: String, id: UUID?, message: String?) async throws -> Data
+}
+
+struct ChatQuota: Codable, Equatable, Sendable {
+    struct Period: Codable, Equatable, Sendable {
+        let remaining_percentage: Int
+        let exhausted: Bool
+        let reset_at: String
+    }
+    let daily: Period
+    let monthly: Period
+    let server_time: String
+    var blocked: Bool { daily.exhausted || monthly.exhausted }
+    var hint: String? { monthly.exhausted ? "המכסה החודשית מוצתה" : daily.exhausted ? "המכסה היומית מוצתה" : nil }
+    var resetDelay: TimeInterval? {
+        let formatter=ISO8601DateFormatter()
+        func date(_ text:String)->Date? {
+            formatter.formatOptions=[.withInternetDateTime,.withFractionalSeconds]
+            if let value=formatter.date(from:text) { return value }
+            formatter.formatOptions=[.withInternetDateTime];return formatter.date(from:text)
+        }
+        guard let server=date(server_time),let day=date(daily.reset_at),let month=date(monthly.reset_at),
+              (0...100).contains(daily.remaining_percentage),(0...100).contains(monthly.remaining_percentage) else { return nil }
+        return min(day,month).timeIntervalSince(server)
+    }
 }

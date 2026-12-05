@@ -4,6 +4,9 @@ struct DashboardScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     let name: String
     let busy: Bool
+    var quota:ChatQuota? = nil
+    var quotaStale=false
+    var quotaLoading=false
     let open: (DashboardDestination) -> Void
     let logout: () -> Void
     var body: some View {
@@ -16,6 +19,32 @@ struct DashboardScreen: View {
             }
         }
         .background(ChatStyle.background)
+    }
+    private var quotaCard: some View {
+        VStack(spacing:12) {
+            quotaRow("מכסה יומית","daily_usage_bar_icon",quota?.daily)
+            quotaRow("מכסה חודשית","monthly_usage_icon",quota?.monthly)
+            if quotaStale || quota == nil {
+                Text(quotaLoading ? "מעדכן מכסות…" : quota == nil ? "נתוני המכסה אינם זמינים כרגע" : "מוצגים נתוני המכסה האחרונים")
+                    .font(.caption2).foregroundStyle(ChatStyle.secondary)
+            }
+        }.padding(14).background(FCAColors.color(.surface).opacity(0.8),in:RoundedRectangle(cornerRadius:28))
+            .overlay(RoundedRectangle(cornerRadius:28).stroke(ChatStyle.border.opacity(0.5),lineWidth:1)).padding(.horizontal,12)
+    }
+    private func quotaRow(_ title:String,_ icon:String,_ period:ChatQuota.Period?) -> some View {
+        HStack(spacing:8) {
+            AppAssetImage(path:"icons/archive/"+icon+".png").frame(width:28,height:28).accessibilityHidden(true)
+            Text(title).font(.system(size:14)).frame(width:86,alignment:.leading)
+            GeometryReader { geometry in
+                ZStack(alignment:.leading) {
+                    Capsule().fill(ChatStyle.selected)
+                    if let period { Capsule().fill(FCAColors.color(.primaryAction)).frame(width:geometry.size.width*Double(period.remaining_percentage)/100) }
+                }
+            }.frame(height:11)
+            Text(period.map { "\($0.remaining_percentage)%" } ?? "—").font(.system(size:14,weight:.semibold))
+                .frame(width:52).padding(.vertical,4).background(ChatStyle.selected,in:Capsule())
+        }.foregroundStyle(ChatStyle.ink).accessibilityElement(children:.ignore)
+            .accessibilityLabel(title+", "+(period.map { "\($0.remaining_percentage)% נותרו" } ?? "לא זמין"))
     }
     private func content(_ layout: DashboardLayout) -> some View {
         VStack(spacing: 0) {
@@ -41,6 +70,7 @@ struct DashboardScreen: View {
                 }.buttonStyle(.plain).disabled(busy).accessibilityLabel("התנתקות")
                 Spacer(minLength: 0)
             }.frame(height: layout.logoutHeight)
+            quotaCard.frame(height:layout.quotaHeight)
         }
         .padding(.horizontal, 8).padding(.vertical, 4)
         .frame(maxWidth: .infinity).frame(height: layout.contentHeight)

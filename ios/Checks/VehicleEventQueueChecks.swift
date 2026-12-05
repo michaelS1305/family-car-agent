@@ -113,7 +113,7 @@ private func sql(_ directory: URL, _ statement: String) throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let identity = ChatIdentity(owner: UUID(), user: 1, family: 2, generation: 0, version: 0)
         let request = ChatPendingRecord(owner: identity.owner, user: 1, family: 2, id: UUID(), text: "synthetic", upgraded: true,
-            decision: ChatDecision(proposal_id: UUID(), revision: 1, decision: "approve"))
+            decision: ChatDecision(proposal_id: UUID(), revision: 1, decision: "approve"),startedAt:Date())
         let empty = try ChatPendingDisk.read(environment: .development, identity: identity, directory: root)
         precondition(empty == nil)
         try ChatPendingDisk.write(environment: .development, identity: identity, record: request, directory: root)
@@ -123,11 +123,19 @@ private func sql(_ directory: URL, _ statement: String) throws {
         let production = try ChatPendingDisk.read(environment: .production, identity: identity, directory: root)
         precondition(production == nil)
         let other = ChatIdentity(owner: UUID(), user: 3, family: 2, generation: 0, version: 0)
-        let otherRequest = ChatPendingRecord(owner: other.owner, user: 3, family: 2, id: UUID(), text: "other", upgraded: true, decision: nil)
+        let otherRequest = ChatPendingRecord(owner: other.owner, user: 3, family: 2, id: UUID(), text: "other", upgraded: true, decision: nil, startedAt:Date())
         try ChatPendingDisk.write(environment: .development, identity: other, record: otherRequest, directory: root)
-        let conflicting = ChatPendingRecord(owner: identity.owner, user: 1, family: 2, id: UUID(), text: "changed", upgraded: true, decision: nil)
+        let conflicting = ChatPendingRecord(owner: identity.owner, user: 1, family: 2, id: UUID(), text: "changed", upgraded: true, decision: nil, startedAt:Date())
         await fails { try ChatPendingDisk.write(environment: .development, identity: identity, record: conflicting, directory: root) }
         await fails { try ChatPendingDisk.complete(environment: .development, identity: identity, record: conflicting, directory: root) }
+        let agedIdentity=ChatIdentity(owner:UUID(),user:5,family:2,generation:0,version:0)
+        let aged=ChatPendingRecord(owner:agedIdentity.owner,user:5,family:2,id:UUID(),text:"synthetic private",upgraded:true,decision:nil,startedAt:Date().addingTimeInterval(-31*86400),automaticAttempts:2)
+        try ChatPendingDisk.write(environment:.development,identity:agedIdentity,record:aged,directory:root)
+        let scrubbed=try ChatPendingDisk.read(environment:.development,identity:agedIdentity,directory:root)!
+        precondition(scrubbed.id==aged.id && scrubbed.startedAt==aged.startedAt && scrubbed.text.isEmpty && scrubbed.lookupOnly==true && scrubbed.automaticAttempts==2)
+        var changed=scrubbed;changed.startedAt=Date()
+        await fails { try ChatPendingDisk.write(environment:.development,identity:agedIdentity,record:changed,directory:root) }
+        try ChatPendingDisk.complete(environment:.development,identity:agedIdentity,record:scrubbed,directory:root)
         let name = AppEnvironment.development.backendURL.absoluteString + "|" + AppEnvironment.development.supabaseURL.absoluteString
         try VehicleEventQueue.cleanupDeletedAccount(directory: root, environment: name, owner: identity.owner) {
             try ChatPendingDisk.erase(directory: root, environment: .development, owner: identity.owner)

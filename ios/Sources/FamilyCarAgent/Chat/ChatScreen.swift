@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 
 private struct ChatBottomPreference: PreferenceKey {
     static let defaultValue: CGFloat = 0
@@ -9,6 +10,10 @@ struct ChatScreen: View {
     @ObservedObject var model: ChatModel
     let userName: String
     let retryHistory: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var copied = false
+    @State private var monitor: NWPathMonitor?
+    @State private var olderAnchor: String?
     @State private var scroll = ChatScrollPolicy()
     @State private var bottomY: CGFloat = 0
     @State private var dragging = false
@@ -19,7 +24,7 @@ struct ChatScreen: View {
             GeometryReader { viewport in
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack(spacing: 18) {
+                        LazyVStack(spacing: 18) {
                             // Keep the first message below the unchanged wordmark at rest,
                             // while the viewport itself extends behind the top safe area.
                             Color.clear.frame(height: 100 + viewport.safeAreaInsets.top)
@@ -28,8 +33,13 @@ struct ChatScreen: View {
                                 Text("לא ניתן לטעון את השיחה כרגע").font(.footnote)
                                 Button("נסה שוב", action: retryHistory)
                             }
+                            Button("רענון השיחה",action:model.loadHistory).disabled(model.historyLoading)
+                            if model.pending != nil { Text("נותרה בקשה שצריך לברר את תוצאתה").font(.footnote) }
+                            if model.nextCursor != nil {
+                                ProgressView().id(model.nextCursor).onAppear { olderAnchor=model.messages.first?.id;model.loadOlder() }
+                            }
                             ForEach(ChatTimeline.rows(model.messages, proposals: model.proposals)) { message in
-                                if !message.content.isEmpty { bubble(message) }
+                                if !message.content.isEmpty { bubble(message).id(message.id) }
                                 if message.role == .assistant {
                                     ForEach(model.proposals.filter { $0.origin_request_id == message.requestID }) { proposal in proposalCard(proposal) }
                                 }
@@ -61,6 +71,7 @@ struct ChatScreen: View {
                         if dragging { scroll.userScrolled(distance: Double(value - viewport.size.height - viewport.safeAreaInsets.top)) }
                     }
                     .onChange(of: keys) { _, next in
+                        if let anchor=olderAnchor, !model.historyLoading { reader.scrollTo(anchor,anchor:.top);olderAnchor=nil }
                         if scroll.update(next, ready: model.historyLoaded) { reader.scrollTo("chat-bottom", anchor: .bottom) }
                     }
                     .onChange(of: model.historyLoaded) { _, ready in
@@ -116,6 +127,7 @@ struct ChatScreen: View {
                     }
                 }.padding(6)
             }
+            if let hint=model.quota?.hint { Text(hint).font(.footnote).foregroundStyle(ChatStyle.secondary).accessibilityAddTraits(.updatesFrequently) }
             HStack(spacing: 10) {
                 TextField("", text: $model.draft, prompt: Text("איך אפשר לעזור..").foregroundColor(ChatStyle.secondary))
                     .font(.system(size: 15)).multilineTextAlignment(.trailing)
@@ -127,9 +139,20 @@ struct ChatScreen: View {
                 Button { model.send() } label: {
                     Image(systemName: "arrow.up.circle").font(.system(size: 28, weight: .semibold))
                         .frame(width: 48, height: 48).background(ChatStyle.selected, in: Circle())
-                }.buttonStyle(.plain).disabled(!model.canSend).accessibilityLabel("שלח הודעה")
+                }.buttonStyle(.plain).disabled(!model.canSend).opacity(model.canSend ? 1 : 0.45).accessibilityLabel("שלח הודעה")
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
         }
+        .onAppear {
+            model.enter()
+            let path=NWPathMonitor();monitor=path
+            path.pathUpdateHandler={ [weak model] state in
+                if state.status == .satisfied { Task { @MainActor [weak model] in model?.connected() } }
+            }
+            path.start(queue:DispatchQueue(label:"fca.chat.connectivity"))
+        }
+        .onDisappear { model.background();monitor?.cancel();monitor=nil }
+        .onChange(of:scenePhase) { _,phase in if phase == .active { model.enter() } else { model.background() } }
+        .overlay(alignment:.top) { if copied { Text("הועתק").padding(8).background(.regularMaterial,in:Capsule()) } }
     }
     private func proposalCard(_ proposal: ChatProposal) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -177,6 +200,14 @@ struct ChatScreen: View {
             }
             if message.delivery == .failed && message.role == .user {
                 Text("ההודעה לא הושלמה").font(.system(size: 10)).foregroundStyle(ChatStyle.secondary)
+            }
+        }
+        .contextMenu {
+            Button("העתקה",systemImage:"doc.on.doc") {
+                UIPasteboard.general.string=message.role == .user ? message.content : String(safeAnswer(message.content).characters)
+                copied=true
+                UIAccessibility.post(notification:.announcement,argument:"הועתק")
+                Task { try? await Task.sleep(for:.seconds(2));copied=false }
             }
         }
         .frame(maxWidth: 280, alignment: message.role == .user ? .leading : .trailing)

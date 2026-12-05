@@ -8,18 +8,30 @@ protocol ObservableObject: AnyObject {}
     var chatIdentity: ChatIdentity? = ChatIdentity(owner: UUID(), user: 1, family: 2, generation: 0, version: 0)
     var history: [ChatMessage] = []
     var calls: [(UUID, String)] = []
+    var quotaValue:ChatQuota?
+    var quotaReads=0
+    func chatQuota(identity:ChatIdentity) async throws -> ChatQuota { quotaReads += 1;guard let quotaValue else {throw ChatFailure.uncertain};return quotaValue }
     var historyCalls = 0
     var failure: ChatFailure?
     var pause = false
     var continuation: CheckedContinuation<Void, Never>?
     var wrongReply = false
     var enabled = false
+    var recovery = false
+    var resolutions = 0
     var cards: [ChatProposal] = []
     var replyCards: [ChatProposal] = []
     var proposalReads = 0
     var durable: [UUID: ChatPendingRecord] = [:]
     var storageFails = false
     var submitted: [ChatPendingRecord] = []
+    func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
+        ChatPage(messages:try await chatHistory(identity:identity),proposals:try await chatProposals(identity:identity),cursor:nil,serverTime:recovery ? Date() : nil)
+    }
+    func chatResolve(identity:ChatIdentity,pending:ChatPendingRecord) async throws -> ChatMessage {
+        resolutions += 1
+        return ChatMessage(requestID:pending.id,role:.assistant,content:"",timestamp:Date(),delivery:.completed)
+    }
     func chatAgentEnabled(identity: ChatIdentity) async throws -> Bool { enabled }
     func chatProposals(identity: ChatIdentity) async throws -> [ChatProposal] { proposalReads += 1; return cards }
     func chatRestore(identity: ChatIdentity) throws -> ChatPendingRecord? {
@@ -36,7 +48,6 @@ protocol ObservableObject: AnyObject {}
     }
     func chatHistory(identity: ChatIdentity) async throws -> [ChatMessage] {
         historyCalls += 1
-        if pause { await withCheckedContinuation { continuation = $0 } }
         if let failure { throw failure }
         return history
     }
@@ -56,6 +67,35 @@ protocol ObservableObject: AnyObject {}
         do { try action(); preconditionFailure(label) } catch { check(error is ChatFailure, label) }
     }
     @MainActor static func main() async throws {
+        func quota(_ day:Bool=false,_ month:Bool=false)->ChatQuota {
+            ChatQuota(daily:.init(remaining_percentage:day ? 0 : 75,exhausted:day,reset_at:"2027-01-02T00:00:00Z"),monthly:.init(remaining_percentage:month ? 0 : 92,exhausted:month,reset_at:"2027-02-01T00:00:00Z"),server_time:"2027-01-01T12:00:00Z")
+        }
+        let quotaGateway=MockChat();let quotaModel=ChatModel(gateway:quotaGateway)
+        quotaModel.synchronize();quotaModel.loadHistory()
+        for _ in 0..<20 { await Task.yield() }
+        for day in [false,true] { for month in [false,true] {
+            quotaGateway.quotaValue=quota(day,month);quotaModel.refreshQuota()
+            for _ in 0..<20 { await Task.yield() }
+            quotaModel.draft="שלום"
+            check(quotaModel.canSend == (!day && !month),"quota gates new send")
+            check(quotaModel.quota?.hint == (month ? "המכסה החודשית מוצתה" : day ? "המכסה היומית מוצתה" : nil),"monthly hint priority")
+            if day || month { check(!quotaModel.send() && quotaModel.draft=="שלום","disabled keyboard preserves draft") }
+        } }
+        quotaGateway.quotaValue=nil;quotaModel.refreshQuota()
+        for _ in 0..<20 { await Task.yield() }
+        check(quotaModel.quotaStale && quotaModel.quota != nil,"same owner stale data")
+        quotaGateway.chatIdentity=nil;quotaModel.synchronize();check(quotaModel.quota==nil,"quota identity fence")
+        check(quota().resetDelay==43200,"reset based on server clock")
+        let resetGateway=MockChat();let resetModel=ChatModel(gateway:resetGateway)
+        resetGateway.quotaValue=ChatQuota(daily:.init(remaining_percentage:0,exhausted:true,reset_at:"2027-01-01T12:00:00.050Z"),monthly:quota().monthly,server_time:quota().server_time)
+        resetModel.enter()
+        for _ in 0..<20 { await Task.yield() }
+        check(resetModel.quota?.blocked==true,"quota before reset")
+        resetGateway.quotaValue=quota()
+        try await Task.sleep(for:.milliseconds(120))
+        check(resetGateway.quotaReads==2 && resetModel.quota?.blocked==false,"one shot refresh confirms reset")
+        resetModel.background()
+
         let id = UUID()
         func row(_ role: String, _ content: String = "טקסט") -> String {
             "{\"request_id\":\"\(id)\",\"role\":\"\(role)\",\"content\":\"\(content)\",\"created_at\":\"2026-10-30T10:00:00Z\",\"request_status\":\"completed\"}"
@@ -116,13 +156,13 @@ protocol ObservableObject: AnyObject {}
         check(model.send(), "send accepted")
         check(model.sending && model.messages.count == 1 && model.messages[0].delivery == .pending && model.draft.isEmpty, "optimistic waiting")
         model.draft = "second"; check(!model.send(), "duplicate blocked")
-        model.loadHistory(); check(gateway.historyCalls == 1, "pending history blocked")
+        model.loadHistory(); await Task.yield(); check(gateway.historyCalls == 2, "pending history remains readable")
         while gateway.continuation == nil { await Task.yield() }
         gateway.failure = .uncertain; gateway.release(); await model.waitForOperation()
         let original = gateway.calls[0]
         check(model.pending != nil && model.messages[0].delivery == .failed && !model.sending, "uncertain retained")
-        model.loadHistory(); check(gateway.historyCalls == 1, "uncertain history blocked")
-        gateway.failure = nil; check(model.retry(), "retry accepted"); await model.waitForOperation()
+        model.loadHistory(); await model.waitForOperation(); check(gateway.historyCalls == 3, "uncertain history remains readable")
+        gateway.failure = nil; model.loadHistory(); await model.waitForOperation(); check(model.retry(), "retry accepted"); await model.waitForOperation()
         check(gateway.calls.count == 2 && gateway.calls[1].0 == original.0 && gateway.calls[1].1 == original.1, "same id and payload")
         check(model.messages.count == 2 && model.pending == nil && model.messages.allSatisfy { $0.delivery == .completed }, "no duplicate user")
         gateway.failure = limited; model.draft = "rate limited"; check(model.send(), "second request"); await model.waitForOperation()
@@ -144,20 +184,24 @@ protocol ObservableObject: AnyObject {}
         let upgraded = MockChat(); upgraded.enabled = true
         let card = ChatProposal(proposal_id: UUID(), revision: 3, state: "pending",
             presentation: .init(title: "הזמנה", lines: ["רכב בדיקה", "2031-01-06 17:00–19:00"]), expires_at: "2031-01-01T10:10:00Z")
-        upgraded.cards = [card]
+        upgraded.cards = [ChatProposal(proposal_id:card.id,revision:card.revision,state:card.state,presentation:card.presentation,expires_at:card.expires_at,origin_request_id:id)]
+        upgraded.history=[ChatMessage(requestID:id,role:.assistant,content:"בדקו את הכרטיס",timestamp:Date(),delivery:.completed)]
         let first = ChatModel(gateway: upgraded); first.enter(); await first.waitForOperation()
-        check(first.agentEnabled && first.proposals == [card], "capability and structured card")
+        check(first.agentEnabled && first.proposals == upgraded.cards, "capability and structured card")
         upgraded.failure = .uncertain
-        check(first.decide(card, approve: true), "structured approval")
+        upgraded.quotaValue=quota(true,true);first.refreshQuota()
+        for _ in 0..<20 { await Task.yield() }
+        check(first.quota?.blocked==true,"exhausted before decision")
+        check(first.decide(upgraded.cards[0], approve: true), "structured approval despite exhausted quota")
         await first.waitForOperation()
         let durable = first.pending!.record
         check(upgraded.durable[durable.owner] == durable && durable.decision?.revision == 3, "persist before uncertain decision")
-        check(!first.decide(card, approve: true), "no concurrent decision")
+        check(!first.decide(upgraded.cards[0], approve: true), "no concurrent decision")
         let restarted = ChatModel(gateway: upgraded); restarted.enter()
         check(restarted.pending?.record == durable, "restart restores exact decision")
         upgraded.failure = nil
         check(restarted.retry(), "retry restored decision"); await restarted.waitForOperation()
-        check(upgraded.submitted.suffix(2).allSatisfy { $0 == durable }, "lost response identical payload")
+        check(upgraded.submitted.suffix(2).allSatisfy { $0.id==durable.id && $0.startedAt==durable.startedAt && $0.decision==durable.decision }, "lost response identical payload")
         check(upgraded.durable[durable.owner] == nil && restarted.pending == nil, "acknowledgment clears exact request")
         upgraded.storageFails = true; restarted.draft = "בדיקה"
         let before = upgraded.submitted.count
@@ -187,12 +231,36 @@ protocol ObservableObject: AnyObject {}
         await inlineModel.waitForOperation()
         check(inlineModel.messages == beforeMessages, "no redundant assistant success")
         check(inlineModel.proposals[0].state == "completed", "authoritative inline result")
-        check(inline.proposalReads == reads, "card does not await follow-up GET")
+        check(inline.proposalReads == reads+1, "history refreshed after decision")
         let timeline = ChatTimeline.rows(inlineModel.messages, proposals: inlineModel.proposals)
         check(timeline.map(\.id) == beforeMessages.map(\.id), "card never changes chronological position")
         let truncated = ChatTimeline.rows(Array(beforeMessages.suffix(1)), proposals: inlineModel.proposals)
-        check(truncated.count == 2 && truncated[0].requestID == origin, "history truncation restores original anchor")
-        check(ChatTimeline.rows(truncated, proposals: inlineModel.proposals).count == 2, "anchor recovery is idempotent")
+        check(truncated.count == 1 && truncated[0].requestID != origin, "missing source never manufactures anchor")
+        check(ChatTimeline.rows(truncated, proposals: inlineModel.proposals).count == 1, "anchor recovery is idempotent")
+        let automatic=MockChat();automatic.recovery=true
+        let automaticModel=ChatModel(gateway:automatic)
+        automaticModel.enter();await automaticModel.waitForOperation()
+        automatic.failure = .uncertain;automaticModel.draft="בדיקה"
+        check(automaticModel.send(),"automatic request accepted");await automaticModel.waitForOperation()
+        try await Task.sleep(for:.seconds(6.8))
+        check(automatic.submitted.count==4,"initial plus exactly three automatic retries")
+        check(automatic.submitted.map { $0.automaticAttempts ?? 0 } == [0,1,2,3],"durable retry count")
+        check(Set(automatic.submitted.map(\.startedAt)).count==1,"original start never changes")
+        automaticModel.background()
+        let finalPending=automaticModel.pending!.record
+        let autoRestart=ChatModel(gateway:automatic);autoRestart.enter();await autoRestart.waitForOperation()
+        try await Task.sleep(for:.seconds(2.1))
+        check(automatic.submitted.count==4 && autoRestart.pending?.record==finalPending,"restart never resets retry budget")
+        autoRestart.background()
+        let legacy=MockChat();legacy.recovery=true
+        let legacyIdentity=legacy.chatIdentity!
+        legacy.durable[legacyIdentity.owner]=ChatPendingRecord(owner:legacyIdentity.owner,user:legacyIdentity.user,family:legacyIdentity.family,id:UUID(),text:"synthetic",upgraded:true,decision:nil)
+        let legacyModel=ChatModel(gateway:legacy);legacyModel.enter();await legacyModel.waitForOperation()
+        check(legacyModel.historyLoaded,"history loads while old request uncertain")
+        check(legacyModel.retry(),"old pending can query");await legacyModel.waitForOperation()
+        check(legacy.resolutions==1 && legacy.submitted.isEmpty && legacyModel.pending==nil,"old pending only queried and safely unblocks")
+        check(legacyModel.messages.allSatisfy { $0.role != .assistant },"receipt never manufactures assistant source")
+        legacyModel.background()
         print("Chat checks passed: \(count). Synthetic only; no network or device requests.")
     }
 }
