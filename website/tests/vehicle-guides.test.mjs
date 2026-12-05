@@ -5,11 +5,11 @@ import React from 'react'
 import {renderToStaticMarkup} from 'react-dom/server'
 import App,{vehicleGuides as guides} from '../node_modules/.cache/website-tests/App.js'
 const render=pathname=>renderToStaticMarkup(React.createElement(App,{pathname}))
-test('vehicle routes, five entries and two honest future guides',()=>{
+test('vehicle routes, five active entries',()=>{
  assert.deepEqual(guides.map(g=>g.path),['/support/vehicles/add','/support/vehicles/manage','/support/vehicles/android-connection','/support/vehicles/iphone-carplay','/support/vehicles/iphone-bluetooth'])
  assert.equal((render('/support/vehicles').match(/class="guide-list-card"/g)||[]).length,5)
  assert.match(render('/support'),/href="\/support\/vehicles">ניהול רכבים/)
- assert.deepEqual(guides.map(g=>g.steps.length),[4,5,6,0,0])
+ assert.deepEqual(guides.map(g=>g.steps.length),[4,5,6,8,8])
  for(const g of guides){
   const html=render(g.path)
   assert.equal(render(g.path+'/'),html)
@@ -23,9 +23,9 @@ test('vehicle routes, five entries and two honest future guides',()=>{
   }
  }
  for(const g of guides.slice(3)){
-  assert.equal(g.soon,true)
-  assert.match(render(g.path),/מדריך הווידאו יעלה בקרוב/)
-  assert.doesNotMatch(render(g.path),/<video|<figure>|class="guide-step"/)
+  assert.notEqual(g.soon,true)
+  assert.doesNotMatch(render(g.path),/בקרוב/)
+  assert.match(render(g.path),/<video/); assert.match(render(g.path),/class="guide-step/)
  }
 })
 test('original screenshot mapping, permissions and additional vehicle flow',()=>{
@@ -53,3 +53,22 @@ test('Android instructions and native non-autoplay local video',()=>{
  assert.match(html,/aria-describedby="vehicle-video-description"/)
  assert.equal(readFileSync('public/assets/guides/vehicles/android-connection.mov').length,12693344)
 })
+
+ test('iPhone guides have independent media and complete connection/disconnection setup',()=>{
+  for(const [index,method] of [[3,'carplay'],[4,'bluetooth']]) {
+   const g=guides[index],html=render(g.path)
+   assert.equal(g.video.src,`/assets/guides/vehicles/iphone-${method}.mp4`)
+   assert.ok(readFileSync('public'+g.video.src).length>0)
+   assert.match(html,/<video controls="" playsInline="" preload="none"/)
+   assert.doesNotMatch(html,/autoplay|autoPlay|iframe|android-connection.mov/)
+   assert.ok(html.indexOf('<video')<html.indexOf('class="guide-steps"'))
+   for(const step of [g.steps[4],g.steps[6]]) {
+    const text=step.orderedChoices.join(' ')
+    assert.match(text,/Vehicle/);assert.match(text,/פעולה אוטומטית/);assert.match(text,/הוספת קיצור/)
+    if(method==='carplay') assert.match(text,/קבלת עדכון.*כבוי/)
+    else assert.match(text,/מכשירים.*Bluetooth.*כל מכשיר/)
+   }
+   assert.match(g.introduction,/שני קיצורים/)
+   assert.match(JSON.stringify(g.steps),/הגדרת חיבור/);assert.match(JSON.stringify(g.steps),/הגדרת ניתוק/)
+  }
+ })

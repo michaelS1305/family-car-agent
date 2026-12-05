@@ -18,12 +18,12 @@ export const pages: Record<string, { title: string; description: string; index?:
  '/support/bookings': {title: 'מדריכי הזמנת רכב', description: 'הזמנת רכב דרך הסוכן החכם וניהול מרכז ההזמנות.'},
  '/support/bookings/chat': {title: 'איך מזמינים רכב דרך הסוכן החכם?', description: 'מסירת הרכב וטווח הזמן בצ׳אט, השלמת פרטים ובדיקת זמינות להזמנה.'},
  '/support/bookings/manage': {title: 'איך מנהלים את מרכז ההזמנות?', description: 'לוח השנה, פרטי ההזמנות, סרגל הפעולות והרשאות עריכה וביטול.'},
- '/support/vehicles': {title: 'מדריכי ניהול רכבים', description: 'הוספת רכב, פרטי רכב וטיפולים, וחיבור אוטומטי ב־Android. מדריכי iPhone יעלו בהמשך.'},
+ '/support/vehicles': {title: 'מדריכי ניהול רכבים', description: 'הוספת רכב, פרטי רכב וטיפולים, וחיבור אוטומטי ב־Android וב־iPhone באמצעות CarPlay או Bluetooth.'},
  '/support/vehicles/add': {title: 'איך מוסיפים רכב למשפחה?', description: 'הוספת רכב ראשון או נוסף, מילוי פרטי הרכב ושמירתו במשפחה.'},
  '/support/vehicles/manage': {title: 'איך מנהלים פרטי רכב וטיפולים?', description: 'צפייה במצב הרכב, גישה לחיבור אוטומטי, טיפולים ועריכת פרטים לפי הרשאות.'},
  '/support/vehicles/android-connection': {title: 'איך מגדירים זיהוי וחיבור אוטומטי ב־Android?', description: 'מדריך וידאו והוראות לבחירת הרכב, רישומו, Bluetooth והרשאות מיקום.'},
- '/support/vehicles/iphone-carplay': {title: 'זיהוי וחיבור אוטומטי — iPhone CarPlay', description: 'מדריך הווידאו לחיבור iPhone CarPlay יעלה בקרוב.', index: false},
- '/support/vehicles/iphone-bluetooth': {title: 'זיהוי וחיבור אוטומטי — iPhone Bluetooth', description: 'מדריך הווידאו לחיבור iPhone Bluetooth יעלה בקרוב.', index: false},
+ '/support/vehicles/iphone-carplay': {title: 'זיהוי וחיבור אוטומטי — iPhone CarPlay', description: 'מדריך וידאו והוראות לחיבור המכשיר ולהגדרת קיצורי חיבור וניתוק אוטומטיים ב־CarPlay באייפון.'},
+ '/support/vehicles/iphone-bluetooth': {title: 'זיהוי וחיבור אוטומטי — iPhone Bluetooth', description: 'מדריך וידאו והוראות לבחירת התקן Bluetooth ולהגדרת קיצורי חיבור וניתוק אוטומטיים באייפון.'},
 }
 export function pageMetadata(pathname: string) {
  const path = pathname.replace(/\/+$/, '') || '/'

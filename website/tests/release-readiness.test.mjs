@@ -31,7 +31,7 @@ test('unique metadata, production canonicals and conservative coming-soon/404 ro
  }
  assert.equal(pageMetadata('/missing').canonical,null)
  assert.equal(pageMetadata('/missing').robots,'noindex,follow')
- assert.equal(pageMetadata('/support/vehicles/iphone-carplay').robots,'noindex,follow')
+ for(const method of ['carplay','bluetooth']) assert.equal(pageMetadata('/support/vehicles/iphone-'+method).robots,'index,follow')
 })
 test('metadata updates remove stale canonical and social URL when moving to 404',()=>{
  const nodes=[]
@@ -51,7 +51,8 @@ test('production HTML has route metadata before JavaScript; sitemap excludes pla
  const sitemap=readFileSync('dist/sitemap.xml','utf8')
  const expected=Object.keys(pages).filter(path=>pages[path].index!==false).map(path=>'https://familycaragent.com'+path)
  assert.deepEqual([...sitemap.matchAll(/<loc>(.*?)<\/loc>/g)].map(m=>m[1]),expected)
- assert.doesNotMatch(sitemap,/lastmod|404|iphone-carplay|iphone-bluetooth/)
+ assert.doesNotMatch(sitemap,/lastmod|404/)
+ for(const method of ['carplay','bluetooth']) assert.ok(sitemap.includes('/support/vehicles/iphone-'+method))
  assert.match(readFileSync('dist/robots.txt','utf8'),/Sitemap: https:\/\/familycaragent.com\/sitemap.xml/)
  for(const path of Object.keys(pages)) {
   const html=readFileSync('dist'+(path==='/'?'':path)+'/index.html','utf8')
