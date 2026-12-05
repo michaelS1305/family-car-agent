@@ -110,7 +110,7 @@ class VehicleManagementTests(unittest.TestCase):
         self.app.dependency_overrides[api.vehicle_pool] = lambda: Mock(connection=lambda: nullcontext(self.conn))
         self.client = TestClient(self.app)
         self.payload = dict(display_name=' Car ', category='sedan', manufacturer_id=1,
-                            model=' Model ', license_plate='ABC / 12')
+                            model=' Model ', license_plate='1234567')
         self.vehicle = lifecycle.create_vehicle(self.conn, self.owner, self.payload, request_id=uuid4())
         self.path = '/api/vehicles/' + str(self.vehicle.vehicle_ref)
         self.now = self.conn.clock.replace(tzinfo=None)
@@ -149,7 +149,7 @@ class VehicleManagementTests(unittest.TestCase):
 
     def test_edit_full_payload_and_no_internal_identity(self):
         self.conn.manufacturers[3] = ('New maker', True)
-        updated = dict(display_name=' New ', category='suv', manufacturer_id=3, model='Z', license_plate='not-a-regex')
+        updated = dict(display_name=' New ', category='suv', manufacturer_id=3, model='Z', license_plate='00123456')
         response = self.client.put(self.path, json=updated)
         self.assertEqual(response.status_code, 200)
         for field, value in updated.items():

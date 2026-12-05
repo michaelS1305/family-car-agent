@@ -62,20 +62,34 @@ class ChatPendingDisk(context: Context, private val testEncryptionKey: (() -> Se
                 cipher.updateAAD(aad(owner, family))
                 val body = JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
                 PendingChatRequest(owner, it.getString(0), body.getString("message"), family,
-                    body.getBoolean("upgraded"), if (body.isNull("decision")) null else body.getString("decision"))
+                    body.getBoolean("upgraded"), if (body.isNull("decision")) null else body.getString("decision"),
+                    body.optString("startedAt").takeIf { value -> value.isNotEmpty() },body.optInt("automaticAttempts"),body.optLong("retryAt"),body.optBoolean("lookupOnly"))
             }
         }
     }
-    override fun read(owner: String, family: Long) = transaction { read(it, owner, family) }
+    override fun read(owner: String, family: Long) = transaction { db ->
+        read(db,owner,family)?.let { record ->
+            val expired=record.startedAt?.let { java.time.Instant.parse(it).toEpochMilli()<System.currentTimeMillis()-30L*86400000 } ?: true
+            if(expired && record.message.isNotEmpty()) record.copy(message="",lookupOnly=true).also { writePayload(db,it) } else record
+        }
+    }
     override fun save(request: PendingChatRequest) = transaction { db ->
         val old = read(db, request.owner, request.family)
-        if (old != null) { check(old == request); return@transaction }
+        if (old != null) {
+            check(old.copy(automaticAttempts=request.automaticAttempts,retryAt=request.retryAt)==request)
+            check(request.automaticAttempts in old.automaticAttempts..3)
+        }
+        writePayload(db,request)
+    }
+    private fun writePayload(db:SQLiteDatabase,request:PendingChatRequest) {
         val body = JSONObject().put("message", request.message).put("upgraded", request.upgraded)
         request.decision?.let { body.put("decision", it) }
+        request.startedAt?.let { body.put("startedAt",it) }
+        body.put("automaticAttempts",request.automaticAttempts).put("retryAt",request.retryAt).put("lookupOnly",request.lookupOnly)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key()); cipher.updateAAD(aad(request.owner, request.family))
         val payload = cipher.iv + cipher.doFinal(body.toString().toByteArray(Charsets.UTF_8))
-        db.execSQL("INSERT INTO pending(owner,family,id,payload) VALUES(?,?,?,?)", arrayOf(request.owner, request.family, request.requestId, payload))
+        db.execSQL("INSERT INTO pending(owner,family,id,payload) VALUES(?,?,?,?) ON CONFLICT(owner,family) DO UPDATE SET payload=excluded.payload", arrayOf(request.owner, request.family, request.requestId, payload))
     }
     override fun complete(request: PendingChatRequest) = transaction { db ->
         val old = read(db, request.owner, request.family)

@@ -22,7 +22,7 @@ data class VehicleDraft(val name: String = "", val category: VehicleCategory? = 
     val manufacturer: Manufacturer? = null, val manufacturerQuery: String = "",
     val model: String = "", val plate: String = "") {
     val valid get() = name.isNotBlank() && category != null && manufacturer != null &&
-        manufacturerQuery == manufacturer.name && model.isNotBlank() && plate.isNotBlank()
+        manufacturerQuery == manufacturer.name && model.isNotBlank() && LicensePlate.valid(plate)
 }
 data class VehicleSubmission(val requestId: String, val draft: VehicleDraft) {
     fun json(): JSONObject {
@@ -30,7 +30,7 @@ data class VehicleSubmission(val requestId: String, val draft: VehicleDraft) {
         return JSONObject().put("request_id", requestId).put("display_name", draft.name)
             .put("category", checkNotNull(draft.category).wire)
             .put("manufacturer_id", checkNotNull(draft.manufacturer).id)
-            .put("model", draft.model).put("license_plate", draft.plate)
+            .put("model", draft.model).put("license_plate", LicensePlate.input(draft.plate))
     }
 }
 interface VehiclesGateway {

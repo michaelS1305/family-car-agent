@@ -330,6 +330,22 @@ import Combine
             return try await attempt(force: true)
         }
     }
+    func chatQuota(identity: ChatIdentity) async throws -> ChatQuota {
+        let result=try JSONDecoder().decode(ChatQuota.self,from:await agentRequest(identity:identity,path:"api/chat/agent/usage"))
+        guard result.resetDelay != nil else { throw ChatFailure.uncertain }
+        return result
+    }
+    func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
+        let suffix=before.map { "?before="+($0.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed) ?? "") } ?? ""
+        return try ChatCodec.page(await agentRequest(identity:identity,path:"api/chat/agent/history"+suffix))
+    }
+    func chatResolve(identity:ChatIdentity,pending:ChatPendingRecord) async throws -> ChatMessage {
+        let data=try await agentRequest(identity:identity,path:"api/chat/agent/requests/"+pending.id.uuidString+"/status",body:Data("{}".utf8))
+        guard let obj=try JSONSerialization.jsonObject(with:data) as? [String:Any],obj["state"] as? String == "settled",let response=obj["response"] else {
+            throw ChatFailure(kind:.inProgress,retryAfter:5,retryable:true)
+        }
+        return try ChatCodec.reply(JSONSerialization.data(withJSONObject:response),expected:pending.id)
+    }
     func chatHistory(identity: ChatIdentity) async throws -> [ChatMessage] {
         try ChatCodec.history(await chatRequest(identity: identity, id: nil, message: nil))
     }
@@ -362,8 +378,12 @@ import Combine
     }
     func chatSubmit(identity: ChatIdentity, pending: ChatPendingRecord) async throws -> ChatMessage {
         guard pending.matches(identity) else { throw AuthFailure.stale }
-        if !pending.upgraded { return try await chatSend(identity: identity, id: pending.id, message: pending.text) }
+
         var body: [String: Any] = ["request_id": pending.id.uuidString.lowercased(), "protocol": "agent-proposals-v1"]
+        if let started=pending.startedAt {
+            body["started_at"]=ISO8601DateFormatter().string(from:started)
+            body["recovery_protocol"]="chat-recovery-v2"
+        }
         let path: String
         if let decision = pending.decision {
             path = "api/chat/agent/decisions"
@@ -371,7 +391,7 @@ import Combine
             body["revision"] = decision.revision; body["decision"] = decision.decision
         } else {
             path = "api/chat"; body.removeValue(forKey: "protocol")
-            body["agent_protocol"] = "agent-proposals-v1"; body["message"] = pending.text
+            if pending.upgraded { body["agent_protocol"] = "agent-proposals-v1" }; body["message"] = pending.text
         }
         do {
             return try ChatCodec.reply(await agentRequest(identity: identity, path: path,

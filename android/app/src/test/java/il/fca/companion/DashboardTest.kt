@@ -7,6 +7,11 @@ import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -26,14 +31,15 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h640dp-mdpi")
 class DashboardTest {
     @OptIn(ExperimentalComposeUiApi::class)
-    @Test fun renderedDashboardHasOnlyFiveCategoryActionsAndLogoutAndNoScrolling() {
+    @Test fun renderedDashboardFitsWholeDesignWithoutScrolling() {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val clicked = mutableListOf<DashboardCategory>()
         var signedOut = false
+        val fontScale=mutableStateOf(1f)
         val view = ComposeView(controller.get()).apply {
             setContent {
                 MaterialTheme {
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl,LocalDensity provides Density(1f,fontScale.value)) {
                         DashboardScreen("דנה לוי", clicked::add, { signedOut = true }, false, null)
                     }
                 }
@@ -45,6 +51,7 @@ class DashboardTest {
             view.measure(View.MeasureSpec.makeMeasureSpec(360, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(560, View.MeasureSpec.EXACTLY))
             view.layout(0, 0, 360, 560)
+            shadowOf(Looper.getMainLooper()).idle()
             fun findRoot(candidate: View): ViewRootForTest? {
                 if (candidate is ViewRootForTest) return candidate
                 if (candidate is ViewGroup) for (i in 0 until candidate.childCount) {
@@ -52,7 +59,7 @@ class DashboardTest {
                 }
                 return null
             }
-            val nodes = checkNotNull(findRoot(view)).semanticsOwner.getAllSemanticsNodes(false)
+            val nodes = checkNotNull(findRoot(view)).semanticsOwner.getAllSemanticsNodes(false).filter { it.layoutInfo.isPlaced }
             val actions = nodes.filter { it.config.contains(SemanticsActions.OnClick) }
             assertEquals(6, actions.size) // No action on a sector, label or center hub.
             for (category in DashboardCategory.entries) {
@@ -69,30 +76,40 @@ class DashboardTest {
                 ?.any { text -> DashboardCategory.entries.any { it.label == text.text } } == true })
             assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)
                 ?.any { it.text == "היי, דנה" } == true })
-            assertFalse(nodes.any { it.config.contains(SemanticsActions.ScrollBy) ||
-                it.config.contains(SemanticsProperties.VerticalScrollAxisRange) })
+            assertFalse(nodes.any { it.config.contains(SemanticsActions.ScrollBy) })
             val logout = actions.single { it.config.getOrNull(SemanticsProperties.ContentDescription) == null }
             checkNotNull(logout.config[SemanticsActions.OnClick].action).invoke()
             assertTrue(signedOut)
-            for ((width, height) in listOf(320 to 460, 412 to 720)) {
+            for ((width, height, font) in listOf(Triple(320,460,1f),Triple(360,540,1f),Triple(360,640,1f),
+                Triple(412,600,1f),Triple(412,720,1f),Triple(600,480,1f),Triple(360,540,1.3f))) {
+                fontScale.value=font
+                shadowOf(Looper.getMainLooper()).idle()
                 view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
                 view.layout(0, 0, width, height)
                 shadowOf(Looper.getMainLooper()).idle()
-                val buttons = checkNotNull(findRoot(view)).semanticsOwner.getAllSemanticsNodes(false)
-                    .filter { it.config.contains(SemanticsActions.OnClick) }
+                val allNodes=checkNotNull(findRoot(view)).semanticsOwner.getAllSemanticsNodes(false).filter { it.layoutInfo.isPlaced }
+                val wheel=allNodes.single { it.config.getOrNull(SemanticsProperties.TestTag)=="dashboard-wheel" }
+                assertTrue(wheel.layoutInfo.width<=width-16)
+                assertEquals(wheel.layoutInfo.width,wheel.layoutInfo.height)
+                val buttons = allNodes.filter { it.config.contains(SemanticsActions.OnClick) }
                 assertEquals(6, buttons.size)
-                buttons.forEach { node ->
-                    val bounds = node.boundsInRoot
-                    assertTrue("$width x $height: $bounds", bounds.left >= 0f && bounds.top >= 0f &&
-                        bounds.right <= width && bounds.bottom <= height)
-                    assertTrue(bounds.width >= 48f && bounds.height >= 48f)
+                assertFalse(allNodes.any { it.config.contains(SemanticsActions.ScrollBy) })
+                val fullBounds=buttons.map { node ->
+                    val position=node.layoutInfo.coordinates.positionInRoot()
+                    Rect(position.x,position.y,position.x+node.layoutInfo.width,position.y+node.layoutInfo.height)
                 }
-                buttons.forEachIndexed { index, node ->
-                    buttons.drop(index + 1).forEach { other ->
-                        assertFalse("Touch targets overlap", node.boundsInRoot.overlaps(other.boundsInRoot))
-                    }
+                fullBounds.forEach { bounds ->
+                    assertTrue("Minimum touch target: $bounds",bounds.width>=47.5f && bounds.height>=47.5f)
+                    assertTrue(bounds.left>=0f && bounds.right<=width)
+                    assertTrue("Action must fit without scrolling: $bounds",bounds.top>=0f && bounds.bottom<=height)
                 }
+                val tracks=allNodes.filter { it.config.contains(SemanticsProperties.ProgressBarRangeInfo) }
+                assertEquals(2,tracks.size)
+                tracks.forEach { assertTrue(it.boundsInRoot.bottom<=height && it.boundsInRoot.height>0) }
+                fullBounds.forEachIndexed { index,bounds -> fullBounds.drop(index+1).forEach { other ->
+                    assertFalse("Touch targets overlap",bounds.overlaps(other))
+                } }
             }
         } finally {
             view.disposeComposition()

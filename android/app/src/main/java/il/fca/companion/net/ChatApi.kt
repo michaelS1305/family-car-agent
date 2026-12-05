@@ -9,10 +9,19 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class ChatMessage(val requestId: String, val role: String, val content: String,
-    val timestamp: String, val requestStatus: String)
+    val timestamp: String, val requestStatus: String, val sequence:Long? = null)
 data class ChatReply(val requestId: String, val assistant: ChatMessage, val proposals: List<ChatProposal> = emptyList())
 data class ChatProposal(val id: String, val revision: Int, val state: String, val title: String, val lines: List<String>, val originRequestId: String? = null, val createdAt: String? = null, val completionText: String? = null)
+data class ChatPage(val messages: List<ChatMessage>, val proposals: List<ChatProposal>, val nextCursor:String?, val serverTime:String?)
+data class ChatQuotaPeriod(val remaining:Int,val exhausted:Boolean,val resetAt:String)
+data class ChatQuota(val daily:ChatQuotaPeriod,val monthly:ChatQuotaPeriod,val serverTime:String) {
+    val blocked get()=daily.exhausted || monthly.exhausted
+    val hint get()=if(monthly.exhausted) "המכסה החודשית מוצתה" else if(daily.exhausted) "המכסה היומית מוצתה" else null
+}
 interface ChatGateway {
+    suspend fun quota(owner:String):ChatQuota = throw ChatFailure.uncertain()
+    suspend fun page(owner:String,before:String?):ChatPage = ChatPage(history(owner),proposals(owner),null,null)
+    suspend fun resolve(request:il.fca.companion.ui.PendingChatRequest):ChatReply = throw ChatFailure.uncertain()
     suspend fun agentEnabled(owner: String): Boolean = false
     suspend fun proposals(owner: String): List<ChatProposal> = emptyList()
     suspend fun submit(request: il.fca.companion.ui.PendingChatRequest): ChatReply {
@@ -32,6 +41,25 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
         catch (_: IOException) { throw ChatFailure.uncertain() }
         catch (_: Exception) { throw ChatFailure.uncertain() }
     }
+    override suspend fun quota(owner:String)=request {
+        val obj=JSONObject(api.chat(owner,"/api/chat/agent/usage","GET",null))
+        fun period(name:String):ChatQuotaPeriod {
+            val v=obj.getJSONObject(name);val percent=v.getInt("remaining_percentage");require(percent in 0..100)
+            val reset=v.getString("reset_at");Instant.parse(reset)
+            return ChatQuotaPeriod(percent,v.getBoolean("exhausted"),reset)
+        }
+        ChatQuota(period("daily"),period("monthly"),obj.getString("server_time").also { Instant.parse(it) })
+    }
+    override suspend fun page(owner:String,before:String?) = request {
+        val path="/api/chat/agent/history"+(before?.let { "?before="+java.net.URLEncoder.encode(it,"UTF-8") } ?: "")
+        val raw=api.chat(owner,path,"GET",null); val obj=JSONObject(raw)
+        ChatPage(parseHistory(raw),parseProposals(obj),obj.optString("next_cursor").takeIf { it.isNotEmpty() && it!="null" },obj.getString("server_time"))
+    }
+    override suspend fun resolve(request:il.fca.companion.ui.PendingChatRequest) = request {
+        val obj=JSONObject(api.chat(request.owner,"/api/chat/agent/requests/${request.requestId}/status","POST",JSONObject()))
+        if(obj.getString("state")!="settled") throw ChatFailure(ChatFailure.Kind.IN_PROGRESS,retryAfterSeconds=5,retryable=true)
+        parseReply(obj.getJSONObject("response").toString(),request.requestId)
+    }
     override suspend fun history(owner: String) = request {
         parseHistory(api.chat(owner, "/api/chat/history?limit=30", "GET", null))
     }
@@ -50,11 +78,11 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
     }
 
     override suspend fun submit(request: il.fca.companion.ui.PendingChatRequest): ChatReply {
-        if (!request.upgraded) return send(request.owner, request.requestId, request.message)
         return request {
             val body = request.decision?.let(::JSONObject) ?: JSONObject().put("message", request.message)
+            request.startedAt?.let { body.put("started_at",it).put("recovery_protocol","chat-recovery-v2") }
             body.put("request_id", request.requestId)
-            body.put(if (request.decision == null) "agent_protocol" else "protocol", "agent-proposals-v1")
+            if(request.upgraded) body.put(if (request.decision == null) "agent_protocol" else "protocol", "agent-proposals-v1")
             try {
                 parseReply(api.chat(request.owner, if (request.decision == null) "/api/chat" else "/api/chat/agent/decisions", "POST", body), request.requestId)
             } catch (error: ChatFailure) {
@@ -85,7 +113,7 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
             UUID.fromString(id)
             val role = string(obj, "role").also { require(it == "user" || it == "assistant") }
             val timestamp = string(obj, "created_at").also { Instant.parse(it) }
-            return ChatMessage(id, role, string(obj, "content"), timestamp, status)
+            return ChatMessage(id, role, string(obj, "content"), timestamp, status, if(obj.has("message_id")) obj.getLong("message_id") else null)
         }
         internal fun parseReply(body: String, expected: String): ChatReply {
             val obj = JSONObject(body)
@@ -98,7 +126,7 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
             val items = JSONObject(body).getJSONArray("messages")
             return (0 until items.length()).map { index ->
                 val obj = items.getJSONObject(index)
-                val status = string(obj, "request_status").also { require(it in setOf("completed", "failed")) }
+                val status = string(obj, "request_status").also { require(it in setOf("processing", "completed", "failed")) }
                 message(obj, string(obj, "request_id"), status)
             } // Server returns chronological order; preserve its ordering for equal timestamps.
         }

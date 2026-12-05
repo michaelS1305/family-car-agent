@@ -106,6 +106,7 @@ internal fun AuthenticatedAppShell(
     val state = remember {
         AppShellState()
     }
+    LaunchedEffect(state.mode, state.category, chat.ownerGeneration) { if(state.category==null) chat.refreshQuota() }
     LaunchedEffect(firstVehicleSetup, setupIdentity) {
         if (firstVehicleSetup != null && setupIdentity != null) {
             firstVehicleSetup.activate(setupIdentity)
@@ -176,7 +177,8 @@ internal fun AuthenticatedAppShell(
                     retry = chat::retryPendingRequest,
                     reloadHistory = chat::loadHistory,
                     userName = authenticatedName,
-                    decide = chat::decide
+                    decide = chat::decide,
+                    loadOlder = chat::loadOlder, onConnected = chat::connected, onBackground = chat::background
                 )
 
                 androidx.compose.animation.AnimatedVisibility(
@@ -217,7 +219,7 @@ internal fun AuthenticatedAppShell(
                                 state::openCategory,
                                 logout,
                                 logoutBusy,
-                                logoutError
+                                logoutError, chat.state.quota, chat.state.quotaStale, chat.state.quotaLoading
                             )
                         } else if (
                             category == DashboardCategory.HISTORY

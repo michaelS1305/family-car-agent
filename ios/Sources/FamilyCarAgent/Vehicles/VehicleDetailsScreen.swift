@@ -138,7 +138,7 @@ struct VehicleDetailsScreen: View {
         panel {
             heading("פרטי רכב", symbol: "pencil") { model.open(.edit) }
             infoRow("שם הרכב", vehicle.name); infoRow("סוג רכב", vehicle.category?.label)
-            infoRow("יצרן", vehicle.manufacturerName); infoRow("דגם", vehicle.model); infoRow("מספר רכב", vehicle.plate)
+            infoRow("יצרן", vehicle.manufacturerName); infoRow("דגם", vehicle.model); infoRow("מספר רכב", LicensePlate.display(vehicle.plate))
         }
     }
     private func infoRow(_ label: String, _ value: String?) -> some View {
@@ -179,6 +179,7 @@ private struct VehicleDetailsEditor: View {
                         .disabled(!model.canWrite)
                     }
                     if let error = model.operationError { Text(error).foregroundStyle(FCAColors.color(.error)) }
+                    PlateSupportLink(message: model.operationError)
                     if model.requiresReview {
                         Button("רענון ובדיקת נתוני השרת", action: model.reviewServerState).disabled(model.loading || model.maintenanceLoading)
                     } else if sheet != .connection {
@@ -265,7 +266,7 @@ private struct VehicleDetailsEditor: View {
                     }
                 }.frame(height: min(144, CGFloat(model.matches.count) * 44))
             }
-            field("דגם", value: binding(\.model), focus: .model); field("מספר רכב", value: binding(\.plate), focus: .plate)
+            field("דגם", value: binding(\.model), focus: .model); LicensePlateField(value: binding(\.plate)).disabled(!model.canWrite)
         }
     }
 }

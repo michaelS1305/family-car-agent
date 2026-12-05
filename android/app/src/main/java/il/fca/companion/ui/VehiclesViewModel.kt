@@ -131,7 +131,8 @@ internal class VehiclesViewModel(private val api: VehiclesGateway, private val i
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (valid(owner, version) && state.pending === request) state = state.copy(submitting = false,
-                    submitError = if (e is HttpFailure && e.status == 403) "אין הרשאה להוספת רכב"
+                    pending = if (e is HttpFailure && LicensePlate.error(e.status, e.diagnosticCode) != null) null else request,
+                    submitError = if (e is HttpFailure && LicensePlate.error(e.status, e.diagnosticCode) != null) LicensePlate.error(e.status, e.diagnosticCode) else if (e is HttpFailure && e.status == 403) "אין הרשאה להוספת רכב"
                         else "לא ניתן לאשר את הוספת הרכב. נסו שוב עם אותם הפרטים.")
             }
         }

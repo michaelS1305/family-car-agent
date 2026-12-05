@@ -70,10 +70,11 @@ internal fun AddVehicleScreen(model: VehiclesViewModel) {
             }
         }
         VehicleField("דגם", draft.model, "דגם", R.drawable.single_car_icon, editable) { model.edit(draft.copy(model = it)) }
-        VehicleField("מספר רכב", draft.plate, "לדוגמה: 123-45-678", R.drawable.license_plate_icon, editable) {
+        LicensePlateField(draft.plate, editable) {
             model.edit(draft.copy(plate = it))
         }
         state.submitError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        PlateSupportLink(state.submitError)
         Button(onClick = model::submit, enabled = draft.valid && !state.submitting,
             modifier = Modifier.fillMaxWidth().height(56.dp), shape = RoundedCornerShape(20.dp),
             colors = ButtonDefaults.buttonColors(containerColor = VehicleInk)) {

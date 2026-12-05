@@ -65,3 +65,12 @@ assert 'chat.mode = .dashboard' in cta and 'navigation.open(.vehicles)' in cta
 assert '.add' not in cta and 'AddVehicleScreen' not in cta
 assert 'previous.contains(.vehicles)' in shell
 print('PASS: invitation asset, safe shared-model wiring, existing Vehicles route, adaptive modal (static)')
+
+# Quota icons use the owner-provided transparent PNGs without re-tinting,
+# cropping or modifying their source pixels (temporary exporter is unavailable).
+for original,bundled in [('daily_usage_bar_icon','daily_usage_bar_icon'),('monthly_usage','monthly_usage_icon')]:
+    source=root.parent/'assets/icons/archive'/f'{original}.png'
+    destination=assets/'icons/archive'/f'{bundled}.png'
+    assert source.read_bytes()==destination.read_bytes()
+    assert source.read_bytes()[25]==6  # RGBA PNG
+print('Quota original PNG integrity: 2/2')

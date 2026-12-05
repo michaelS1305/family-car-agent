@@ -44,9 +44,10 @@ struct AddVehicleScreen: View {
                             }
                         }
                         field("דגם", hint: "דגם", icon: "single_car_icon.png", focus: .model, value: binding(\.model))
-                        field("מספר רכב", hint: "לדוגמה: 123-45-678", icon: "license_plate.png", focus: .plate, value: binding(\.plate))
+                        LicensePlateField(value: binding(\.plate), focus: Binding(get: { focused == .plate }, set: { focused = $0 ? .plate : nil })).disabled(!model.editable).id(Field.plate)
                         if let error = model.submitError { Text(error).foregroundStyle(FCAColors.color(.error)) }
                         else if !model.canCreate { Text("אין הרשאה להוספת רכב").foregroundStyle(FCAColors.color(.error)) }
+                        PlateSupportLink(message: model.submitError)
                         Button {
                             focused = nil; model.submit()
                             if let first = model.firstInvalidField {

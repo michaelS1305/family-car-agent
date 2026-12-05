@@ -32,7 +32,7 @@ actor VehiclesSessionBackend: BackendTransport, VehiclesTransport, VehicleDetail
     AuthCheck.check(entry.vehiclesIdentity == nil, "Vehicles blocked before activation")
     await entry.login(apple: false)
     guard let identity = entry.vehiclesIdentity else { preconditionFailure("missing identity") }
-    let draft = VehicleDraft(name: "Synthetic", category: .sedan, manufacturer: VehicleManufacturer(id: 1, name_he: "Test"), manufacturerQuery: "Test", model: "Test", plate: "Test")
+    let draft = VehicleDraft(name: "Synthetic", category: .sedan, manufacturer: VehicleManufacturer(id: 1, name_he: "Test"), manufacturerQuery: "Test", model: "Test", plate: "0012345")
     let request = VehicleSubmission(requestID: UUID(), draft: draft)
     _ = try await entry.vehiclesRequest(identity: identity, operation: .create(request))
     let bodies = await backend.bodies

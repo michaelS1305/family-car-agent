@@ -10,7 +10,7 @@ class HttpFailure(val status: Int, val diagnosticCode: String? = null) : IOExcep
 object Http {
     private val diagnosticCodes = setOf(
         "DEVICE_NOT_FOUND_OR_UNAVAILABLE", "VEHICLE_NOT_FOUND_OR_UNAVAILABLE",
-        "DEVICE_OR_VEHICLE_UNAVAILABLE"
+        "DEVICE_OR_VEHICLE_UNAVAILABLE", "VEHICLE_LICENSE_PLATE_IN_USE", "INVALID_VEHICLE_LICENSE_PLATE"
     )
     internal fun failure(connection: HttpURLConnection, status: Int): HttpFailure {
         // Bound memory; never retain the body/message or attach parsing exceptions.
@@ -35,8 +35,10 @@ object Http {
         execute(base, path, method, body, bearer, apiKey, error = ::failure)
 
     internal fun chatRequest(base: String, path: String, method: String, body: JSONObject?, bearer: String): String {
-        require((path in setOf("/api/chat", "/api/chat/agent/decisions") && method == "POST") ||
-            (path in setOf("/api/chat/history?limit=30", "/api/chat/agent/capabilities", "/api/chat/agent/proposals") && method == "GET"))
+        val page = Regex("/api/chat/agent/history(?:\\?before=[A-Za-z0-9_%=-]+)?").matches(path)
+        val status = Regex("/api/chat/agent/requests/[0-9a-fA-F-]{36}/status").matches(path)
+        require((page && method=="GET") || (status && method=="POST") || (path in setOf("/api/chat", "/api/chat/agent/decisions") && method == "POST") ||
+            (path in setOf("/api/chat/history?limit=30", "/api/chat/agent/capabilities", "/api/chat/agent/usage", "/api/chat/agent/proposals") && method == "GET"))
         return execute(base, path, method, body, bearer, null,
             readTimeoutMillis = if (method == "POST") 90000 else 15000, error = ChatFailure::read)
     }

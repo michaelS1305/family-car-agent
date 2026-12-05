@@ -69,8 +69,14 @@ class LifecyclePostgresTests(unittest.TestCase):
                 return operation(conn, user or self.current, *args, request_id=uuid4())
             return operation(conn, user or self.current, *args)
 
+    def payload(self, name='רכב משפחתי', key=None):
+        maker = self.query("INSERT INTO vehicle_manufacturers(name_he) VALUES('Plate test maker') ON CONFLICT(name_he) DO UPDATE SET is_active=true RETURNING id")[0][0]
+        number = (key or uuid4()).int % 10000000
+        return dict(display_name=name, category='sedan', manufacturer_id=maker,
+                    model='Model', license_plate=f'{number:07d}')
+
     def vehicle(self, user=None):
-        return self.call(lifecycle.create_vehicle, {'display_name': 'רכב משפחתי'}, user=user)
+        return self.call(lifecycle.create_vehicle, self.payload(), user=user)
 
     def device(self, user=None):
         return self.call(lifecycle.register_device, {'platform': 'android'}, user=user)
@@ -107,12 +113,12 @@ class LifecyclePostgresTests(unittest.TestCase):
     def test_metadata_creation_replay_and_original_creator_authorization(self):
         manufacturer = self.query("INSERT INTO vehicle_manufacturers(name_he) VALUES('Maker') RETURNING id")[0][0]
         payload = dict(display_name=' New ', category='suv', manufacturer_id=manufacturer,
-                       model=' Model ', license_plate=' 12-ABC ')
+                       model=' Model ', license_plate=' 12-345-67 ')
         key = uuid4()
         with self.connection() as conn:
             first = lifecycle.create_vehicle(conn, self.current, payload, request_id=key)
         self.assertEqual((first.model, first.license_plate, first.manufacturer_name_he),
-                         (' Model ', ' 12-ABC ', 'Maker'))
+                         (' Model ', '1234567', 'Maker'))
         self.query('UPDATE vehicle_manufacturers SET is_active=false WHERE id=%s', (manufacturer,))
         with self.connection() as conn:
             self.assertEqual(lifecycle.create_vehicle(conn, self.current, payload, request_id=key), first)
@@ -128,13 +134,13 @@ class LifecyclePostgresTests(unittest.TestCase):
     def test_names_match_database_whitespace_rule(self):
         for name in ('', ' ', '\t', '\n\r', ' \t\n\v\f '):
             with self.assertRaises(VehicleIdentityError) as caught:
-                self.call(lifecycle.create_vehicle, {'display_name': name})
+                self.call(lifecycle.create_vehicle, self.payload(name))
             self.assertEqual(caught.exception.status_code, 422)
         name = ' רכב חדש '
-        vehicle = self.call(lifecycle.create_vehicle, {'display_name': name})
+        vehicle = self.call(lifecycle.create_vehicle, self.payload(name))
         self.assertEqual(vehicle.display_name, name)
-        payload = dict(display_name='New', category='sedan', manufacturer_id=1, model='Model', license_plate='ABC')
-        self.query("INSERT INTO vehicle_manufacturers(id,name_he) VALUES(1,'Maker')")
+        payload = dict(display_name='New', category='sedan', manufacturer_id=1, model='Model', license_plate='12345678')
+        self.query("INSERT INTO vehicle_manufacturers(id,name_he) VALUES(1,'Maker') ON CONFLICT(id) DO NOTHING")
         with self.assertRaises(VehicleIdentityError) as denied:
             self.call(lifecycle.update_vehicle, vehicle.vehicle_ref, payload, user=self.peer)
         self.assertEqual(denied.exception.status_code, 403)
@@ -346,7 +352,7 @@ class LifecyclePostgresTests(unittest.TestCase):
     def test_caller_rollback_undoes_lifecycle(self):
         with self.assertRaisesRegex(RuntimeError, 'rollback'), self.connection() as conn:
             with conn.transaction():
-                lifecycle.create_vehicle(conn, self.current, {'display_name': 'X'}, request_id=uuid4())
+                lifecycle.create_vehicle(conn, self.current, self.payload('X'), request_id=uuid4())
                 lifecycle.register_device(conn, self.current, {'platform': 'ios'}, request_id=uuid4())
                 raise RuntimeError('rollback')
         self.assertEqual(self.query('SELECT count(*) FROM vehicles'), [(0,)])

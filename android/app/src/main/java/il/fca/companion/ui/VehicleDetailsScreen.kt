@@ -178,7 +178,7 @@ internal fun VehicleDetailsScreen(model: VehicleDetailsViewModel, companion: Com
                         VehiclePanel {
                             SectionHeading("פרטי רכב", if (s.canManage) R.drawable.ic_edit else null) { model.open(VehicleDialog.EDIT) }
                             listOf("שם הרכב" to v.name, "סוג רכב" to v.category?.label, "יצרן" to v.manufacturerName,
-                                "דגם" to v.model, "מספר רכב" to v.plate).forEach { (label, value) ->
+                                "דגם" to v.model, "מספר רכב" to LicensePlate.display(v.plate)).forEach { (label, value) ->
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Text(label, Modifier.weight(1f), color = VehicleInk)
                                     Text(value ?: "—", Modifier.weight(1.4f), color = VehicleInk)
@@ -246,6 +246,7 @@ private fun VehicleDetailsDialog(model: VehicleDetailsViewModel) {
                 VehicleDialog.EDIT -> VehicleEditFields(model)
             }
             s.operationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            PlateSupportLink(s.operationError)
             val valid = when (dialog) {
                 VehicleDialog.EDIT -> s.draft.valid && s.draft.manufacturer in s.catalog
                 VehicleDialog.MAINTENANCE -> s.description.isNotBlank()
@@ -310,5 +311,5 @@ private fun VehicleEditFields(model: VehicleDetailsViewModel) {
         }
     }
     OutlinedTextField(d.model, { model.edit(d.copy(model = it)) }, label = { Text("דגם") }, enabled = !s.busy, modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(d.plate, { model.edit(d.copy(plate = it)) }, label = { Text("מספר רכב") }, enabled = !s.busy, modifier = Modifier.fillMaxWidth())
+    LicensePlateField(d.plate, !s.busy) { model.edit(d.copy(plate = it)) }
 }

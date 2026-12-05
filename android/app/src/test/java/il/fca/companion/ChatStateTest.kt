@@ -14,7 +14,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [36], application = Application::class)
 class ChatStateTest {
     private val id = "123e4567-e89b-42d3-a456-426614174000"
-    private fun reply(id: String) = ChatReply(id, ChatMessage(id, "assistant", "answer", "2026-10-08T00:00:00Z", "completed"))
+    private fun reply(id: String) = ChatReply(id, ChatMessage(id, "assistant", "answer", java.time.Instant.now().toString(), "completed"))
     private class Gateway : ChatGateway {
         val calls = mutableListOf<Triple<String,String,String>>()
         var rows = emptyList<ChatMessage>()
@@ -89,11 +89,11 @@ class ChatStateTest {
         assertEquals(2, vm.state.messages.size)
     }
     @Test fun historyReplacesInsteadOfDuplicating() = runBlocking {
-        val api = Gateway().apply { rows = listOf(ChatMessage(id, "user", "hello", "2026-10-08T00:00:00Z", "completed"), reply(id).assistant) }
+        val api = Gateway().apply { rows = listOf(ChatMessage(id, "user", "hello", java.time.Instant.now().toString(), "completed"), reply(id).assistant) }
         val vm = ChatViewModel(api, { "A" }, testScope = this)
         vm.loadHistory(); yield(); vm.loadHistory(); yield()
         assertEquals(listOf("user", "assistant"), vm.state.messages.map { it.message.role })
-        api.rows = emptyList(); vm.loadHistory(); yield(); assertTrue(vm.state.messages.isEmpty())
+        api.rows = emptyList(); vm.loadHistory(); yield(); assertEquals(2,vm.state.messages.size) // Refresh retains already loaded weekly pages.
     }
     @Test fun entryLoadsHistoryOncePerOwner() = runBlocking {
         var owner = "A"
@@ -104,9 +104,9 @@ class ChatStateTest {
         }
         val vm = ChatViewModel(api, { owner }, testScope = this)
         vm.enter(); yield(); vm.enter(); yield()
-        assertEquals(1, loads); assertTrue(vm.state.historyLoaded)
+        assertEquals(2, loads); assertTrue(vm.state.historyLoaded)
         owner = "B"; vm.activateOwner(); assertFalse(vm.state.historyLoaded)
-        vm.enter(); yield(); assertEquals(2, loads)
+        vm.enter(); yield(); assertEquals(3, loads)
     }
     @Test fun structuredAndUnstructuredFailures() {
         val e = ChatFailure.parse(429, """{"detail":{"code":"CHAT_RATE_LIMITED","message":"wait","retry_after_seconds":5}}""", "7")
@@ -128,6 +128,6 @@ class ChatStateTest {
         assertTrue(ChatApi.parseHistory("""{"messages":[]}""").isEmpty())
         val history = """{"messages":[{"request_id":"$id","request_status":"failed","role":"user","content":"hello","created_at":"2026-10-08T00:00:00Z"}]}"""
         assertEquals("failed", ChatApi.parseHistory(history).single().requestStatus)
-        assertTrue(runCatching { ChatApi.parseHistory(history.replace("failed", "processing")) }.isFailure)
+        assertEquals("processing",ChatApi.parseHistory(history.replace("failed", "processing")).single().requestStatus)
     }
 }

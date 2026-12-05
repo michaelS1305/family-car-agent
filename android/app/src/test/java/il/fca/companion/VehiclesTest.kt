@@ -18,8 +18,24 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class VehiclesTest {
+    @Test fun definitivePlateConflictAllowsCorrectionButUnexpectedStatusPreservesRetry() = runBlocking {
+        val api = Gateway().apply { createAction = { throw HttpFailure(409, "VEHICLE_LICENSE_PLATE_IN_USE") } }
+        val model = vm(api, this)
+        try {
+            model.start(); settle(); model.add(); settle(); model.edit(draft()); model.submit(); settle()
+            assertNull(model.state.pending)
+            assertEquals(LicensePlate.takenMessage, model.state.submitError)
+            model.edit(draft().copy(plate = "7654321"))
+            assertEquals("7654321", model.state.draft.plate)
+            api.createAction = { throw HttpFailure(500, "VEHICLE_LICENSE_PLATE_IN_USE") }
+            model.submit(); settle()
+            assertNotNull(model.state.pending)
+            model.edit(draft())
+            assertEquals("7654321", model.state.draft.plate)
+        } finally { model.stop() }
+    }
     private val maker = Manufacturer(1, "יונדאי")
-    private fun draft() = VehicleDraft("  רכב !  ", VehicleCategory.SEDAN, maker, maker.name, " דגם/自由 ", " AB- 12 ")
+    private fun draft() = VehicleDraft("  רכב !  ", VehicleCategory.SEDAN, maker, maker.name, " דגם/自由 ", " 12-345-67 ")
     private fun vehicle(n: Int, retired: Boolean = false) = ManagedVehicle(UUID(0, n.toLong()).toString(), "רכב $n",
         Instant.EPOCH.plusSeconds(n.toLong()), if (retired) Instant.EPOCH else null, null, null, null, null, null)
     private class Gateway : VehiclesGateway {
@@ -79,7 +95,7 @@ class VehiclesTest {
         assertFalse(draft().copy(manufacturer = null).valid)
         assertFalse(draft().copy(manufacturerQuery = "arbitrary").valid)
         val request = VehicleSubmission(UUID.randomUUID().toString(), draft()).json()
-        assertEquals(draft().name, request.getString("display_name")); assertEquals(draft().plate, request.getString("license_plate"))
+        assertEquals(draft().name, request.getString("display_name")); assertEquals(LicensePlate.input(draft().plate), request.getString("license_plate"))
         assertEquals(draft().model, request.getString("model")); assertEquals(1, request.getInt("manufacturer_id"))
         assertEquals(6, request.length()); assertEquals(4, UUID.fromString(request.getString("request_id")).version())
         VehicleCategory.entries.forEach { assertEquals(it.wire,

@@ -52,10 +52,7 @@ def reserve(conn, environment, request_id, token, call_id, amount):
     prior = conn.execute('''SELECT quota_day,quota_month FROM ai_provider_calls
         WHERE environment=%s AND chat_request_id=%s AND state<>'cancelled' ORDER BY created_at LIMIT 1''', (environment, request_id)).fetchone()
     if not prior:
-        counts = conn.execute('''SELECT count(DISTINCT chat_request_id) FILTER (WHERE quota_day=%s),
-            count(DISTINCT chat_request_id) FILTER (WHERE quota_month=%s)
-            FROM ai_provider_calls WHERE environment=%s AND user_id=%s AND state<>'cancelled' ''',
-            (day, month, environment, user)).fetchone()
+        counts = quota_usage(conn, environment, user, day, month)
         if counts[0] >= policy[2] or counts[1] >= policy[3]:
             raise BudgetUnavailable('AI_USER_QUOTA_EXCEEDED')
     conn.execute('INSERT INTO ai_budget_periods(environment,month) VALUES(%s,%s) ON CONFLICT DO NOTHING', (environment, month))
@@ -129,3 +126,38 @@ def cleanup(conn):
         WHERE month < (clock_timestamp() AT TIME ZONE 'UTC')::date-INTERVAL '12 months'
         AND NOT EXISTS(SELECT 1 FROM ai_provider_calls c WHERE c.environment=p2.environment AND c.budget_month=p2.month)
         ORDER BY month LIMIT 100)''')
+
+
+def quota_usage(conn, environment, user, day, month):
+    """The same logical-request counter used by admission and the read-only UI."""
+    return conn.execute("""SELECT count(DISTINCT chat_request_id) FILTER (WHERE quota_day=%s),
+        count(DISTINCT chat_request_id) FILTER (WHERE quota_month=%s)
+        FROM ai_provider_calls WHERE environment=%s AND user_id=%s AND state<>'cancelled' """,
+        (day,month,environment,user)).fetchone()
+
+
+def quota_fraction(limit, used):
+    remaining=max(0,limit-used)
+    exhausted=limit<=0 or remaining==0
+    return {'remaining_percentage':0 if exhausted else max(1,min(100,remaining*100//limit)),
+            'exhausted':exhausted}
+
+
+def quota_status(pool, user):
+    from datetime import timedelta,timezone
+    from environment import resolve_environment
+    from agent_proposals import scope
+    environment=resolve_environment()
+    with pool.connection() as conn:
+        conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        scope(conn,user)
+        row=conn.execute("SELECT daily_messages,monthly_messages,clock_timestamp() AT TIME ZONE 'UTC' FROM ai_budget_policies WHERE environment=%s",(environment,)).fetchone()
+        if not row: raise BudgetUnavailable('AI_POLICY_UNAVAILABLE')
+        daily,monthly,now=row
+        day_used,month_used=quota_usage(conn,environment,user.user_id,now.date(),now.date().replace(day=1))
+        now=now.replace(tzinfo=timezone.utc)
+        tomorrow=(now+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
+        next_month=(now.replace(day=1)+timedelta(days=32)).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+        return {'daily':{**quota_fraction(daily,day_used),'reset_at':tomorrow.isoformat()},
+                'monthly':{**quota_fraction(monthly,month_used),'reset_at':next_month.isoformat()},
+                'server_time':now.isoformat()}

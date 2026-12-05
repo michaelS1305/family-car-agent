@@ -28,7 +28,7 @@ class HttpDiagnosticsTest {
 
     @Test fun extractsOnlyExplicitlyAllowedCodes() {
         for (code in listOf("DEVICE_NOT_FOUND_OR_UNAVAILABLE", "VEHICLE_NOT_FOUND_OR_UNAVAILABLE",
-                "DEVICE_OR_VEHICLE_UNAVAILABLE")) {
+                "DEVICE_OR_VEHICLE_UNAVAILABLE", "VEHICLE_LICENSE_PLATE_IN_USE", "INVALID_VEHICLE_LICENSE_PLATE")) {
             val error = failure("""{"detail":{"code":"$code","message":"secret coordinates token"}}""")
             assertEquals(code, error.diagnosticCode)
             assertEquals("HTTP 404", error.message)

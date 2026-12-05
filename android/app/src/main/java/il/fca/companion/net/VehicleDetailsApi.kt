@@ -70,7 +70,7 @@ class VehicleDetailsApi(private val api: FcaApi) : VehicleDetailsGateway {
         internal fun editBody(draft: VehicleDraft): JSONObject {
             require(draft.valid)
             return JSONObject().put("display_name", draft.name).put("category", draft.category!!.wire)
-                .put("manufacturer_id", draft.manufacturer!!.id).put("model", draft.model).put("license_plate", draft.plate)
+                .put("manufacturer_id", draft.manufacturer!!.id).put("model", draft.model).put("license_plate", LicensePlate.input(draft.plate))
         }
         internal fun parseMaintenance(body: String): List<VehicleMaintenance> {
             val rows = JSONArray(body)

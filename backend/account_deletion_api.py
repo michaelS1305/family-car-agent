@@ -149,6 +149,8 @@ async def _recover(stop):
         # Independent bounded financial retention; never changes deletion decisions.
         from ai_budget import maintain
         await asyncio.to_thread(maintain, pool)
+        from chat_recovery import maintain as maintain_chat
+        await asyncio.to_thread(maintain_chat, pool)
         try:
             await asyncio.wait_for(stop.wait(), timeout=5)
         except TimeoutError:
