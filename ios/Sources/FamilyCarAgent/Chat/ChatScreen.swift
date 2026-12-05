@@ -152,7 +152,14 @@ struct ChatScreen: View {
         }
         .onDisappear { model.background();monitor?.cancel();monitor=nil }
         .onChange(of:scenePhase) { _,phase in if phase == .active { model.enter() } else { model.background() } }
-        .overlay(alignment:.top) { if copied { Text("הועתק").padding(8).background(.regularMaterial,in:Capsule()) } }
+        .overlay(alignment: .top) {
+            if copied {
+                Text("הועתק").font(.caption).foregroundStyle(ChatStyle.ink).padding(8)
+                    .background(FCAColors.color(.surface), in: Capsule())
+                    .overlay(Capsule().stroke(ChatStyle.border, lineWidth: 1))
+                    .allowsHitTesting(false)
+            }
+        }
     }
     private func proposalCard(_ proposal: ChatProposal) -> some View {
         VStack(alignment: .leading, spacing: 12) {
