@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -28,6 +29,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -63,23 +66,39 @@ internal fun DashboardScreen(name: String, openCategory: (DashboardCategory) -> 
                              quotaStale:Boolean=false, quotaLoading:Boolean=false) {
     BoxWithConstraints(Modifier.fillMaxSize().background(DashboardBackground)) {
         val compact = maxHeight < 540.dp
-        val viewport = with(LocalDensity.current) { maxHeight.roundToPx() }
-        SubcomposeLayout(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=8.dp,vertical=4.dp)) { constraints ->
-            val loose=constraints.copy(minHeight=0,maxHeight=Constraints.Infinity)
-            val header=subcompose("header") {
+        val baseDensity=LocalDensity.current
+        val accessibility=baseDensity.fontScale>=1.5f
+        val viewport=with(baseDensity) { maxHeight.roundToPx() }-with(baseDensity) { 8.dp.roundToPx() }
+        SubcomposeLayout(Modifier.fillMaxWidth()
+            .then(if(accessibility) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+            .padding(horizontal=8.dp,vertical=4.dp)) { constraints ->
+            val availableHeight=if(accessibility) viewport else constraints.maxHeight
+            // Fit the entire composition, not just the wheel. Keep the user's font scale.
+            var nextScale=1f
+            var chosen:List<androidx.compose.ui.layout.Placeable> = emptyList()
+            var chosenGap=0
+            var chosenHeight=0
+            for(attempt in 0 until 8) {
+                val scale=nextScale
+                val scaledWidth=(constraints.maxWidth*scale).toInt()
+                val loose=Constraints(maxWidth=scaledWidth)
+                fun part(key:String,content:@Composable () -> Unit)=subcompose("$attempt-$key") {
+                    CompositionLocalProvider(LocalDensity provides Density(baseDensity.density*scale,baseDensity.fontScale),content=content)
+                }.single().measure(loose)
+            val header=part("header") {
                 val wordmarkBlend=if (LocalFcaDark.current) BlendMode.SrcOver else BlendMode.Multiply
                 Image(painterResource(if (LocalFcaDark.current) R.drawable.family_car_agent_road_logo_1__dark else R.drawable.fca_header_wordmark),"Family Car Agent",
                     Modifier.widthIn(max=255.dp).fillMaxWidth().height(if(compact) 64.dp else 85.dp).scale(.9f)
                         .graphicsLayer { compositingStrategy=CompositingStrategy.Offscreen;blendMode=wordmarkBlend })
-            }.single().measure(loose.copy(minWidth=0))
-            val greeting=subcompose("greeting") {
+            }
+            val greeting=part("greeting") {
                 Text(dashboardGreeting(name),color=DashboardInk,fontSize=if(compact) 24.sp else 28.sp,
                     fontWeight=FontWeight.Bold,textAlign=TextAlign.Center,modifier=Modifier.fillMaxWidth())
-            }.single().measure(loose)
-            val logoutArea=subcompose("logout") {
+            }
+            val logoutArea=part("logout") {
                 Column(Modifier.fillMaxWidth().heightIn(min=70.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
                     if(logoutError!=null) Text(logoutError,color=DashboardInk,fontSize=12.sp,textAlign=TextAlign.Center)
-                    TextButton(onClick=logout,enabled=!logoutBusy,modifier=Modifier.widthIn(min=144.dp).heightIn(min=48.dp)
+                    TextButton(onClick=logout,enabled=!logoutBusy,modifier=Modifier.widthIn(min=144.dp).heightIn(min=48.dp/scale)
                         .background(fcaColor(Color.White,FcaColorRole.SURFACE).copy(alpha=.65f),RoundedCornerShape(50))
                         .border(1.dp,fcaColor(Color.White,FcaColorRole.SURFACE),RoundedCornerShape(50))) {
                         Image(painterResource(R.drawable.logout_icon),null,Modifier.size(36.dp),colorFilter=fcaControlIconFilter())
@@ -87,20 +106,28 @@ internal fun DashboardScreen(name: String, openCategory: (DashboardCategory) -> 
                         Text("התנתקות",color=DashboardInk,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
                     }
                 }
-            }.single().measure(loose)
-            val quotaArea=subcompose("quota") { QuotaCard(quota,quotaStale,quotaLoading) }.single().measure(loose)
-            val gap=6.dp.roundToPx()
-            val fixed=header.height+greeting.height+logoutArea.height+quotaArea.height+gap
-            val diameter=minOf(constraints.maxWidth,maxOf(192.dp.roundToPx(),viewport-8.dp.roundToPx()-fixed))
-            val wheel=subcompose("wheel") { DashboardWheel(diameter.toDp(),openCategory) }.single().measure(Constraints.fixed(diameter,diameter))
-            val height=maxOf(viewport-8.dp.roundToPx(),fixed+diameter)
+            }
+            val quotaArea=part("quota") { QuotaCard(quota,quotaStale,quotaLoading) }
+
+                val gap=(6.dp.toPx()*scale).toInt()
+                val diameter=scaledWidth
+                val wheel=part("wheel") { DashboardWheel(with(baseDensity) { diameter.toDp() }/scale,openCategory,48.dp/scale) }
+                val parts=listOf(header,greeting,wheel,logoutArea,quotaArea)
+                val contentHeight=parts.sumOf { it.height }+gap
+                chosen=parts;chosenGap=gap;chosenHeight=contentHeight
+                if(accessibility || contentHeight<=availableHeight) break
+                // Reserve the unscaled logout touch height, then fit the remaining design.
+                val touchHeight=48.dp.toPx()
+                nextScale=scale*((availableHeight-touchHeight)/(contentHeight-touchHeight)).coerceIn(.1f,.98f)
+            }
+            val height=if(accessibility) maxOf(availableHeight,chosenHeight) else availableHeight
             layout(constraints.maxWidth,height) {
                 var y=0
-                header.placeRelative((constraints.maxWidth-header.width)/2,y);y+=header.height
-                greeting.placeRelative(0,y);y+=greeting.height+gap
-                wheel.placeRelative((constraints.maxWidth-diameter)/2,y);y+=diameter
-                logoutArea.placeRelative(0,y);y+=logoutArea.height
-                quotaArea.placeRelative(0,y)
+                chosen.forEachIndexed { index,part ->
+                    part.placeRelative((constraints.maxWidth-part.width)/2,y)
+                    y+=part.height
+                    if(index==1) y+=chosenGap
+                }
             }
         }
     }
@@ -116,19 +143,23 @@ internal fun QuotaCard(quota:il.fca.companion.net.ChatQuota?,stale:Boolean,loadi
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val measurer=rememberTextMeasurer()
             val density=LocalDensity.current
-            val titleStyle=TextStyle(fontSize=14.sp)
-            val badgeStyle=TextStyle(fontSize=14.sp,fontWeight=FontWeight.SemiBold)
+            // Scale the row furniture to its actual width before considering an accessibility layout.
+            val rowScale=(maxWidth.value/320f).coerceIn(.85f,1f)
+            val iconSize=(28*rowScale).dp
+            val spacing=(6*rowScale).dp
+            val titleStyle=androidx.compose.material3.LocalTextStyle.current.merge(TextStyle(fontSize=(14*rowScale).sp))
+            val badgeStyle=titleStyle.copy(fontWeight=FontWeight.SemiBold)
             val titleWidth=with(density) { maxOf(measurer.measure("מכסה יומית",titleStyle).size.width,measurer.measure("מכסה חודשית",titleStyle).size.width).toDp()+2.dp }
-            val badgeWidth=with(density) { measurer.measure("100%",badgeStyle).size.width.toDp()+16.dp }
-            val stacked=maxWidth < 28.dp+titleWidth+badgeWidth+24.dp+48.dp
+            val badgeWidth=with(density) { measurer.measure("100%",badgeStyle).size.width.toDp()+10.dp }
+            val stacked=maxWidth < iconSize+titleWidth+badgeWidth+spacing*3+48.dp
             Column(verticalArrangement=Arrangement.spacedBy(12.dp)) {
                 listOf(Triple("מכסה יומית",R.drawable.daily_usage_bar_icon,quota?.daily),
                     Triple("מכסה חודשית",R.drawable.monthly_usage_icon,quota?.monthly)).forEach { (title,icon,period) ->
                     Column(Modifier.fillMaxWidth().semantics(mergeDescendants=true) {
                         contentDescription=title+", "+(period?.let { "${it.remaining}% נותרו" } ?: "לא זמין")
                     },verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                            Image(painterResource(icon),null,Modifier.size(28.dp),colorFilter=fcaControlIconFilter())
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(spacing)) {
+                            Image(painterResource(icon),null,Modifier.size(iconSize),colorFilter=fcaControlIconFilter())
                             Text(title,color=ink,style=titleStyle,maxLines=if(stacked) Int.MAX_VALUE else 1,
                                 modifier=if(stacked) Modifier.weight(1f) else Modifier.width(titleWidth))
                             if(!stacked) QuotaTrack(period?.remaining,ink,track,Modifier.weight(1f))
@@ -147,15 +178,17 @@ internal fun QuotaCard(quota:il.fca.companion.net.ChatQuota?,stale:Boolean,loadi
 
 @Composable
 private fun QuotaTrack(remaining:Int?,ink:Color,track:Color,modifier:Modifier) {
-    Box(modifier.height(11.dp).background(track,RoundedCornerShape(50))) {
+    Box(modifier.height(11.dp).background(track,RoundedCornerShape(50)).semantics {
+        progressBarRangeInfo=if(remaining==null) ProgressBarRangeInfo.Indeterminate else ProgressBarRangeInfo(remaining.toFloat(),0f..100f)
+    }) {
         if(remaining!=null) Box(Modifier.fillMaxHeight().fillMaxWidth(remaining/100f).background(ink,RoundedCornerShape(50)))
     }
 }
 
 @Composable
-private fun DashboardWheel(diameter: Dp, openCategory: (DashboardCategory) -> Unit) {
+private fun DashboardWheel(diameter: Dp, openCategory: (DashboardCategory) -> Unit, minimumTarget:Dp=48.dp) {
     val palette = fcaPalette()
-    Box(Modifier.size(diameter).drawWithCache {
+    Box(Modifier.size(diameter).testTag("dashboard-wheel").drawWithCache {
         val center = Offset(size.width / 2f, size.height / 2f)
         val radius = size.minDimension * .46f
         val hub = radius * .23f
@@ -192,8 +225,8 @@ private fun DashboardWheel(diameter: Dp, openCategory: (DashboardCategory) -> Un
             drawCircle(palette.resolve(Color.White, FcaColorRole.SURFACE).copy(alpha = .85f), hub, style = Stroke(hub * .12f))
         }
     }) {
-        val targetWidth = (diameter * .25f).coerceAtLeast(48.dp)
-        val targetHeight = (diameter * .28f).coerceAtLeast(48.dp)
+        val targetWidth = (diameter * .25f).coerceAtLeast(minimumTarget)
+        val targetHeight = (diameter * .28f).coerceAtLeast(minimumTarget)
         DashboardCategory.entries.forEach { category ->
             Box(Modifier.align(AbsoluteAlignment.TopLeft)
                 .absoluteOffset(x = diameter * category.anchorX - targetWidth / 2,

@@ -37,7 +37,7 @@ class QuotaLayoutTest {
     }
     @OptIn(ExperimentalComposeUiApi::class)
     @Test fun readableQuotaAtDifferentWidthsDensityAndFontScales() {
-        for((width,font,density) in listOf(Triple(360,1f,1f),Triple(320,1.3f,2.625f),Triple(280,2f,1f),Triple(240,3f,1f))) {
+        for((width,font,density) in listOf(Triple(360,1f,1f),Triple(320,1f,1f),Triple(360,1.3f,2.625f),Triple(320,1.3f,2.625f),Triple(280,2f,1f),Triple(240,3f,1f))) {
             for(percent in listOf(100,75,0)) {
                 val controller=Robolectric.buildActivity(ComponentActivity::class.java).setup()
                 val period=ChatQuotaPeriod(percent,percent==0,"2027-01-01T00:00:00Z")
@@ -52,6 +52,17 @@ class QuotaLayoutTest {
                     view.measure(View.MeasureSpec.makeMeasureSpec(pixels,View.MeasureSpec.EXACTLY),View.MeasureSpec.makeMeasureSpec(1600,View.MeasureSpec.AT_MOST))
                     view.layout(0,0,pixels,view.measuredHeight);shadowOf(Looper.getMainLooper()).idle()
                     val nodes=checkNotNull(root(view)).semanticsOwner.getAllSemanticsNodes(false)
+                    val tracks=nodes.filter { it.config.contains(SemanticsProperties.ProgressBarRangeInfo) }
+                    assertEquals(2,tracks.size)
+                    assertEquals(tracks[0].boundsInRoot.width,tracks[1].boundsInRoot.width,1f)
+                    assertEquals(tracks[0].boundsInRoot.left,tracks[1].boundsInRoot.left,1f)
+                    if(font<=1.3f) {
+                        val labels=nodes.filter { it.config.getOrNull(SemanticsProperties.Text)?.any { t -> t.text.startsWith("מכסה ") }==true }
+                        assertEquals(2,labels.size)
+                        labels.zip(tracks).forEach { (label,bar) ->
+                            assertEquals(label.boundsInRoot.center.y,bar.boundsInRoot.center.y,2f)
+                        }
+                    }
                     val layouts=mutableListOf<TextLayoutResult>()
                     for(node in nodes) node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
                     val badges=layouts.filter { it.layoutInput.text.text=="$percent%" }
