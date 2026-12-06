@@ -60,6 +60,31 @@ protocol ObservableObject: AnyObject {}
     func release() { pause = false; continuation?.resume(); continuation = nil }
 }
 
+@MainActor final class ControlledQuotaSleep {
+    var delays: [TimeInterval] = []
+    var cancellations = 0
+    private var sleeper: CheckedContinuation<Void, Never>?
+    private var registration: CheckedContinuation<Void, Never>?
+    func sleep(_ delay: TimeInterval) async throws {
+        delays.append(delay)
+        await withCheckedContinuation { continuation in
+            precondition(sleeper == nil, "only one pending reset")
+            sleeper = continuation
+            registration?.resume(); registration = nil
+        }
+        if Task.isCancelled { cancellations += 1 }
+        try Task.checkCancellation()
+    }
+    func registered() async {
+        if sleeper != nil { return }
+        await withCheckedContinuation { registration = $0 }
+    }
+    func fire() {
+        precondition(sleeper != nil, "reset registered before firing")
+        let pending = sleeper; sleeper = nil; pending?.resume()
+    }
+}
+
 @main struct ChatChecks {
     @MainActor static var count = 0
     @MainActor static func check(_ condition: Bool, _ label: String) { precondition(condition, label); count += 1 }
@@ -86,15 +111,39 @@ protocol ObservableObject: AnyObject {}
         check(quotaModel.quotaStale && quotaModel.quota != nil,"same owner stale data")
         quotaGateway.chatIdentity=nil;quotaModel.synchronize();check(quotaModel.quota==nil,"quota identity fence")
         check(quota().resetDelay==43200,"reset based on server clock")
-        let resetGateway=MockChat();let resetModel=ChatModel(gateway:resetGateway)
-        resetGateway.quotaValue=ChatQuota(daily:.init(remaining_percentage:0,exhausted:true,reset_at:"2027-01-01T12:00:00.050Z"),monthly:quota().monthly,server_time:quota().server_time)
-        resetModel.enter()
-        for _ in 0..<20 { await Task.yield() }
-        check(resetModel.quota?.blocked==true,"quota before reset")
-        resetGateway.quotaValue=quota()
-        try await Task.sleep(for:.milliseconds(120))
-        check(resetGateway.quotaReads==2 && resetModel.quota?.blocked==false,"one shot refresh confirms reset")
-        resetModel.background()
+        // Also executed with Apple Foundation by the existing macOS CI checks.
+        let resetValue=ChatQuota(daily:.init(remaining_percentage:0,exhausted:true,reset_at:"2027-01-01T12:00:00.050Z"),monthly:quota().monthly,server_time:quota().server_time)
+        check(abs((resetValue.resetDelay ?? -1)-0.05)<0.000001,"fractional ISO reset delay is 50ms")
+        for _ in 0..<25 {
+            let timer=ControlledQuotaSleep();let resetGateway=MockChat()
+            let resetModel=ChatModel(gateway:resetGateway,quotaResetSleep:timer.sleep)
+            resetGateway.quotaValue=resetValue;resetModel.enter()
+            await resetModel.waitForQuotaRefresh();await timer.registered()
+            check(resetGateway.quotaReads==1,"exactly one initial quota read")
+            check(resetModel.quota?.blocked==true,"quota before reset")
+            check(timer.delays.count==1 && abs(timer.delays[0]-0.05)<0.000001,"scheduled reset delay is 50ms")
+            resetGateway.quotaValue=quota();timer.fire()
+            await resetModel.waitForQuotaReset()
+            check(resetGateway.quotaReads==2,"one shot reset performs exactly two quota reads")
+            check(resetModel.quota?.blocked==false,"one shot refresh confirms reset")
+            check(!resetModel.quotaLoading && !resetModel.quotaStale,"quota refresh completed")
+            await timer.registered()
+            resetModel.background();timer.fire()
+            await resetModel.waitForQuotaReset()
+            check(timer.cancellations==1,"background cancels scheduled reset")
+            check(resetGateway.quotaReads==2,"background reset performs no additional read")
+        }
+        let identityTimer=ControlledQuotaSleep();let identityGateway=MockChat()
+        let identityModel=ChatModel(gateway:identityGateway,quotaResetSleep:identityTimer.sleep)
+        identityGateway.quotaValue=resetValue;identityModel.enter()
+        await identityModel.waitForQuotaRefresh();await identityTimer.registered()
+        identityGateway.chatIdentity=ChatIdentity(owner:UUID(),user:3,family:4,generation:0,version:0)
+        identityModel.synchronize();identityTimer.fire()
+        await identityModel.waitForQuotaReset()
+        check(identityTimer.cancellations==1,"identity change cancels old reset")
+        check(identityGateway.quotaReads==1,"old timer cannot refresh new identity")
+        check(identityModel.quota==nil,"old identity quota cleared")
+        identityModel.background()
 
         let id = UUID()
         func row(_ role: String, _ content: String = "טקסט") -> String {

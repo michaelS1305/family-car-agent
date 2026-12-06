@@ -45,7 +45,16 @@ import Combine
     private let gateway: any ChatGateway
     private let now: () -> Date
     private var operation: Task<Void, Never>?
-    init(gateway: any ChatGateway, now: @escaping () -> Date = Date.init) { self.gateway = gateway; self.now = now }
+    private let quotaResetSleep: @MainActor (TimeInterval) async throws -> Void
+    init(gateway: any ChatGateway, now: @escaping () -> Date = Date.init,
+         quotaResetSleep: @escaping @MainActor (TimeInterval) async throws -> Void = {
+             try await Task.sleep(for: .seconds($0))
+         }) {
+        self.gateway = gateway; self.now = now; self.quotaResetSleep = quotaResetSleep
+    }
+    // Completion barriers for standalone checks; neither method starts work.
+    func waitForQuotaRefresh() async { await quotaTask?.value }
+    func waitForQuotaReset() async { await quotaReset?.value; await quotaTask?.value }
     var canSend: Bool {
         quota?.blocked != true && identity != nil && identity == gateway.chatIdentity && historyLoaded && !historyLoading && historyError == nil && !sending && pending == nil &&
         ChatCodec.validInput(draft.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -101,7 +110,7 @@ import Combine
                 quota=value;quotaLoading=false;quotaStale=false;quotaReset?.cancel()
                 if foreground,let delay=value.resetDelay,delay>0 {
                     quotaReset=Task {
-                        do { try await Task.sleep(for:.seconds(delay)) } catch { return }
+                        do { try await quotaResetSleep(delay) } catch { return }
                         guard !Task.isCancelled,foreground else { return }
                         refreshQuota()
                     }
