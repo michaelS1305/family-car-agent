@@ -358,7 +358,7 @@ def get_chat_history(current_user, limit=CHAT_HISTORY_LIMIT):
     ]
 
 
-def _finalize_request(chat_request_id, lease_token, current_user, response):
+def _finalize_request(chat_request_id, lease_token, current_user, response, *, ad_eligible=False):
     assistant = response["assistant_message"]
     with pool.connection() as conn:
         require_user(conn, current_user.user_id)
@@ -415,7 +415,13 @@ def _finalize_request(chat_request_id, lease_token, current_user, response):
             ).fetchone()
             if not completed:
                 raise ChatLeaseLostError()
+            if ad_eligible:
+                from chat_ads import stamp_completed
+                stamp_completed(conn, current_user, chat_request_id)
             _check_finalization_deadline(conn, chat_request_id)
+    if ad_eligible:
+        from chat_ads import synchronize
+        synchronize(pool, current_user)
     event('finalization','completed',request_id=response.get('request_id'))
     return response
 
@@ -600,7 +606,7 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
             info=get(conn,current_user,row[0]) if row else None
         if info:
             response={**_response(request_id,"ההצעה נשמרה. בדקו את הפרטים בכרטיס לפני אישור."),'proposals':[info]}
-            return _finalize_request(chat_request_id,lease_token,current_user,response)
+            return _finalize_request(chat_request_id,lease_token,current_user,response,ad_eligible=True)
         return None
     recovered=recover_proposal()
     if recovered is not None: return recovered
@@ -641,6 +647,8 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         response = _response(request_id, reply)
         if agent_tools:
             response["proposals"] = agent_tools.proposals
+        if agent_tools is not None:
+            return _finalize_request(chat_request_id, lease_token, current_user, response, ad_eligible=True)
         return _finalize_request(chat_request_id, lease_token, current_user, response)
     except IdentityUnavailable:
         raise

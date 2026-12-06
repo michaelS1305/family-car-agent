@@ -300,6 +300,7 @@ def load_main_module(environment=None):
                 "vehicle_api": stub_module("vehicle_api", router=Mock()),
                 "device_api": stub_module("device_api", router=Mock()),
                 "agent_api": stub_module("agent_api", router=Mock()),
+                "chat_ads_api": stub_module("chat_ads_api", router=Mock()),
                 "native_push_api": stub_module("native_push_api", router=Mock()),
                 "native_push_worker": stub_module("native_push_worker", native_lifespan=Mock()),
                 "dotenv": dotenv_stub,
