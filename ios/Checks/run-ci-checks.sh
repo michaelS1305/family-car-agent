@@ -7,6 +7,7 @@ out=$(mktemp -d "${TMPDIR:-/tmp}/fca-ios-ci.XXXXXX")
 trap 'rm -rf "$out"' EXIT
 bash Checks/run-auth-checks.sh
 bash Checks/run-chat-checks.sh
+bash Checks/run-chat-ads-checks.sh
 bash Checks/run-dashboard-checks.sh
 bash Checks/run-family-checks.sh
 bash Checks/run-vehicles-checks.sh
@@ -14,6 +15,7 @@ bash Checks/run-vehicle-details-checks.sh
 bash Checks/run-history-checks.sh
 python3 Checks/check-entry-resources.py
 python3 Checks/check-chat-resources.py
+python3 Checks/check-chat-ads-resources.py
 python3 Checks/check-navigation-assets.py
 python3 Checks/check-dashboard-resources.py
 python3 Checks/check-family-resources.py

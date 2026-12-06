@@ -335,6 +335,16 @@ import Combine
         guard result.resetDelay != nil else { throw ChatFailure.uncertain }
         return result
     }
+    func chatAdsRequest(identity: ChatIdentity, path: String, body: Data?) async throws -> Data {
+        guard let transport = api as? any AgentChatTransport, let sessions,
+              chatIdentity == identity else { throw AuthFailure.stale }
+        let token = try await sessions.access(owner: identity.owner, force: false)
+        guard chatIdentity == identity else { throw AuthFailure.stale }
+        // A claim with an uncertain transport result is deliberately never retried.
+        let data = try await transport.agentChat(token: token, path: path, body: body)
+        guard chatIdentity == identity else { throw AuthFailure.stale }
+        return data
+    }
     func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
         let suffix=before.map { "?before="+($0.addingPercentEncoding(withAllowedCharacters:.urlQueryAllowed) ?? "") } ?? ""
         return try ChatCodec.page(await agentRequest(identity:identity,path:"api/chat/agent/history"+suffix))

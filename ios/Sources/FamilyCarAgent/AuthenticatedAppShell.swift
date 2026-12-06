@@ -14,6 +14,9 @@ enum ChatStyle {
 struct AuthenticatedAppShell: View {
     @ObservedObject var entry: EntryModel
     @StateObject private var chat: ChatModel
+    @StateObject private var ads: ChatAdsController
+    @ObservedObject private var adConsent = AdConsent.shared
+    @Environment(\.scenePhase) private var adScenePhase
     @StateObject private var vehicles: VehiclesModel
     @StateObject private var bookings: BookingModel
     @StateObject private var errors = AppErrorPresentation()
@@ -23,6 +26,13 @@ struct AuthenticatedAppShell: View {
     init(entry: EntryModel) {
         self.entry = entry
         _chat = StateObject(wrappedValue: ChatModel(gateway: entry))
+        _ads = StateObject(wrappedValue: ChatAdsController(
+            identity: { [weak entry] in entry?.chatIdentity },
+            request: { [weak entry] identity, path, body in
+                guard let entry else { throw AuthFailure.stale }
+                return try await entry.chatAdsRequest(identity: identity, path: path, body: body)
+            }, source: GoogleChatAdSource.shared, consent: { AdConsent.shared.canRequestAds },
+            production: (try? AppEnvironment.current()) == .production))
         _vehicles = StateObject(wrappedValue: VehiclesModel(gateway: entry))
         _bookings = StateObject(wrappedValue: BookingModel(gateway: entry))
     }
@@ -30,7 +40,7 @@ struct AuthenticatedAppShell: View {
         NavigationStack(path: $navigation.path) {
         ZStack(alignment: .bottom) {
             ZStack {
-                ChatScreen(model: chat, userName: entry.me?.name ?? "", retryHistory: retryHistory)
+                ChatScreen(model: chat, ads: ads, userName: entry.me?.name ?? "", retryHistory: retryHistory)
                     .opacity(chat.mode == .chat ? 1 : 0)
                     .allowsHitTesting(chat.mode == .chat)
                     .accessibilityHidden(chat.mode != .chat)
@@ -81,19 +91,26 @@ struct AuthenticatedAppShell: View {
         }
         .overlay { if errors.isPresented { AppErrorDialog(presentation: errors) } }
         .onChange(of: chat.historyError) { _, _ in presentHistoryError() }
+        .onChange(of: adsActive) { _, _ in synchronizeAds() }
+        .onChange(of: adConsent.revision) { _, _ in ads.consentChanged(); synchronizeAds() }
         .onChange(of: chat.mode) { _, _ in errors.reset();chat.refreshQuota() }
         .task {
+            chat.adRequestStarted = { [weak ads] id in ads?.requestStarted(id) }
+            chat.adAnswerReady = { [weak ads] id in ads?.answerReady(id) }
+            synchronizeAds()
             navigation.synchronize(entry.chatIdentity); chat.enter()
             firstVehicleSetup.activate(entry.chatIdentity)
             if firstVehicleSetup.needsCheck(entry.chatIdentity) { vehicles.start() }
         }
         .onChange(of: invitationSnapshot) { _, value in firstVehicleSetup.observe(value) }
         .onChange(of: entry.chatIdentity) { _, identity in
+            ads.leave()
             errors.reset()
             vehicles.stop(); navigation.synchronize(identity); chat.enter()
             bookings.synchronize()
             firstVehicleSetup.activate(identity)
             if firstVehicleSetup.needsCheck(identity) { vehicles.start() }
+            synchronizeAds()
         }
         .onChange(of: navigation.path) { previous, path in
             errors.reset()
@@ -107,8 +124,11 @@ struct AuthenticatedAppShell: View {
             keyboardVisible = frame.minY < UIScreen.main.bounds.height
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
-        .onDisappear { errors.reset(); vehicles.stop(); chat.synchronize() }
+        .onDisappear { ads.leave(); errors.reset(); vehicles.stop(); chat.synchronize() }
     }
+
+    private var adsActive: Bool { chat.mode == .chat && navigation.isRoot && adScenePhase == .active }
+    private func synchronizeAds() { if adsActive { ads.enter() } else { ads.leave() } }
 
     private var invitationSnapshot: FirstVehicleSetupSnapshot {
         FirstVehicleSetupSnapshot(identity: entry.chatIdentity, current: vehicles.current,

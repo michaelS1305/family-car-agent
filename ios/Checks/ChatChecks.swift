@@ -144,9 +144,12 @@ protocol ObservableObject: AnyObject {}
         policy.userScrolled(distance: 48); check(policy.following, "threshold")
 
         let gateway = MockChat(); let model = ChatModel(gateway: gateway, now: { now })
+        var adStarts: [UUID] = []; var adAnswers: [UUID] = []
+        model.adRequestStarted = { adStarts.append($0) }; model.adAnswerReady = { adAnswers.append($0) }
         model.draft = "cannot send yet"; check(!model.send(), "initial blocked")
         model.enter(); model.enter(); await model.waitForOperation()
         check(gateway.historyCalls == 1 && model.showSuggestions, "single history / suggestions")
+        check(adStarts.isEmpty && adAnswers.isEmpty, "history never emits ad events")
         check(ChatModel.suggestions.count == 3, "suggestions")
         model.draft = ChatModel.suggestions[0]
         check(gateway.calls.isEmpty, "suggestion never sends")
@@ -161,9 +164,11 @@ protocol ObservableObject: AnyObject {}
         gateway.failure = .uncertain; gateway.release(); await model.waitForOperation()
         let original = gateway.calls[0]
         check(model.pending != nil && model.messages[0].delivery == .failed && !model.sending, "uncertain retained")
+        check(adStarts.count == 1 && adAnswers.isEmpty, "uncertain response never signals display")
         model.loadHistory(); await model.waitForOperation(); check(gateway.historyCalls == 3, "uncertain history remains readable")
         gateway.failure = nil; model.loadHistory(); await model.waitForOperation(); check(model.retry(), "retry accepted"); await model.waitForOperation()
         check(gateway.calls.count == 2 && gateway.calls[1].0 == original.0 && gateway.calls[1].1 == original.1, "same id and payload")
+        check(adStarts == [original.0] && adAnswers == [original.0], "recovery emits answer for original live start only")
         check(model.messages.count == 2 && model.pending == nil && model.messages.allSatisfy { $0.delivery == .completed }, "no duplicate user")
         gateway.failure = limited; model.draft = "rate limited"; check(model.send(), "second request"); await model.waitForOperation()
         check(!model.retry() && !model.canRetry(at: now.addingTimeInterval(7)) && model.canRetry(at: now.addingTimeInterval(8)), "retry deadline")
@@ -187,6 +192,8 @@ protocol ObservableObject: AnyObject {}
         upgraded.cards = [ChatProposal(proposal_id:card.id,revision:card.revision,state:card.state,presentation:card.presentation,expires_at:card.expires_at,origin_request_id:id)]
         upgraded.history=[ChatMessage(requestID:id,role:.assistant,content:"בדקו את הכרטיס",timestamp:Date(),delivery:.completed)]
         let first = ChatModel(gateway: upgraded); first.enter(); await first.waitForOperation()
+        var decisionAdEvents = 0
+        first.adRequestStarted = { _ in decisionAdEvents += 1 }; first.adAnswerReady = { _ in decisionAdEvents += 1 }
         check(first.agentEnabled && first.proposals == upgraded.cards, "capability and structured card")
         upgraded.failure = .uncertain
         upgraded.quotaValue=quota(true,true);first.refreshQuota()
@@ -195,6 +202,7 @@ protocol ObservableObject: AnyObject {}
         check(first.decide(upgraded.cards[0], approve: true), "structured approval despite exhausted quota")
         await first.waitForOperation()
         let durable = first.pending!.record
+        check(decisionAdEvents == 0, "approval excluded from ad events")
         check(upgraded.durable[durable.owner] == durable && durable.decision?.revision == 3, "persist before uncertain decision")
         check(!first.decide(upgraded.cards[0], approve: true), "no concurrent decision")
         let restarted = ChatModel(gateway: upgraded); restarted.enter()
@@ -203,6 +211,13 @@ protocol ObservableObject: AnyObject {}
         check(restarted.retry(), "retry restored decision"); await restarted.waitForOperation()
         check(upgraded.submitted.suffix(2).allSatisfy { $0.id==durable.id && $0.startedAt==durable.startedAt && $0.decision==durable.decision }, "lost response identical payload")
         check(upgraded.durable[durable.owner] == nil && restarted.pending == nil, "acknowledgment clears exact request")
+        var cancellationAdEvents = 0
+        restarted.adRequestStarted = { _ in cancellationAdEvents += 1 }
+        restarted.adAnswerReady = { _ in cancellationAdEvents += 1 }
+        check(restarted.decide(upgraded.cards[0], approve: false), "synthetic cancellation accepted")
+        await restarted.waitForOperation()
+        check(upgraded.submitted.last?.decision?.decision == "cancel" && cancellationAdEvents == 0,
+              "successful cancellation never emits ad events")
         upgraded.storageFails = true; restarted.draft = "בדיקה"
         let before = upgraded.submitted.count
         check(!restarted.send() && upgraded.submitted.count == before, "storage failure prevents network")

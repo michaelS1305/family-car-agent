@@ -4,6 +4,9 @@ import Combine
 #endif
 
 @MainActor final class ChatModel: ObservableObject {
+    // Ephemeral presentation events only; history and decisions never emit starts.
+    var adRequestStarted: ((UUID) -> Void)?
+    var adAnswerReady: ((UUID) -> Void)?
     @Published private(set) var quota: ChatQuota?
     @Published private(set) var quotaLoading=false
     @Published private(set) var quotaStale=false
@@ -174,6 +177,7 @@ import Combine
         let request = Pending(identity: identity, record: record)
         messages.append(ChatMessage(requestID: request.id, role: .user, content: text, timestamp: now(), delivery: .pending))
         pending = request; draft = ""; scrollRequest += 1
+        adRequestStarted?(request.id)
         submit(request)
         return true
     }
@@ -213,6 +217,7 @@ import Combine
                     else { proposals.append(card) }
                 }
                 pending = nil; error = nil; retryNotBefore = nil
+                if request.record.decision == nil && !reply.content.isEmpty { adAnswerReady?(request.id) }
                 guard valid(request.identity, revision) else { return }
                 sending = false;loadHistory()
             } catch {

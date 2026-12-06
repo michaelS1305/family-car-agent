@@ -3,6 +3,11 @@
 <plist version="1.0"><dict>
     <key>CFBundleDisplayName</key><string>FCA Dev</string>
     <key>FCAEnvironment</key><string>development</string>
+    <key>GADApplicationIdentifier</key><string>ca-app-pub-3940256099942544~1458002511</string>
+    <key>GADDelayAppMeasurementInit</key><true/>
+    <key>SKAdNetworkItems</key><array><dict>
+        <key>SKAdNetworkIdentifier</key><string>cstr6suwn9.skadnetwork</string>
+    </dict></array>
     <key>FirebaseAppDelegateProxyEnabled</key><false/>
     <key>FirebaseMessagingAutoInitEnabled</key><false/>
     <key>FirebaseMessagingInstallationIdEnabled</key><false/>

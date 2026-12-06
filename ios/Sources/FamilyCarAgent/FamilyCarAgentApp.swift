@@ -9,6 +9,7 @@ struct FamilyCarAgentApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .task { await AdConsent.shared.launch() }
                 .preferredColorScheme(AppAppearance(storedValue: appearancePreference).colorScheme)
         }
     }

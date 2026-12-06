@@ -216,18 +216,22 @@ final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, AgentChatTr
         return data
     }
     func agentChat(token: String, path: String, body: Data?) async throws -> Data {
+        let adPolicy = path == "api/chat/ads/policy" && body == nil
+        let adClaim = body != nil && path.range(of: "^api/chat/ads/opportunities/[0-9a-fA-F-]{36}/claim$", options: .regularExpression) != nil &&
+            UUID(uuidString: String(path.dropFirst("api/chat/ads/opportunities/".count).dropLast("/claim".count))) != nil
         let reads: Set<String> = ["api/chat/agent/capabilities", "api/chat/agent/proposals", "api/chat/agent/usage"]
         let writes: Set<String> = ["api/chat", "api/chat/agent/decisions"]
         let parts=path.split(separator:"?",maxSplits:1).map(String.init)
         guard !parts.isEmpty else { throw AuthFailure.configuration }
         let page=path.range(of:"^api/chat/agent/history(?:\\?before=[A-Za-z0-9_%=-]+)?$",options:.regularExpression) != nil
         let status=parts[0].hasPrefix("api/chat/agent/requests/") && parts[0].hasSuffix("/status") && UUID(uuidString:String(parts[0].dropFirst("api/chat/agent/requests/".count).dropLast("/status".count))) != nil
-        guard body == nil ? (reads.contains(path) || page) : (writes.contains(path) || (status && parts.count==1)) else { throw AuthFailure.configuration }
+        guard adPolicy || adClaim || (body == nil ? (reads.contains(path) || page) : (writes.contains(path) || (status && parts.count==1))) else { throw AuthFailure.configuration }
         var components=URLComponents(url:environment.backendURL.appendingPathComponent(parts[0]),resolvingAgainstBaseURL:false)!
         if parts.count==2 { components.percentEncodedQuery=parts[1] }
         var request = URLRequest(url:components.url!)
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body; request.timeoutInterval = body == nil ? 15 : 90
+        if adPolicy || adClaim { request.timeoutInterval = 15 }
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }

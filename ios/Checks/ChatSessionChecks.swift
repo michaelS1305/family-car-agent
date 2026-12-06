@@ -3,7 +3,12 @@ import Foundation
 import FoundationNetworking
 #endif
 
-actor ChatSessionBackend: BackendTransport, ChatTransport {
+actor ChatSessionBackend: BackendTransport, ChatTransport, AgentChatTransport {
+    var adCalls = 0
+    func agentChat(token: String, path: String, body: Data?) async throws -> Data {
+        adCalls += 1
+        throw ChatFailure(kind: .auth, status: 401)
+    }
     var chats = 0
     var unauthorizedOnce = true
     var paused = false
@@ -53,6 +58,12 @@ actor ChatSessionBackend: BackendTransport, ChatTransport {
     await entry.login(apple: false)
     guard let identity = entry.chatIdentity else { preconditionFailure("ready identity") }
     AuthCheck.check(identity.owner == session.owner && identity.user == 1 && identity.family == 2, "chat bound to authenticated account and family")
+    do {
+        _ = try await entry.chatAdsRequest(identity: identity, path: "api/chat/ads/opportunities/\(UUID())/claim", body: Data("{}".utf8))
+        preconditionFailure("synthetic unauthorized claim")
+    } catch { AuthCheck.check((error as? ChatFailure)?.status == 401, "ad failure remains separate from chat") }
+    let adCalls = await backend.adCalls
+    AuthCheck.check(adCalls == 1, "ad claim not retried on unauthorized response")
     let id = UUID()
     let reply = try await entry.chatSend(identity: identity, id: id, message: "Synthetic")
     let ids = await backend.ids; let texts = await backend.texts; let refreshes = await auth.calls
