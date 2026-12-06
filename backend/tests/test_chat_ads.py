@@ -303,5 +303,40 @@ class AdPostgresTests(unittest.TestCase):
         self.assertEqual(self.claim(key)['status'],'granted')
         self.assertEqual(self.claim(key)['status'],'already_consumed')
 
+    def test_model_error_does_not_advance_counter_through_real_finalization(self):
+        from test_chat_service import load_chat_service
+        from test_agent_ad_eligibility import interpreted, process_answer
+        from deletion_gate import require_user
+        self.activate(frequency=2)
+        first=self.complete();ads.synchronize(self.pool,self.user)
+        self.assertEqual(self.claim(first)['status'],'not_due')
+        for name,args in (('vehicles',{'vehicle':123}),
+                          ('create_reservation',{'date':{'offset_days':1}})):
+            answer=interpreted(name,args)
+            chat=load_chat_service();chat.require_user=require_user
+            key=uuid4()
+            rid=self.conn.execute('''INSERT INTO chat_requests(request_id,user_id,family_id,status,
+                lease_token,lease_expires_at) VALUES(%s,%s,10,'processing',%s,
+                clock_timestamp()+interval '2 minutes') RETURNING id''',
+                (key,self.user.user_id,uuid4())).fetchone()[0]
+            original_finalize=chat._finalize_request
+            def finalize(request_id,token,user,response,**kwargs):
+                # Admission is mocked; retain the real lease fencing at finalization.
+                self.conn.execute('UPDATE chat_requests SET lease_token=%s WHERE id=%s',(token,request_id))
+                with patch.object(chat,'pool',self.pool):
+                    return original_finalize(request_id,token,user,response,**kwargs)
+            response=process_answer(chat,self.user,key,rid,answer,finalize)
+            self.assertEqual(response['assistant_message']['content'],str(answer))
+            self.assertEqual(self.conn.execute('SELECT status,ad_environment,ad_counted,ad_opportunity_id FROM chat_requests WHERE id=%s',(rid,)).fetchone(),
+                             ('completed',None,False,None))
+            for _ in range(2):
+                ads.synchronize(self.pool,self.user)
+                self.assertEqual(self.claim(key)['status'],'not_due')
+                self.assertEqual(self.conn.execute('SELECT completed_count,cycle_count FROM ad_user_state').fetchone(),(1,1))
+        # The next valid answer earns the second-message opportunity, exactly once.
+        key=self.complete();self.assertEqual(self.claim(key)['status'],'granted')
+        self.assertEqual(self.claim(key)['status'],'already_consumed')
+        self.assertEqual(self.conn.execute('SELECT completed_count,cycle_count FROM ad_user_state').fetchone(),(2,0))
+
 
 if __name__=='__main__':unittest.main()

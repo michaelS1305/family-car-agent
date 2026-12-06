@@ -4,6 +4,7 @@ import json
 from agent_inputs import INSTRUCTION, declarations, MODELS
 from environment import resolve_environment
 from agent_diagnostics import event
+from agent_result import AgentResponse
 
 AI_MODEL = 'gpt-6.1-sol'
 MAX_REQUEST_BYTES = 24000
@@ -92,4 +93,4 @@ def generate_agent_response(text, current_user, history, mutation_dispatcher=Non
         event('schema','failed',request_id=getattr(agent_tools,'request_id',None),reason=error.reason)
         raise
     event('schema','validated',count=1,tool=name,request_id=getattr(agent_tools,'request_id',None))
-    return agent_tools.dispatch(name, arguments)['text']
+    return AgentResponse(agent_tools.dispatch(name, arguments))

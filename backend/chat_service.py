@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from ai_service import AI_MODEL, generate_agent_response
+from agent_result import AgentResponse
 from database import (
     pool,
 )
@@ -644,11 +645,12 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         )
         ai_succeeded = True
         _renew_lease(chat_request_id, lease_token)
-        response = _response(request_id, reply)
+        response = _response(request_id, str(reply))
         if agent_tools:
             response["proposals"] = agent_tools.proposals
         if agent_tools is not None:
-            return _finalize_request(chat_request_id, lease_token, current_user, response, ad_eligible=True)
+            return _finalize_request(chat_request_id, lease_token, current_user, response,
+                                     ad_eligible=isinstance(reply, AgentResponse) and reply.ad_eligible)
         return _finalize_request(chat_request_id, lease_token, current_user, response)
     except IdentityUnavailable:
         raise
