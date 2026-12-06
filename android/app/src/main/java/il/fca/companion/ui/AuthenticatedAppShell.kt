@@ -106,6 +106,40 @@ internal fun AuthenticatedAppShell(
     val state = remember {
         AppShellState()
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val app = context.applicationContext as? il.fca.companion.FcaApplication
+    val consent = il.fca.companion.ads.LocalAdConsent.current
+    val scope = rememberCoroutineScope()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var resumed by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) }
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            resumed = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val ads = remember(app, consent, chat.ownerGeneration, familyId) {
+        if (app == null || consent == null || familyId == null) null else
+            il.fca.companion.ads.ChatAdsController(
+                il.fca.companion.ads.ChatAdsApi(app.api), il.fca.companion.ads.GoogleNativeAds.source(app), scope,
+                identity = { app.store.activeOwner()?.takeIf { it == app.auth.owner() } },
+                consent = { consent.canRequestAds },
+                units = { mode -> il.fca.companion.ads.AdIdentifiers.select(mode,
+                    il.fca.companion.BuildConfig.FLAVOR, il.fca.companion.BuildConfig.ADS_COMMERCIAL_ENABLED,
+                    il.fca.companion.BuildConfig.ADMOB_APP_ID, il.fca.companion.BuildConfig.ADMOB_NATIVE_UNIT_ID) })
+    }
+    // Chat stays composed behind the dashboard; ads must not stay active there.
+    DisposableEffect(ads, state.mode, resumed, logoutBusy, consent?.revision) {
+        if (state.mode == AppMode.CHAT && resumed && !logoutBusy) {
+            ads?.enter()
+            chat.adEvents = ads
+        }
+        onDispose {
+            if (chat.adEvents === ads) chat.adEvents = null
+            ads?.leave()
+        }
+    }
     LaunchedEffect(state.mode, state.category, chat.ownerGeneration) { if(state.category==null) chat.refreshQuota() }
     LaunchedEffect(firstVehicleSetup, setupIdentity) {
         if (firstVehicleSetup != null && setupIdentity != null) {
@@ -173,6 +207,7 @@ internal fun AuthenticatedAppShell(
 
                 ChatScreen(
                     state = chat.state,
+                    ads = ads,
                     send = chat::sendMessage,
                     retry = chat::retryPendingRequest,
                     reloadHistory = chat::loadHistory,

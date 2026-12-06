@@ -81,6 +81,14 @@ android {
                     if (productionRelease) signingConfig = signingConfigs.getByName("productionUpload")
                 }
                 resValue("string", "app_name", env.label)
+                // Public identifiers, not credentials. Commercial activation is a separate approval.
+                buildConfigField("boolean", "ADS_COMMERCIAL_ENABLED", "false")
+                buildConfigField("String", "ADMOB_APP_ID", quoted(if (flavor == "dev")
+                    "ca-app-pub-3940256099942544~3347511713" else "ca-app-pub-4255505944686587~7388881216"))
+                buildConfigField("String", "ADMOB_NATIVE_UNIT_ID", quoted(if (flavor == "dev")
+                    "ca-app-pub-3940256099942544/2247696110" else "ca-app-pub-4255505944686587/9866211603"))
+                manifestPlaceholders["admobAppId"] = if (flavor == "dev")
+                    "ca-app-pub-3940256099942544~3347511713" else "ca-app-pub-4255505944686587~7388881216"
                 manifestPlaceholders["oauthScheme"] = env.id
                 buildConfigField("boolean", "ADDRESS_MAPS_ENABLED", (if (flavor == "dev") devMapsKey.isNotBlank() else validMapsKey(prodMapsKey)).toString())
                 if (flavor == "dev") manifestPlaceholders["devMapsApiKey"] = devMapsKey
@@ -166,6 +174,8 @@ tasks.register("testEnvironmentConfiguration") {
     }
 }
 dependencies {
+    implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.7.0")
+    implementation("com.google.android.ump:user-messaging-platform:4.0.0")
     implementation("com.google.android.gms:play-services-maps:20.1.0")
     "devImplementation"("com.google.firebase:firebase-messaging:24.1.2")
     "prodImplementation"("com.google.firebase:firebase-messaging:24.1.2")

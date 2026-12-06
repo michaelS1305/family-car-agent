@@ -218,13 +218,17 @@ class EntryActivity : ComponentActivity() {
         chat.activateOwner()
         if (intent.data != null) callback(intent)
         else if (savedInstanceState == null || viewModel.model.screen == EntryScreen.INTRO) viewModel.openExistingSession()
+        val adConsent = runCatching { il.fca.companion.ads.AdConsent(this) }.getOrNull()
+        adConsent?.start(this)
         setContent {
+            androidx.compose.runtime.CompositionLocalProvider(il.fca.companion.ads.LocalAdConsent provides adConsent) {
             EntryUi(viewModel.model, chat, history, vehicles, family, booking,
                 login = { viewModel.beginLogin { startActivity(Intent(Intent.ACTION_VIEW, it)) } },
                 next = viewModel::next, back = viewModel::back, changeAddress = viewModel::changeAddress,
                 retryBootstrap = viewModel::openExistingSession, enteredApp = ::enteredApp,
                 logout = { viewModel.logout { chat.activateOwner() } }, account = viewModel.account,
                 firstVehicleSetup = viewModel.firstVehicleSetup, setupIdentity = viewModel::setupIdentity)
+            }
         }
     }
     override fun onNewIntent(intent: Intent) {

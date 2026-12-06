@@ -53,6 +53,7 @@ class ChatViewModel(
     private var generation = 0L
     private var serverOffset = 0L
     private var foreground = false
+    var adEvents: il.fca.companion.ads.ChatAdEvents? = null
     private var responseRevision = 0L
     private val timers get() = timerScope ?: viewModelScope
     private var autoJob: kotlinx.coroutines.Job? = null
@@ -189,6 +190,7 @@ class ChatViewModel(
         state = state.copy(messages = state.messages + ChatDisplayMessage(
             ChatMessage(request.requestId, "user", message, Instant.ofEpochMilli(now()).toString(), "processing"),
             ChatDisplayMessage.Delivery.PENDING), pendingRequest = request)
+        runCatching { adEvents?.requestStarted(request.requestId) }
         submit(request)
         return true
     }
@@ -234,6 +236,8 @@ class ChatViewModel(
                 state = state.copy(messages = if (request.decision == null && reply.assistant.content.isNotEmpty()) completed + ChatDisplayMessage(reply.assistant, ChatDisplayMessage.Delivery.COMPLETED) else completed,
                     proposals = state.proposals.filterNot { old -> reply.proposals.any { it.id == old.id } } + reply.proposals,
                     pendingRequest = null, error = null, retryNotBefore = null)
+                if (request.decision == null && reply.assistant.content.isNotEmpty())
+                    runCatching { adEvents?.answerReady(request.requestId) }
                 if (valid(request.owner, version)) { state = state.copy(sending = false); loadHistory() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {

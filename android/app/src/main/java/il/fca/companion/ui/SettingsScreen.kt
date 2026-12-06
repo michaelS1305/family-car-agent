@@ -65,6 +65,7 @@ internal fun SettingsScreen(
         account?.loadEmail()
     }
 
+    val adConsent = il.fca.companion.ads.LocalAdConsent.current
     val capabilities = rememberSettingsCapabilities()
     val context = androidx.compose.ui.platform.LocalContext.current
     var sheet by remember { mutableStateOf<SettingsSheet?>(null) }
@@ -131,6 +132,13 @@ internal fun SettingsScreen(
                     )
                 }
 
+                if (adConsent?.privacyOptionsRequired == true) {
+                    SettingsSection("פרטיות פרסום") {
+                        TextButton(onClick = {
+                            il.fca.companion.ads.findActivity(context)?.let(adConsent::showPrivacyOptions)
+                        }) { Text("ניהול העדפות פרטיות", color = SettingsInk) }
+                    }
+                }
                 SettingsSection("תצוגה") {
                     ThemePreview()
                 }

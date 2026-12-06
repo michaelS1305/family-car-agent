@@ -61,6 +61,7 @@ internal data class ChatMessagePresentation(
 @Composable
 internal fun ChatScreen(
     state: ChatState,
+    ads: il.fca.companion.ads.ChatAdsController? = null,
     send: (String) -> Boolean,
     retry: () -> Boolean,
     reloadHistory: () -> Unit,
@@ -72,6 +73,7 @@ internal fun ChatScreen(
 ) {
     val context=androidx.compose.ui.platform.LocalContext.current
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val currentAds by rememberUpdatedState(ads)
     DisposableEffect(lifecycle) {
         val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
             if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP) onBackground()
@@ -81,11 +83,12 @@ internal fun ChatScreen(
         val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
         val main=android.os.Handler(android.os.Looper.getMainLooper())
         val callback=object:android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network:android.net.Network) { main.post { if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) onConnected() } }
+            override fun onAvailable(network:android.net.Network) { main.post { if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { onConnected(); currentAds?.refresh() } } }
         }
         manager.registerDefaultNetworkCallback(callback)
         onDispose { onBackground(); lifecycle.lifecycle.removeObserver(observer);manager.unregisterNetworkCallback(callback) }
     }
+    SideEffect { ads?.retainAnchors(state.messages.filter { it.message.role == "assistant" }.map { it.message.requestId }.toSet()) }
     val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
 
     val ink = fcaColor(Color(0xFF243341), FcaColorRole.TEXT)
@@ -418,6 +421,17 @@ internal fun ChatScreen(
                         } else {
                             Text(mapOf("completed" to (proposal.completionText ?: "הפעולה הושלמה"), "cancelled" to "ההצעה בוטלה", "expired" to "תוקף ההצעה פג",
                                 "superseded" to "ההצעה הוחלפה", "failed" to "הפעולה לא בוצעה")[proposal.state] ?: "הבקשה בעיבוד")
+                        }
+                    }
+                }
+                if (!message.fromUser && timeline.indexOfLast {
+                        it.message.role == "assistant" && it.message.requestId == timeline[index].message.requestId
+                    } == index) {
+                    val requestId = timeline[index].message.requestId
+                    LaunchedEffect(ads, requestId, ads?.answerRevision) { ads?.answerDisplayed(requestId) }
+                    ads?.visible?.takeIf { it.anchor == requestId }?.let { ad ->
+                        key(ad.opportunity) {
+                            il.fca.companion.ads.NativeAdCard(ad, Modifier.align(Alignment.CenterHorizontally))
                         }
                     }
                 }
