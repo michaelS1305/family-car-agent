@@ -15,13 +15,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -201,44 +198,11 @@ internal fun ChatScreen(
             // The top space is inside the scrollable content rather than
             // being a separate header row, so messages can move behind the
             // fixed wordmark/header treatment while scrolling.
-            val viewportBackground = fcaColor(Color(0xFFF6F7F7), FcaColorRole.BACKGROUND)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .drawWithContent {
-                        drawContent()
-
-                        // Bottom viewport overlay remains unchanged.
-                        val fade = minOf(
-                            36.dp.toPx(),
-                            size.height / 2f
-                        )
-
-                        val background = viewportBackground
-
-                        if (fade > 0f) {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to background.copy(alpha = 0f),
-                                    .55f to background.copy(alpha = .55f),
-                                    1f to background.copy(alpha = .94f),
-                                    startY = size.height - fade,
-                                    endY = size.height
-                                ),
-                                topLeft = Offset(
-                                    0f,
-                                    size.height - fade
-                                ),
-                                size = Size(
-                                    size.width,
-                                    fade
-                                )
-                            )
-                        }
-                    }
-                    // Only this conversation layer is sampled. The fixed wordmark,
-                    // composer and bottom fade are outside the effect.
+                    // Preserve the existing header effect; no bottom fade overlay.
                     .graphicsLayer { renderEffect = headerBlur }
                     .nestedScroll(userScroll)
                     .verticalScroll(scroll)

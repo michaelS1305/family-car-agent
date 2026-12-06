@@ -25,13 +25,14 @@ class ChatAdsControllerTest {
         var grant: AdPermit? = null
         var status = "granted"
         val claims = mutableListOf<String>()
+        var policyGate: CompletableDeferred<Unit>? = null
         var policies = 0
         var loads = 0
         var pending: ((NativeAdHandle?) -> Unit)? = null
         var allowed: (() -> Boolean)? = null
         var gate: CompletableDeferred<Unit>? = null
         val controller = ChatAdsController(object : ChatAdsGateway {
-            override suspend fun policy(owner: String): AdPolicy? { policies++; if(error) error("offline"); return policy }
+            override suspend fun policy(owner: String): AdPolicy? { policies++; policyGate?.await(); if(error) error("offline"); return policy }
             override suspend fun claim(owner: String, requestId: String, sessionStart: Instant): AdClaim {
                 assertEquals(now, sessionStart); claims += requestId; gate?.await()
                 if(claimError) error("lost claim response")
@@ -46,7 +47,11 @@ class ChatAdsControllerTest {
         suspend fun answer(id: String = UUID.randomUUID().toString()): String {
             controller.requestStarted(id); controller.answerReady(id); controller.answerDisplayed(id); yield(); return id
         }
-        fun complete(handle: Handle? = Handle()): Handle? { pending!!(handle); pending=null; return handle }
+        fun complete(handle: Handle? = Handle()): Handle? {
+            val callback = pending!!; pending = null
+            callback(handle) // Completion may synchronously start the next load.
+            return handle
+        }
     }
     @Test fun offConsentAndCommercialCannotLoad() = runBlocking {
         for(mode in listOf("off", "commercial", "test")) {
@@ -115,8 +120,8 @@ class ChatAdsControllerTest {
     }
     @Test fun noConcurrentLoadOrRetryAfterClaimResponseLost() = runBlocking {
         val f=Fixture(this); f.enter(); f.answer(); f.answer(); assertEquals(1,f.loads); assertEquals(1,f.claims.size)
-        f.complete(null); f.claimError=true; val id=f.answer()
-        repeat(3) { f.controller.answerReady(id); f.controller.answerDisplayed(id) }; yield()
+        f.claimError=true; f.complete(null); yield(); val id=f.claims.last()
+        repeat(3) { f.controller.requestStarted(id); f.controller.answerReady(id); f.controller.answerDisplayed(id) }; yield()
         assertEquals(2,f.claims.size); assertEquals(1,f.loads); f.controller.leave()
     }
     @Test fun missingAnchorRemovesAdAndServerNonGrantsCannotLoad() = runBlocking {
@@ -142,4 +147,77 @@ class ChatAdsControllerTest {
         f.error=true; f.controller.refresh(); yield()
         assertNull(f.controller.visible); assertEquals(1,h.destroyed); f.controller.leave()
     }
+    @Test fun answerWaitsForRefreshAndClaimsOnceWithoutAnotherDisplayEvent() = runBlocking {
+        val f=Fixture(this); f.enter(); f.policyGate=CompletableDeferred()
+        f.controller.refresh(); yield()
+        val id=f.answer()
+        repeat(3) { f.controller.answerReady(id); f.controller.answerDisplayed(id) }
+        assertTrue(f.claims.isEmpty())
+        f.policyGate!!.complete(Unit); repeat(4) { yield() }
+        assertEquals(listOf(id),f.claims); assertEquals(1,f.loads)
+        f.complete(); f.controller.leave()
+    }
+    @Test fun answerWaitsForNativeLoadAndClaimsOnceOnSuccessOrNoFill() = runBlocking {
+        for(success in listOf(true,false)) {
+            val f=Fixture(this); f.enter(); val first=f.answer(); val second=f.answer()
+            repeat(3) { f.controller.answerDisplayed(second) }
+            assertEquals(listOf(first),f.claims)
+            f.complete(if(success) Handle() else null); repeat(3) { yield() }
+            assertEquals(listOf(first,second),f.claims); assertEquals(2,f.loads)
+            f.complete(); f.controller.leave()
+        }
+    }
+    @Test fun queuedAnswersExpireWithoutClaimOrPolling() = runBlocking {
+        val f=Fixture(this); f.enter(); f.answer(); f.answer()
+        val reads=f.policies; f.clock+=300_001
+        f.complete(null); repeat(3) { yield() }
+        assertEquals(1,f.claims.size); assertEquals(reads,f.policies)
+        f.controller.leave()
+    }
+    @Test fun exitClearsWaitingAnswersAndLateCallbackCannotDrainNewSession() = runBlocking {
+        val f=Fixture(this); f.enter(); f.answer(); val old=f.pending!!; val waiting=f.answer()
+        f.controller.leave(); f.enter(); old(Handle()); repeat(2) { yield() }
+        f.controller.answerReady(waiting); f.controller.answerDisplayed(waiting); yield()
+        assertEquals(1,f.claims.size)
+        val fresh=f.answer(); assertEquals(fresh,f.claims.last()); assertEquals(2,f.claims.size)
+        f.complete(); f.controller.leave()
+    }
+    @Test fun waitingAnswerIsDiscardedOnPolicyChangeOrConsentLoss() = runBlocking {
+        for(reason in listOf("version","off","consent","error")) {
+            val f=Fixture(this); f.enter(); f.answer(); f.answer()
+            when(reason) {
+                "version" -> f.policy=f.policy!!.copy(version=2)
+                "off" -> f.policy=null
+                "consent" -> f.consent=false
+                else -> f.error=true
+            }
+            f.controller.refresh(); yield(); f.complete(null); repeat(3) { yield() }
+            assertEquals(reason,1,f.claims.size); f.controller.leave()
+        }
+    }
+    @Test fun answerWaitingOnClaimIsProcessedAfterClaimAndLoadFinish() = runBlocking {
+        val f=Fixture(this); f.enter(); f.gate=CompletableDeferred()
+        val first=f.answer(); val second=f.answer()
+        assertEquals(listOf(first),f.claims)
+        f.gate!!.complete(Unit); yield(); assertEquals(1,f.loads)
+        f.complete(null); repeat(3) { yield() }
+        assertEquals(listOf(first,second),f.claims)
+        f.complete(); f.controller.leave()
+    }
+
+    @Test fun deadlineAlsoCheckedAfterSlowPolicyResponse() = runBlocking {
+        val f=Fixture(this); f.enter(); f.policyGate=CompletableDeferred()
+        f.answer(); f.clock+=300_001
+        f.policyGate!!.complete(Unit); repeat(3) { yield() }
+        assertTrue(f.claims.isEmpty()); assertEquals(0,f.loads); f.controller.leave()
+    }
+    @Test fun immediateCompletionCannotLeaveAStaleWorkReference() = runBlocking {
+        val f=Fixture(CoroutineScope(coroutineContext + Dispatchers.Unconfined))
+        f.enter(); f.answer(); val second=f.answer()
+        f.complete(null); yield()
+        assertEquals(2,f.claims.size); assertEquals(second,f.claims.last())
+        f.complete(); f.controller.refresh(); yield(); f.answer()
+        assertEquals(3,f.claims.size); f.complete(); f.controller.leave()
+    }
+
 }
