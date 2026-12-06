@@ -1,4 +1,4 @@
-"""Prepare pinned SDK jars from Maven Central. No cache trust or test-suite retries."""
+"""Prepare pinned Robolectric SDK and native artifacts from Maven Central. No cache trust or test-suite retries."""
 import argparse
 import hashlib
 import http.client
@@ -26,16 +26,29 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def fetch(url):
     return urllib.request.build_opener(NoRedirect()).open(url, timeout=120)
 
+def all_artifacts(manifest):
+    return manifest['artifacts'] + manifest['native_artifacts']
+
 def filename(artifact):
+    if 'module' in artifact:
+        return 'org/robolectric/{0}/{1}/{0}-{1}.{2}'.format(artifact['module'], artifact['version'], artifact['extension'])
     return 'android-all-instrumented-' + artifact['version'] + '.jar'
 
 def source(artifact):
+    if 'module' in artifact:
+        return 'https://repo.maven.apache.org/maven2/' + filename(artifact)
     return BASE + artifact['version'] + '/' + filename(artifact)
 
 def load_manifest():
     manifest = json.loads(MANIFEST.read_text(encoding='utf-8-sig'))
     for a in manifest['artifacts']:
         if not re.fullmatch(r'[0-9]+-robolectric-[0-9]+-i[0-9]+', a['version']) or not re.fullmatch(r'[0-9a-f]{128}', a['sha512']):
+            raise PreparationError('invalid_manifest')
+    native = manifest['native_artifacts']
+    if len(native) != 2 or {a.get('extension') for a in native} != {'jar', 'pom'}:
+        raise PreparationError('invalid_manifest')
+    for a in native:
+        if a.get('module') != 'nativeruntime-dist-compat' or a.get('version') != '1.0.18' or not re.fullmatch(r'[0-9a-f]{128}', a['sha512']):
             raise PreparationError('invalid_manifest')
     return manifest
 
@@ -44,12 +57,13 @@ def digest(path):
         return hashlib.file_digest(f, 'sha512').hexdigest()
 
 def log(artifact, attempt, status, reason):
-    print(f"ROBOLECTRIC_PREP artifact=org.robolectric:android-all-instrumented:{artifact['version']} attempt={attempt} http_status={status} reason={reason}", flush=True)
+    print(f"ROBOLECTRIC_PREP artifact=org.robolectric:{artifact.get('module', 'android-all-instrumented')}:{artifact['version']} attempt={attempt} http_status={status} reason={reason}", flush=True)
 
 def prepare(artifact, directory, opener=fetch, sleep=time.sleep):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename(artifact)
+    target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() or target.is_symlink():
         if target.is_symlink() or not target.is_file() or digest(target) != artifact['sha512']:
             log(artifact, 0, 'none', 'existing_integrity_failed')
@@ -107,7 +121,7 @@ def main():
     parser.add_argument('directory', type=Path)
     args = parser.parse_args()
     try:
-        for artifact in load_manifest()['artifacts']:
+        for artifact in all_artifacts(load_manifest()):
             prepare(artifact, args.directory)
     except PreparationError:
         return 1

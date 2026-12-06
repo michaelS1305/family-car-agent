@@ -14,7 +14,7 @@ runs:
         sys.path.insert(0, '.github')
         import prepare_robolectric_runtime as runtime
         directory = Path(os.environ['RUNNER_TEMP']) / 'fca-robolectric-runtime'
-        files = [str(directory / runtime.filename(a)) for a in runtime.load_manifest()['artifacts']]
+        files = [str(directory / runtime.filename(a)) for a in runtime.all_artifacts(runtime.load_manifest())]
         with open(os.environ['GITHUB_ENV'], 'a') as out:
             out.write(f'FCA_ROBOLECTRIC_RUNTIME_DIR={directory}\n')
         with open(os.environ['GITHUB_OUTPUT'], 'a') as out:

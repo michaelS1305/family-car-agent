@@ -358,6 +358,8 @@ class WorkflowChecks(unittest.TestCase):
             self.assertEqual(env_path.read_text(),f'FCA_ROBOLECTRIC_RUNTIME_DIR={runtime_dir}\n')
             artifacts=json.loads((ROOT/'robolectric_runtime.json').read_text())['artifacts']
             expected=[str(runtime_dir/('android-all-instrumented-'+a['version']+'.jar')) for a in artifacts]
+            native=json.loads((ROOT/'robolectric_runtime.json').read_text())['native_artifacts']
+            expected += [str(runtime_dir/('org/robolectric/{0}/{1}/{0}-{1}.{2}'.format(a['module'],a['version'],a['extension']))) for a in native]
             self.assertEqual(output_path.read_text().splitlines(),['files<<RUNTIME_FILES',*expected,'RUNTIME_FILES'])
             key=action['runs']['steps'][1]['with']['key']
             self.assertNotIn('github.ref',key)  # Same key can restore default-main cache across branches.
