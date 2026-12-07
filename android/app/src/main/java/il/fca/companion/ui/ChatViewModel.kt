@@ -12,7 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-data class PendingChatRequest(val owner: String, val requestId: String, val message: String, val family: Long = 0, val upgraded: Boolean = false, val decision: String? = null, val startedAt: String? = null, val automaticAttempts: Int = 0, val retryAt: Long = 0, val lookupOnly: Boolean = false)
+data class PendingChatRequest(val owner: String, val requestId: String, val message: String, val family: Long = 0, val upgraded: Boolean = false, val decision: String? = null, val startedAt: String? = null, val automaticAttempts: Int = 0, val retryAt: Long = 0, val lookupOnly: Boolean = false, val retryFailedAttempt:Int? = null)
 data class ChatDisplayMessage(val message: ChatMessage, val delivery: Delivery) {
     enum class Delivery { PENDING, COMPLETED, FAILED }
 }
@@ -33,6 +33,11 @@ data class ChatState(
     val error: ChatFailure? = null,
     val retryNotBefore: Long? = null,
 )
+
+internal fun ChatState.offersRetry(message: ChatDisplayMessage): Boolean =
+    message.message.role == "user" && message.delivery == ChatDisplayMessage.Delivery.FAILED &&
+        ((pendingRequest?.requestId == message.message.requestId && pendingRequest?.decision == null && error?.retryable == true) ||
+        (pendingRequest == null && message.message.safeRetry != null))
 
 /** Main-thread presentation and durable, owner-scoped recovery.
  * activeOwner must match BOTH SessionStore.owner() and LocalStore.activeOwner().
@@ -194,6 +199,28 @@ class ChatViewModel(
         submit(request)
         return true
     }
+    fun canRetryMessage(id:String):Boolean {
+        val row=state.messages.find { it.message.requestId==id && state.offersRetry(it) } ?: return false
+        if(state.sending || now()<(state.retryNotBefore ?: 0)) return false
+        if(state.pendingRequest!=null) return state.pendingRequest?.requestId==id
+        return row.message.safeRetry?.let { now()+serverOffset<Instant.parse(it.expiresAt).toEpochMilli() } == true
+    }
+    fun retryMessage(id:String):Boolean {
+        activateOwner()
+        if(!canRetryMessage(id)) return false
+        if(state.pendingRequest!=null) return if(state.pendingRequest?.requestId==id) retryPendingRequest() else false
+        val row=state.messages.find { it.message.requestId==id && state.offersRetry(it) } ?: return false
+        val offer=row.message.safeRetry ?: return false
+        if(state.sending || now()+serverOffset>=Instant.parse(offer.expiresAt).toEpochMilli()) return false
+        val current=owner ?: return false
+        val request=PendingChatRequest(current,id,row.message.content,family ?: return false,true,
+            startedAt=offer.startedAt,retryFailedAttempt=offer.attempt)
+        try { pendingStore?.save(request) } catch (_:Exception) { return false }
+        state=state.copy(pendingRequest=request)
+        runCatching { adEvents?.requestStarted(id) }
+        submit(request)
+        return true
+    }
     fun retryPendingRequest(): Boolean {
         activateOwner()
         val request = state.pendingRequest ?: return false
@@ -252,10 +279,11 @@ class ChatViewModel(
                 val retained=request.copy(retryAt=now()+(failure.retryAfterSeconds?.times(1000) ?: 0L))
                 if(failure.retryable) try { pendingStore?.save(retained) } catch (_:Exception) { state=state.copy(sending=false,error=ChatFailure.uncertain());return@launch }
                 state = state.copy(sending = false, error = failure,
-                    messages = mark(request, ChatDisplayMessage.Delivery.FAILED),
+                    messages = mark(request, ChatDisplayMessage.Delivery.FAILED).map { row -> if(row.message.requestId==request.requestId && row.message.role=="user") row.copy(message=row.message.copy(safeRetry=failure.safeRetry)) else row },
                     pendingRequest = if (failure.retryable) retained else null,
                     retryNotBefore = retained.retryAt)
                 if(failure.retryable && state.recoveryEnabled && !queryOnly) resumeAutomatic()
+                if(!failure.retryable) loadHistory()
             }
         }
     }

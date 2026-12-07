@@ -402,6 +402,7 @@ import Combine
         } else {
             path = "api/chat"; body.removeValue(forKey: "protocol")
             if pending.upgraded { body["agent_protocol"] = "agent-proposals-v1" }; body["message"] = pending.text
+            if let attempt=pending.retryFailedAttempt { body["retry_failed_attempt"]=attempt }
         }
         do {
             return try ChatCodec.reply(await agentRequest(identity: identity, path: path,

@@ -1,6 +1,7 @@
 
 package il.fca.companion.ui
 
+
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import androidx.compose.foundation.*
@@ -63,6 +64,8 @@ internal fun ChatScreen(
     retry: () -> Boolean,
     reloadHistory: () -> Unit,
     userName: String,
+    retryMessage: (String) -> Boolean = { retry() },
+    canRetryMessage: (String) -> Boolean = { true },
     loadOlder: () -> Unit = {},
     onConnected: () -> Unit = {},
     onBackground: () -> Unit = {},
@@ -264,8 +267,21 @@ internal fun ChatScreen(
                             )
                     ) {
                         var copyMenu by remember(message) { mutableStateOf(false) }
+                        var menuRetryReady by remember(copyMenu,state) { mutableStateOf(canRetryMessage(timeline[index].message.requestId)) }
+                        LaunchedEffect(copyMenu,state) {
+                            while(copyMenu) {
+                                menuRetryReady=canRetryMessage(timeline[index].message.requestId)
+                                delay(1000)
+                            }
+                        }
                         Box {
                         DropdownMenu(expanded=copyMenu,onDismissRequest={copyMenu=false}) {
+                            if (state.offersRetry(timeline[index])) {
+                                DropdownMenuItem(text={Text("ניסיון חוזר")},
+                                    leadingIcon={Icon(painterResource(R.drawable.ic_chat_retry), contentDescription=null)},
+                                    enabled=retryReady && !state.sending && menuRetryReady,
+                                    onClick={copyMenu=false;if(retryMessage(timeline[index].message.requestId)) scrollPolicy.sent()})
+                            }
                             DropdownMenuItem(text={Text("העתקה")},onClick={
                                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("",if(message.fromUser) message.text else safeChatAnswer(message.text).text));copyMenu=false
                             })

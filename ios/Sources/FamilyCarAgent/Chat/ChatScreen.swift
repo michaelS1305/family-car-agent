@@ -220,6 +220,12 @@ struct ChatScreen: View {
             }
         }
         .contextMenu {
+            if model.offersRetry(for: message) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Button("ניסיון חוזר", systemImage: "arrow.clockwise") { model.retry(message) }
+                        .disabled(!model.canRetry(message,at: context.date))
+                }
+            }
             Button("העתקה",systemImage:"doc.on.doc") {
                 UIPasteboard.general.string=message.role == .user ? message.content : String(safeAnswer(message.content).characters)
                 copied=true

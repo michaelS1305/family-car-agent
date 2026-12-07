@@ -16,6 +16,11 @@ class ChatStateTest {
     private val id = "123e4567-e89b-42d3-a456-426614174000"
     private fun reply(id: String) = ChatReply(id, ChatMessage(id, "assistant", "answer", java.time.Instant.now().toString(), "completed"))
     private class Gateway : ChatGateway {
+        val submitted = mutableListOf<PendingChatRequest>()
+        override suspend fun submit(request:PendingChatRequest):ChatReply {
+            submitted += request
+            return super.submit(request)
+        }
         val calls = mutableListOf<Triple<String,String,String>>()
         var rows = emptyList<ChatMessage>()
         var action: suspend (String) -> ChatReply = { error("Unexpected request") }
@@ -25,19 +30,43 @@ class ChatStateTest {
             return action(requestId)
         }
     }
+    @Test fun serverApprovedTerminalRetryKeepsOriginalBubbleAndAttempt() = runBlocking {
+        val start=java.time.Instant.now()
+        val original=ChatMessage(id,"user","4",start.toString(),"failed",safeRetry=SafeChatRetry(1,start.toString(),start.plusSeconds(3600).toString()))
+        val gate=CompletableDeferred<Unit>()
+        val api=Gateway().apply { rows=listOf(original);action={gate.await();rows=listOf(original.copy(requestStatus="completed",safeRetry=null),reply(it).assistant);reply(it)} }
+        val vm=ChatViewModel(api,{"A"},testScope=this)
+        vm.loadHistory();yield()
+        assertTrue(vm.state.offersRetry(vm.state.messages.single()))
+        assertTrue(vm.retryMessage(id));assertFalse(vm.retryMessage(id));yield()
+        assertEquals(1,vm.state.messages.size)
+        assertEquals(1,api.submitted.single().retryFailedAttempt)
+        assertEquals(start.toString(),api.submitted.single().startedAt)
+        gate.complete(Unit);yield();yield()
+        assertEquals(1,vm.state.messages.count { it.message.role=="user" })
+        assertNull(vm.state.pendingRequest)
+        assertFalse(vm.state.offersRetry(vm.state.messages.first {it.message.role=="user"}))
+        val restarted=ChatViewModel(api,{"A"},testScope=this)
+        restarted.loadHistory();yield()
+        assertEquals(2,restarted.state.messages.size)
+    }
     @Test fun duplicateAndRetryUseOneSnapshot() = runBlocking {
         val gate = CompletableDeferred<Unit>()
-        val api = Gateway().apply { action = { gate.await(); throw ChatFailure.uncertain() } }
+        val api = Gateway().apply { action = { gate.await(); throw ChatFailure.parse(502, null, null) } }
         var ids = 0
         val vm = ChatViewModel(api, { "A" }, { ids++; id }, testScope = this)
         assertTrue(vm.sendMessage(" hello ")); assertFalse(vm.sendMessage("again"))
         yield(); gate.complete(Unit); yield()
         assertEquals(1, ids); assertEquals("hello", vm.state.pendingRequest!!.message)
         assertEquals(1, vm.state.messages.size)
+        assertTrue(vm.state.offersRetry(vm.state.messages.single()))
+        assertFalse(vm.state.copy(error=ChatFailure(ChatFailure.Kind.TERMINAL)).offersRetry(vm.state.messages.single()))
+        assertFalse(vm.state.offersRetry(vm.state.messages.single().copy(delivery=ChatDisplayMessage.Delivery.COMPLETED)))
         api.action = { reply(it) }
         assertTrue(vm.retryPendingRequest()); yield()
         assertEquals(api.calls[0], api.calls[1]); assertEquals(1, ids)
         assertEquals(2, vm.state.messages.size); assertNull(vm.state.pendingRequest)
+        assertFalse(vm.state.offersRetry(vm.state.messages.first()))
         assertFalse(vm.retryPendingRequest())
     }
     @Test fun staleOwnerCannotApplyAndNewOwnerIsIndependent() = runBlocking {

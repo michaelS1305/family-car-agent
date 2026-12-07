@@ -210,6 +210,8 @@ internal fun AuthenticatedAppShell(
                     ads = ads,
                     send = chat::sendMessage,
                     retry = chat::retryPendingRequest,
+                    retryMessage = chat::retryMessage,
+                    canRetryMessage = chat::canRetryMessage,
                     reloadHistory = chat::loadHistory,
                     userName = authenticatedName,
                     decide = chat::decide,

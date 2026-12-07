@@ -8,6 +8,10 @@ struct ChatIdentity: Codable, Equatable, Sendable {
     let version: Int
 }
 
+struct SafeChatRetry: Codable, Equatable, Sendable {
+    let attempt:Int;let started_at:String;let expires_at:String
+}
+
 struct ChatMessage: Identifiable, Equatable, Sendable {
     enum Role: String, Sendable { case user, assistant }
     enum Delivery: Sendable { case pending, completed, failed }
@@ -18,6 +22,7 @@ struct ChatMessage: Identifiable, Equatable, Sendable {
     var delivery: Delivery
     var proposals: [ChatProposal] = []
     var sequence: Int64? = nil
+    var safeRetry: SafeChatRetry? = nil
     var id: String { requestID.uuidString + ":" + role.rawValue }
 }
 
@@ -35,6 +40,7 @@ enum ChatCodec {
         let created_at: String
         let request_status: String?
         let message_id: Int64?
+        let safe_retry: SafeChatRetry?
     }
     private struct History: Decodable { let messages: [Row] }
     static func page(_ data:Data) throws -> ChatPage {
@@ -54,7 +60,7 @@ enum ChatCodec {
             throw ChatFailure.uncertain
         }
         return ChatMessage(requestID: id, role: role, content: row.content, timestamp: date,
-                           delivery: status == "processing" ? .pending : status == "failed" ? .failed : .completed, sequence:row.message_id)
+                           delivery: status == "processing" ? .pending : status == "failed" ? .failed : .completed, sequence:row.message_id, safeRetry:row.safe_retry)
     }
     static func history(_ data: Data) throws -> [ChatMessage] {
         do {
@@ -89,6 +95,7 @@ struct ChatFailure: Error, Equatable, Sendable {
     var status: Int? = nil
     var retryAfter: TimeInterval = 0
     var retryable = false
+    var safeRetry:SafeChatRetry? = nil
     static let uncertain = ChatFailure(kind: .uncertain, retryable: true)
     static func parse(status: Int, data: Data, retryHeader: String?, now: Date = Date()) -> Self {
         let json = data.count <= 16384 ? (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] : nil
@@ -116,14 +123,19 @@ struct ChatFailure: Error, Equatable, Sendable {
         let kind: Kind
         if status == 401 || status == 403 { kind = .auth }
         else if status == 400 || status == 422 { kind = .validation }
-        else if ["IDEMPOTENCY_KEY_REUSED", "REQUEST_CONTEXT_CHANGED"].contains(code) { kind = .conflict }
+        else if ["IDEMPOTENCY_KEY_REUSED", "REQUEST_CONTEXT_CHANGED", "SAFE_RETRY_UNAVAILABLE"].contains(code) { kind = .conflict }
         else if ["AI_UNAVAILABLE", "AGENT_TOOL_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED"].contains(code) { kind = .terminal }
         else if ["CHAT_IN_PROGRESS", "CHAT_CONCURRENCY_LIMITED", "CHAT_LEASE_LOST"].contains(code) { kind = .inProgress }
         else if status == 429 { kind = .rateLimited }
         else if ["CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE", "AI_CAPACITY_UNAVAILABLE"].contains(code) { kind = .uncertain }
         else { kind = .unknown }
+        let safe:SafeChatRetry? = (detail?["safe_retry"] as? [String:Any]).flatMap { value in
+            guard let data=try? JSONSerialization.data(withJSONObject:value),let offer=try? JSONDecoder().decode(SafeChatRetry.self,from:data),
+                (1...2).contains(offer.attempt),ChatPage.date(offer.started_at) != nil,ChatPage.date(offer.expires_at) != nil else { return nil }
+            return offer
+        }
         return Self(kind: kind, status: status, retryAfter: max(bounded(bodyDelay), headerDelay),
-                    retryable: [.inProgress, .rateLimited, .uncertain].contains(kind) || (status >= 500 && kind == .unknown))
+                    retryable: [.inProgress, .rateLimited, .uncertain].contains(kind) || (status >= 500 && kind == .unknown),safeRetry:safe)
     }
 }
 
@@ -218,6 +230,7 @@ struct ChatPendingRecord: Codable, Equatable, Sendable {
     var automaticAttempts: Int? = nil
     var retryAt: Date? = nil
     var lookupOnly: Bool? = nil
+    var retryFailedAttempt:Int? = nil
     func matches(_ identity: ChatIdentity) -> Bool {
         owner == identity.owner && user == identity.user && family == identity.family && (ChatCodec.validInput(text) || (lookupOnly == true && text.isEmpty)) &&
         (decision == nil || (upgraded && decision!.revision > 0 && ["approve", "cancel"].contains(decision!.decision)))

@@ -14,6 +14,7 @@ class ChatFailure(
     val serverMessage: String? = null,
     val retryAfterSeconds: Long? = null,
     val retryable: Boolean = false,
+    val safeRetry:SafeChatRetry? = null,
 ) : IOException("CHAT_${kind.name}") {
     enum class Kind { AUTH, VALIDATION, IN_PROGRESS, RATE_LIMITED, UNCERTAIN, TERMINAL, CONFLICT, UNKNOWN }
     companion object {
@@ -40,15 +41,21 @@ class ChatFailure(
             val kind = when {
                 status == 401 || status == 403 -> Kind.AUTH
                 status == 400 || status == 422 -> Kind.VALIDATION
-                code in setOf("IDEMPOTENCY_KEY_REUSED", "REQUEST_CONTEXT_CHANGED") -> Kind.CONFLICT
+                code in setOf("IDEMPOTENCY_KEY_REUSED", "REQUEST_CONTEXT_CHANGED", "SAFE_RETRY_UNAVAILABLE") -> Kind.CONFLICT
                 code in setOf("AI_UNAVAILABLE", "AGENT_TOOL_UNAVAILABLE", "CHAT_ATTEMPTS_EXHAUSTED") -> Kind.TERMINAL
                 code in setOf("CHAT_IN_PROGRESS", "CHAT_CONCURRENCY_LIMITED", "CHAT_LEASE_LOST") -> Kind.IN_PROGRESS
                 status == 429 -> Kind.RATE_LIMITED
                 code in setOf("CHAT_RECOVERY_REQUIRED", "GEMINI_CAPACITY_UNAVAILABLE", "AI_CAPACITY_UNAVAILABLE") -> Kind.UNCERTAIN
                 else -> Kind.UNKNOWN
             }
+            val safe=try { obj?.optJSONObject("safe_retry")?.let {
+                val attempt=it.getInt("attempt");require(attempt in 1..2)
+                val start=it.getString("started_at");val expiry=it.getString("expires_at")
+                java.time.Instant.parse(start);java.time.Instant.parse(expiry)
+                SafeChatRetry(attempt,start,expiry)
+            } } catch (_:Exception) { null }
             return ChatFailure(kind, status, code, message, delay,
-                kind in setOf(Kind.IN_PROGRESS, Kind.RATE_LIMITED, Kind.UNCERTAIN) || status >= 500 && kind == Kind.UNKNOWN)
+                kind in setOf(Kind.IN_PROGRESS, Kind.RATE_LIMITED, Kind.UNCERTAIN) || status >= 500 && kind == Kind.UNKNOWN, safe)
         }
         fun uncertain() = ChatFailure(Kind.UNCERTAIN, code = "RESPONSE_UNCERTAIN", retryable = true)
     }

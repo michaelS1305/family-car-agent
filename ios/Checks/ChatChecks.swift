@@ -192,6 +192,32 @@ protocol ObservableObject: AnyObject {}
         check(!policy.update(["0","1","2"], ready: true), "prepend")
         policy.userScrolled(distance: 48); check(policy.following, "threshold")
 
+        let safeGateway=MockChat()
+        let safeID=UUID()
+        let safeOffer=SafeChatRetry(attempt:1,started_at:ISO8601DateFormatter().string(from:now),expires_at:ISO8601DateFormatter().string(from:now.addingTimeInterval(3600)))
+        let failedRow=ChatMessage(requestID:safeID,role:.user,content:"4",timestamp:now,delivery:.failed,safeRetry:safeOffer)
+        safeGateway.history=[failedRow]
+        let safeModel=ChatModel(gateway:safeGateway,now:{now})
+        safeModel.enter();await safeModel.waitForOperation()
+        check(safeModel.offersRetry(for:failedRow),"server offer restored from history")
+        safeGateway.pause=true
+        check(safeModel.retry(failedRow),"explicit terminal retry accepted")
+        check(!safeModel.retry(failedRow),"double terminal retry excluded")
+        while safeGateway.continuation == nil { await Task.yield() }
+        safeGateway.failure = .uncertain;safeGateway.release();await safeModel.waitForOperation()
+        check(safeGateway.submitted.last?.retryFailedAttempt==1,"retry command carries failed attempt")
+        let safeRestart=ChatModel(gateway:safeGateway,now:{now})
+        safeRestart.synchronize()
+        check(safeRestart.pending?.record.retryFailedAttempt==1,"lost response command restored durably")
+        safeGateway.failure=nil;safeGateway.history=[]
+        check(safeRestart.retry(),"uncertain explicit retry recovers original command")
+        await safeRestart.waitForOperation()
+        check(safeGateway.submitted.allSatisfy {$0.id==safeID && $0.retryFailedAttempt==1},"same id and retry generation across restart")
+        check(safeRestart.messages.filter {$0.role == .user}.count==1,"safe retry does not duplicate bubble")
+        check(!safeRestart.offersRetry(for:safeRestart.messages.first!),"successful retry removes menu eligibility")
+        let expiredModel=ChatModel(gateway:safeGateway,now:{now})
+        safeGateway.history=[failedRow];expiredModel.enter();await expiredModel.waitForOperation()
+        check(!expiredModel.canRetry(failedRow,at:now.addingTimeInterval(3601)),"expired server offer disabled")
         let gateway = MockChat(); let model = ChatModel(gateway: gateway, now: { now })
         var adStarts: [UUID] = []; var adAnswers: [UUID] = []
         model.adRequestStarted = { adStarts.append($0) }; model.adAnswerReady = { adAnswers.append($0) }
@@ -210,14 +236,18 @@ protocol ObservableObject: AnyObject {}
         model.draft = "second"; check(!model.send(), "duplicate blocked")
         model.loadHistory(); await Task.yield(); check(gateway.historyCalls == 2, "pending history remains readable")
         while gateway.continuation == nil { await Task.yield() }
-        gateway.failure = .uncertain; gateway.release(); await model.waitForOperation()
+        gateway.failure = ChatFailure.parse(status: 502, data: Data(), retryHeader: nil); gateway.release(); await model.waitForOperation()
         let original = gateway.calls[0]
+        check(model.offersRetry(for: model.messages[0]), "retryable 502 offers message retry")
+        check(!model.offersRetry(for: ChatMessage(requestID: UUID(),role:.user,content:"other",timestamp:now,delivery:.failed)), "only original pending message offers retry")
+
         check(model.pending != nil && model.messages[0].delivery == .failed && !model.sending, "uncertain retained")
         check(adStarts.count == 1 && adAnswers.isEmpty, "uncertain response never signals display")
         model.loadHistory(); await model.waitForOperation(); check(gateway.historyCalls == 3, "uncertain history remains readable")
         gateway.failure = nil; model.loadHistory(); await model.waitForOperation(); check(model.retry(), "retry accepted"); await model.waitForOperation()
         check(gateway.calls.count == 2 && gateway.calls[1].0 == original.0 && gateway.calls[1].1 == original.1, "same id and payload")
         check(adStarts == [original.0] && adAnswers == [original.0], "recovery emits answer for original live start only")
+        check(!model.offersRetry(for: model.messages[0]), "completed message copy only")
         check(model.messages.count == 2 && model.pending == nil && model.messages.allSatisfy { $0.delivery == .completed }, "no duplicate user")
         gateway.failure = limited; model.draft = "rate limited"; check(model.send(), "second request"); await model.waitForOperation()
         check(!model.retry() && !model.canRetry(at: now.addingTimeInterval(7)) && model.canRetry(at: now.addingTimeInterval(8)), "retry deadline")

@@ -63,7 +63,7 @@ class ChatPendingDisk(context: Context, private val testEncryptionKey: (() -> Se
                 val body = JSONObject(String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8))
                 PendingChatRequest(owner, it.getString(0), body.getString("message"), family,
                     body.getBoolean("upgraded"), if (body.isNull("decision")) null else body.getString("decision"),
-                    body.optString("startedAt").takeIf { value -> value.isNotEmpty() },body.optInt("automaticAttempts"),body.optLong("retryAt"),body.optBoolean("lookupOnly"))
+                    body.optString("startedAt").takeIf { value -> value.isNotEmpty() },body.optInt("automaticAttempts"),body.optLong("retryAt"),body.optBoolean("lookupOnly"),if(body.has("retryFailedAttempt")) body.getInt("retryFailedAttempt") else null)
             }
         }
     }
@@ -84,6 +84,7 @@ class ChatPendingDisk(context: Context, private val testEncryptionKey: (() -> Se
     private fun writePayload(db:SQLiteDatabase,request:PendingChatRequest) {
         val body = JSONObject().put("message", request.message).put("upgraded", request.upgraded)
         request.decision?.let { body.put("decision", it) }
+        request.retryFailedAttempt?.let { body.put("retryFailedAttempt",it) }
         request.startedAt?.let { body.put("startedAt",it) }
         body.put("automaticAttempts",request.automaticAttempts).put("retryAt",request.retryAt).put("lookupOnly",request.lookupOnly)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

@@ -64,6 +64,11 @@ import Combine
         identity != nil && identity == gateway.chatIdentity && !sending && pending != nil && error?.retryable == true &&
         date >= (retryNotBefore ?? .distantPast)
     }
+    func offersRetry(for message: ChatMessage) -> Bool {
+        message.role == .user && message.delivery == .failed &&
+        ((pending?.id == message.requestID && pending?.record.decision == nil && error?.retryable == true) ||
+           (pending == nil && message.safeRetry != nil))
+    }
     func synchronize() {
         guard identity != gateway.chatIdentity else { return }
         autoTask?.cancel();expiryTask?.cancel();historyTask?.cancel();nextCursor=nil;recoveryEnabled=false;serverOffset=0;responseRevision=0
@@ -190,6 +195,24 @@ import Combine
         submit(request)
         return true
     }
+    func canRetry(_ message:ChatMessage,at date:Date)->Bool {
+        if pending != nil { return offersRetry(for:message) && canRetry(at:date) }
+        guard !sending,identity != nil,identity == gateway.chatIdentity,offersRetry(for:message),
+              let offer=message.safeRetry,(1...2).contains(offer.attempt),let expiry=ChatPage.date(offer.expires_at) else { return false }
+        return date.addingTimeInterval(serverOffset)<expiry
+    }
+    @discardableResult func retry(_ message:ChatMessage)->Bool {
+        synchronize()
+        guard let current=messages.first(where:{$0.id==message.id}),canRetry(current,at:now()) else { return false }
+        if pending != nil { return retry() }
+        guard let identity,let offer=current.safeRetry,let start=ChatPage.date(offer.started_at) else { return false }
+        let record=ChatPendingRecord(owner:identity.owner,user:identity.user,family:identity.family,
+            id:current.requestID,text:current.content,upgraded:true,decision:nil,startedAt:start,retryFailedAttempt:offer.attempt)
+        do { try gateway.chatPersist(identity:identity,pending:record) } catch { return false }
+        let request=Pending(identity:identity,record:record)
+        pending=request;scrollRequest += 1;adRequestStarted?(request.id);submit(request)
+        return true
+    }
     @discardableResult func retry() -> Bool {
         synchronize()
         guard canRetry(at: now()), let pending else { return false }
@@ -238,6 +261,7 @@ import Combine
                     catch { failure = .uncertain }
                 } else if failure.kind == .auth { failure = .uncertain }
                 mark(request.id, .failed); sending = false; self.error = failure
+                if let index=messages.firstIndex(where:{$0.requestID==request.id && $0.role == .user}) { messages[index].safeRetry=failure.safeRetry }
                 var record=request.record;record.retryAt=now().addingTimeInterval(failure.retryAfter)
                 if failure.retryable {
                     do { try gateway.chatPersist(identity:request.identity,pending:record) }
@@ -246,6 +270,7 @@ import Combine
                 pending = failure.retryable ? Pending(identity:request.identity,record:record) : nil
                 retryNotBefore = record.retryAt
                 if failure.retryable && recoveryEnabled && !queryOnly { connected(allowLookup:false) }
+                if !failure.retryable { loadHistory() }
             }
         }
     }

@@ -155,8 +155,10 @@ def history(pool,user,before=None,limit=50):
         cursor=base64.urlsafe_b64encode(json.dumps([rows[-1][5].isoformat(),rows[-1][0]]).encode()).decode() if more else None
         origins=[r[6] for r in rows if r[3]=='assistant']
         ids=conn.execute('SELECT proposal_id FROM chat_action_proposals WHERE user_id=%s AND family_id=%s AND origin_request_id=ANY(%s)',(user.user_id,user.family_id,origins)).fetchall()
+        from chat_safe_retry import offer
         return {'messages':[{'message_id':r[0],'request_id':str(r[1]),'request_status':r[2],
-            'role':r[3],'content':r[4],'created_at':r[5].isoformat()} for r in reversed(rows)],
+            'role':r[3],'content':r[4],'created_at':r[5].isoformat(),
+            'safe_retry':offer(conn,user,r[6]) if r[2]=='failed' and r[3]=='user' else None} for r in reversed(rows)],
             'proposals':[get(conn,user,r[0]) for r in ids], 'next_cursor':cursor,
             'server_time':now.isoformat(),'window_start':(now-WEEK).isoformat()}
 
