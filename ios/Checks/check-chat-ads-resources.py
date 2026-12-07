@@ -32,7 +32,7 @@ class ChatAdsIntegration(unittest.TestCase):
         card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
         for term in ("NativeAdView", "MediaView()", "פרסומת", "isAccessibilityCategory",
                      "adjustsFontForContentSizeCategory", "forceRightToLeft", "FCAColors.color(.surface)",
-                     "greaterThanOrEqualToConstant: 120", "cta.isUserInteractionEnabled = false"):
+                     "equalToConstant: 120", "cta.isUserInteractionEnabled = false"):
             self.assertIn(term, card)
         self.assertNotIn("onTapGesture", card)
         self.assertNotIn("UITapGestureRecognizer", card)
@@ -40,14 +40,14 @@ class ChatAdsIntegration(unittest.TestCase):
     def test_compact_card_preserves_video_accessibility_and_sdk_controls(self):
         card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
         for term in ("media.widthAnchor.constraint(equalToConstant: 120)",
-                     "media.heightAnchor.constraint(greaterThanOrEqualToConstant: 120)",
+                     "media.heightAnchor.constraint(equalToConstant: 120)",
                      "max(120, 256 / max(1, traitCollection.displayScale))",
                      "mediaHeight.constant = minimumMediaSide", "mediaWidth.constant = minimumMediaSide", "media.contentMode = .scaleAspectFit",
                      "cta.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)",
                      "attribution.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)",
                      "header.rightAnchor, constant: -28", "$0.numberOfLines = 0",
                      "cta.titleLabel?.numberOfLines = 0", ".preferredFont(forTextStyle:",
-                     "width < 360 || accessibility"):
+                     "availableTextWidth < readableWidth || needsAccessibleWidth"):
             self.assertIn(term, card)
         self.assertNotIn("min(240", card)
         self.assertNotIn("clipsToBounds = false", card)
@@ -55,6 +55,24 @@ class ChatAdsIntegration(unittest.TestCase):
         self.assertNotIn("adChoicesView =", card)  # Retain the official SDK overlay.
         screen = (SOURCES / "Chat/ChatScreen.swift").read_text(encoding="utf-8")
         self.assertIn(".frame(maxWidth: 520).frame(maxWidth: .infinity)", screen)
+
+    def test_horizontal_layout_and_dimension_only_debug_diagnostics(self):
+        card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
+        for term in ("NSLayoutConstraint.activate([mediaWidth, mediaHeight])",
+                     "content.alignment = vertical ? .leading : .top",
+                     "verticalTextWidth.isActive = vertical", "measuredTextHeight(width:",
+                     "title.font.pointSize * 6", "width - 16"):
+            self.assertIn(term, card)
+        self.assertNotIn("width < 360", card)
+        self.assertNotIn("mediaWidth.isActive = !vertical", card)
+        self.assertNotIn("content.alignment = .fill", card)
+        diagnostics = card.split("override func layoutSubviews()", 1)[1].split("#endif", 1)[0]
+        self.assertIn("#if DEBUG && !FCA_PRODUCTION\n    override func layoutSubviews()", card)
+        self.assertIn("diagnostic != lastLayoutDiagnostic", diagnostics)
+        for field in ("card=", "media=", "text=", "mode="):
+            self.assertIn(field, diagnostics)
+        for sensitive in ("requestID", "ad?.", ".text", "unitID"):
+            self.assertNotIn(sensitive, diagnostics)
 
     def test_supplied_icon_is_registered_and_collapses_when_absent(self):
         card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
