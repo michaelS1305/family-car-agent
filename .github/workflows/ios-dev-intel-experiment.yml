@@ -1,6 +1,7 @@
 name: iOS Development Intel Experiment
 
 # Build request: validate recovery exhaustion and offline-send fixes.
+# Build request: validate compact native ad card and supplied advertiser icon.
 # Separate, opt-in experiment. Never a required check or a Production build.
 on:
   push:

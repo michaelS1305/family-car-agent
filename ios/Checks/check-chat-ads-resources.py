@@ -37,6 +37,41 @@ class ChatAdsIntegration(unittest.TestCase):
         self.assertNotIn("onTapGesture", card)
         self.assertNotIn("UITapGestureRecognizer", card)
 
+    def test_compact_card_preserves_video_accessibility_and_sdk_controls(self):
+        card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
+        for term in ("media.widthAnchor.constraint(equalToConstant: 120)",
+                     "media.heightAnchor.constraint(greaterThanOrEqualToConstant: 120)",
+                     "max(120, 256 / max(1, traitCollection.displayScale))",
+                     "mediaHeight.constant = minimumMediaSide", "mediaWidth.constant = minimumMediaSide", "media.contentMode = .scaleAspectFit",
+                     "cta.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)",
+                     "attribution.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)",
+                     "header.rightAnchor, constant: -28", "$0.numberOfLines = 0",
+                     "cta.titleLabel?.numberOfLines = 0", ".preferredFont(forTextStyle:",
+                     "width < 360 || accessibility"):
+            self.assertIn(term, card)
+        self.assertNotIn("min(240", card)
+        self.assertNotIn("clipsToBounds = false", card)
+        self.assertNotIn("minimumScaleFactor", card)
+        self.assertNotIn("adChoicesView =", card)  # Retain the official SDK overlay.
+        screen = (SOURCES / "Chat/ChatScreen.swift").read_text(encoding="utf-8")
+        self.assertIn(".frame(maxWidth: 520).frame(maxWidth: .infinity)", screen)
+
+    def test_supplied_icon_is_registered_and_collapses_when_absent(self):
+        card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
+        for term in ("icon.contentMode = .scaleAspectFit", "iconView = icon",
+                     "icon.widthAnchor.constraint(equalToConstant: 28)",
+                     "icon.heightAnchor.constraint(equalToConstant: 28)",
+                     "iconWidth.priority = .defaultHigh",
+                     "UIStackView(arrangedSubviews: [icon, identityText])",
+                     "UIStackView(arrangedSubviews: [title, advertiser])",
+                     "identity.axis = .horizontal", "identity.alignment = .top"):
+            self.assertIn(term, card)
+        bind = card.split("func bind(_ ad: NativeAd?)", 1)[1]
+        self.assertIn("icon.image = ad?.icon?.image", bind)
+        self.assertIn("icon.isHidden = ad?.icon == nil", bind)
+        self.assertLess(bind.index("icon.image ="), bind.index("nativeAd = ad"))
+        self.assertNotIn("icon.tintColor", card)
+
     def test_lifecycle_and_commercial_guard(self):
         core = (SOURCES / "Ads/ChatAdsCore.swift").read_text(encoding="utf-8")
         self.assertIn("ADS_COMMERCIAL_ENABLED = false", core)

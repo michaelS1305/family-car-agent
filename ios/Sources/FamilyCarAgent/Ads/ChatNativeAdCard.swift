@@ -32,6 +32,7 @@ struct ChatNativeAdCard: UIViewRepresentable {
     let cta = UIButton(type: .system)
     var labels: [UILabel] { [title, bodyLabel, advertiser, attribution] }
     private let media = MediaView()
+    private let icon = UIImageView()
     private let content = UIStackView()
     private var mediaWidth: NSLayoutConstraint!
     private var mediaHeight: NSLayoutConstraint!
@@ -48,10 +49,20 @@ struct ChatNativeAdCard: UIViewRepresentable {
         cta.layer.cornerRadius = 12
         cta.isUserInteractionEnabled = false // SDK owns clicks; no custom gesture handlers.
         cta.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        let text = UIStackView(arrangedSubviews: [title, advertiser, bodyLabel, cta])
-        text.axis = .vertical; text.spacing = 8
+        icon.contentMode = .scaleAspectFit
+        icon.isHidden = true
+        let iconWidth = icon.widthAnchor.constraint(equalToConstant: 28)
+        // Allow UIStackView to collapse the hidden arranged subview to zero width.
+        iconWidth.priority = .defaultHigh
+        NSLayoutConstraint.activate([iconWidth, icon.heightAnchor.constraint(equalToConstant: 28)])
+        let identityText = UIStackView(arrangedSubviews: [title, advertiser])
+        identityText.axis = .vertical; identityText.spacing = 6
+        let identity = UIStackView(arrangedSubviews: [icon, identityText])
+        identity.axis = .horizontal; identity.alignment = .top; identity.spacing = 6
+        let text = UIStackView(arrangedSubviews: [identity, bodyLabel, cta])
+        text.axis = .vertical; text.spacing = 6
         content.addArrangedSubview(media); content.addArrangedSubview(text)
-        content.spacing = 12; content.alignment = .fill
+        content.spacing = 8; content.alignment = .fill
         let header = UIView()
         header.addSubview(attribution); attribution.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -61,13 +72,13 @@ struct ChatNativeAdCard: UIViewRepresentable {
             attribution.bottomAnchor.constraint(equalTo: header.bottomAnchor)
         ])
         let root = UIStackView(arrangedSubviews: [header, content])
-        root.axis = .vertical; root.spacing = 12; root.translatesAutoresizingMaskIntoConstraints = false
+        root.axis = .vertical; root.spacing = 8; root.translatesAutoresizingMaskIntoConstraints = false
         addSubview(root)
         NSLayoutConstraint.activate([
-            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            root.topAnchor.constraint(equalTo: topAnchor, constant: 16),
-            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -16),
+            root.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            root.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            root.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            root.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
             attribution.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)
         ])
         // Reserve the top-right corner for the official AdChoices overlay.
@@ -77,6 +88,7 @@ struct ChatNativeAdCard: UIViewRepresentable {
         mediaHeight.isActive = true
         headlineView = title; bodyView = bodyLabel; advertiserView = advertiser
         callToActionView = cta; mediaView = media
+        iconView = icon
         accessibilityContainerType = .semanticGroup
     }
     required init?(coder: NSCoder) { fatalError("Programmatic native card") }
@@ -84,11 +96,19 @@ struct ChatNativeAdCard: UIViewRepresentable {
         let vertical = width < 360 || accessibility || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
         mediaWidth.isActive = !vertical
         content.axis = vertical ? .vertical : .horizontal
-        mediaHeight.constant = vertical ? max(120, min(240, (width - 32) / 1.5)) : 120
+        // Native video requires a MediaView of at least 120 x 120 points.
+        // Keep the compact media floor independent of card width; text and
+        // accessibility content still determine the card's intrinsic height.
+        // Also retain at least 256 physical pixels on the longer video edge.
+        let minimumMediaSide = max(120, 256 / max(1, traitCollection.displayScale))
+        mediaWidth.constant = minimumMediaSide
+        mediaHeight.constant = minimumMediaSide
     }
     func bind(_ ad: NativeAd?) {
         guard nativeAd !== ad else { return }
         nativeAd = nil
+        icon.image = ad?.icon?.image
+        icon.isHidden = ad?.icon == nil
         title.text = ad?.headline; bodyLabel.text = ad?.body; advertiser.text = ad?.advertiser
         bodyLabel.isHidden = ad?.body == nil; advertiser.isHidden = ad?.advertiser == nil
         cta.setTitle(ad?.callToAction, for: .normal); cta.isHidden = ad?.callToAction == nil
