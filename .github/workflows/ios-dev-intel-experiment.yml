@@ -3,6 +3,7 @@ name: iOS Development Intel Experiment
 # Build request: validate recovery exhaustion and offline-send fixes.
 # Build request: validate compact native ad card and supplied advertiser icon.
 # Build request: validate horizontal native ad layout and debug dimensions.
+# Build request: validate stable native ad sizing with UIKit runtime tests.
 # Separate, opt-in experiment. Never a required check or a Production build.
 on:
   push:
@@ -18,7 +19,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  native_ad_ui_tests:
+    name: Native ad UIKit tests on Intel
+    if: github.ref == 'refs/heads/develop' && vars.FCA_DEV_SIGN_ENABLED == 'true'
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Run native ad UIKit tests on iPhone Simulator
+        run: bash ios/Checks/run-native-ad-ui-checks.sh
+      - name: Upload UIKit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-native-ad-ui-tests-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/fca-native-ad-ui.xcresult
+            ${{ runner.temp }}/fca-native-ad-ui-summary.json
+          if-no-files-found: warn
+          retention-days: 7
+
   signed_dev_ipa:
+    needs: native_ad_ui_tests
     name: Build and sign FCA Dev IPA on Intel
     if: github.ref == 'refs/heads/develop' && vars.FCA_DEV_SIGN_ENABLED == 'true'
     runs-on: macos-26-intel

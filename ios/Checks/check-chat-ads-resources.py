@@ -41,13 +41,13 @@ class ChatAdsIntegration(unittest.TestCase):
         card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
         for term in ("media.widthAnchor.constraint(equalToConstant: 120)",
                      "media.heightAnchor.constraint(equalToConstant: 120)",
-                     "max(120, 256 / max(1, traitCollection.displayScale))",
-                     "mediaHeight.constant = minimumMediaSide", "mediaWidth.constant = minimumMediaSide", "media.contentMode = .scaleAspectFit",
+                     "max(120, 256 / scale)",
+                     "mediaHeight.constant = next.mediaSide", "mediaWidth.constant = next.mediaSide", "media.contentMode = .scaleAspectFit",
                      "cta.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)",
                      "attribution.heightAnchor.constraint(greaterThanOrEqualToConstant: 24)",
                      "header.rightAnchor, constant: -28", "$0.numberOfLines = 0",
                      "cta.titleLabel?.numberOfLines = 0", ".preferredFont(forTextStyle:",
-                     "availableTextWidth < readableWidth || needsAccessibleWidth"):
+                     "traitCollection.preferredContentSizeCategory.isAccessibilityCategory"):
             self.assertIn(term, card)
         self.assertNotIn("min(240", card)
         self.assertNotIn("clipsToBounds = false", card)
@@ -56,19 +56,30 @@ class ChatAdsIntegration(unittest.TestCase):
         screen = (SOURCES / "Chat/ChatScreen.swift").read_text(encoding="utf-8")
         self.assertIn(".frame(maxWidth: 520).frame(maxWidth: .infinity)", screen)
 
-    def test_horizontal_layout_and_dimension_only_debug_diagnostics(self):
+    def test_measurement_is_detached_and_live_layout_is_idempotent(self):
         card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
-        for term in ("NSLayoutConstraint.activate([mediaWidth, mediaHeight])",
-                     "content.alignment = vertical ? .leading : .top",
-                     "verticalTextWidth.isActive = vertical", "measuredTextHeight(width:",
-                     "title.font.pointSize * 6", "width - 16"):
-            self.assertIn(term, card)
+        sizing = card.split("func sizeThatFits", 1)[1].split("static func dismantleUIView", 1)[0]
+        self.assertIn("uiView.fittingSize(width: proposal.width)", sizing)
+        self.assertNotIn("arrange(", sizing)
+        self.assertNotIn("textColumn.systemLayoutSizeFitting", card)
+        self.assertIn("let detached = measurementColumn()", card)
+        self.assertIn("detached.systemLayoutSizeFitting", card)
+        self.assertIn("if measuredKey == key, let measuredPlan { return measuredPlan }", card)
+        self.assertIn("guard appliedPlan != next else { return }", card)
+        self.assertIn("if verticalTextWidth.isActive != next.vertical", card)
+        self.assertIn("$0.isFinite && $0 > 0", card)
+        self.assertNotIn("verticalTextWidth.isActive = false", card)
         self.assertNotIn("width < 360", card)
-        self.assertNotIn("mediaWidth.isActive = !vertical", card)
         self.assertNotIn("content.alignment = .fill", card)
-        diagnostics = card.split("override func layoutSubviews()", 1)[1].split("#endif", 1)[0]
-        self.assertIn("#if DEBUG && !FCA_PRODUCTION\n    override func layoutSubviews()", card)
+
+    def test_dimension_only_diagnostics_are_rate_limited_system_logs(self):
+        card = (SOURCES / "Ads/ChatNativeAdCard.swift").read_text(encoding="utf-8")
+        self.assertIn("#if DEBUG && !FCA_PRODUCTION\nimport OSLog", card)
+        diagnostics = card.split("#if DEBUG && !FCA_PRODUCTION\n        guard bounds.width", 1)[1].split("#endif", 1)[0]
+        self.assertIn("now - lastDiagnosticTime >= 1", diagnostics)
         self.assertIn("diagnostic != lastLayoutDiagnostic", diagnostics)
+        self.assertIn("Self.layoutLogger.debug", diagnostics)
+        self.assertNotIn("print(", card)
         for field in ("card=", "media=", "text=", "mode="):
             self.assertIn(field, diagnostics)
         for sensitive in ("requestID", "ad?.", ".text", "unitID"):
@@ -85,9 +96,9 @@ class ChatAdsIntegration(unittest.TestCase):
                      "identity.axis = .horizontal", "identity.alignment = .top"):
             self.assertIn(term, card)
         bind = card.split("func bind(_ ad: NativeAd?)", 1)[1]
-        self.assertIn("icon.image = ad?.icon?.image", bind)
-        self.assertIn("icon.isHidden = ad?.icon == nil", bind)
-        self.assertLess(bind.index("icon.image ="), bind.index("nativeAd = ad"))
+        self.assertIn("iconImage: ad?.icon?.image, hasIcon: ad?.icon != nil", bind)
+        self.assertIn("icon.image = iconImage; icon.isHidden = !hasIcon", bind)
+        self.assertLess(bind.index("setTextAssets("), bind.index("nativeAd = ad"))
         self.assertNotIn("icon.tintColor", card)
 
     def test_lifecycle_and_commercial_guard(self):

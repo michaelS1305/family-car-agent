@@ -35,5 +35,10 @@ let package = Package(
                 .copy("Resources/AppAssets")
             ]
         ),
+        .testTarget(
+            name: "ChatNativeAdCardTests",
+            dependencies: ["FamilyCarAgent"],
+            path: "Tests/ChatNativeAdCardTests"
+        ),
     ]
 )
