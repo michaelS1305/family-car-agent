@@ -215,7 +215,7 @@ internal fun AuthenticatedAppShell(
                     reloadHistory = chat::loadHistory,
                     userName = authenticatedName,
                     decide = chat::decide,
-                    loadOlder = chat::loadOlder, onConnected = chat::connected, onBackground = chat::background
+                    loadOlder = chat::loadOlder, onConnected = chat::connected, onNetworkChanged = chat::networkChanged, onBackground = chat::background
                 )
 
                 androidx.compose.animation.AnimatedVisibility(

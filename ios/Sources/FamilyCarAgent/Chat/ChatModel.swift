@@ -92,7 +92,9 @@ import Combine
     func background() { quotaReset?.cancel();foreground=false;autoTask?.cancel();autoTask=nil;expiryTask?.cancel() }
     func connected(allowLookup:Bool=true) {
         guard foreground,recoveryEnabled,let request=pending, !sending,autoTask==nil else { return }
-        let query=lookupRequired(request.record) || (request.record.automaticAttempts ?? 0)>=3
+        let query=lookupRequired(request.record)
+        // Exhausted transport retries do not authorize closing an absent server request.
+        guard query || (request.record.automaticAttempts ?? 0)<3 else { return }
         guard !query || allowLookup else { return }
         autoTask=Task {
             let wait=max(2,(request.record.retryAt ?? now()).timeIntervalSince(now()))

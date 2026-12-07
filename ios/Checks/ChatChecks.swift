@@ -25,6 +25,7 @@ protocol ObservableObject: AnyObject {}
     var durable: [UUID: ChatPendingRecord] = [:]
     var storageFails = false
     var submitted: [ChatPendingRecord] = []
+    var serverReplies: [UUID: ChatMessage] = [:]
     func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
         ChatPage(messages:try await chatHistory(identity:identity),proposals:try await chatProposals(identity:identity),cursor:nil,serverTime:recovery ? Date() : nil)
     }
@@ -55,6 +56,7 @@ protocol ObservableObject: AnyObject {}
         calls.append((id, message))
         if pause { await withCheckedContinuation { continuation = $0 } }
         if let failure { throw failure }
+        if let completed=serverReplies[id] { return completed }
         return ChatMessage(requestID: wrongReply ? UUID() : id, role: .assistant, content: "תשובה", timestamp: Date(), delivery: .completed, proposals: replyCards)
     }
     func release() { pause = false; continuation?.resume(); continuation = nil }
@@ -345,6 +347,25 @@ protocol ObservableObject: AnyObject {}
         let autoRestart=ChatModel(gateway:automatic);autoRestart.enter();await autoRestart.waitForOperation()
         try await Task.sleep(for:.seconds(2.1))
         check(automatic.submitted.count==4 && autoRestart.pending?.record==finalPending,"restart never resets retry budget")
+        check(automatic.resolutions==0,"exhaustion and restart never close absent request")
+        automatic.failure=nil
+        autoRestart.connected()
+        try await Task.sleep(for:.seconds(2.1))
+        check(automatic.resolutions==0 && automatic.submitted.count==4,"reconnection stops exhausted automation")
+        check(autoRestart.pending?.record==finalPending,"pending survives reconnection")
+        // Simulate a server completion whose response was lost on the device.
+        automatic.serverReplies[finalPending.id]=ChatMessage(requestID:finalPending.id,role:.assistant,
+            content:"תשובה שנשמרה",timestamp:Date(),delivery:.completed)
+        check(autoRestart.retry(),"manual retry remains available after exhaustion")
+        check(!autoRestart.retry(),"parallel retry rejected")
+        await autoRestart.waitForOperation()
+        check(automatic.submitted.last==finalPending,"manual retry preserves ID text start and automatic count")
+        check(autoRestart.pending==nil,"manual retry completes original pending")
+        check(automatic.serverReplies.count==1 && autoRestart.messages.last?.content=="תשובה שנשמרה",
+              "completed server response replayed without new logical result")
+        check(autoRestart.messages.filter {$0.role == .user}.count==1,"one original user bubble")
+        check(autoRestart.messages.filter {$0.role == .assistant}.count==1,"one recovered answer")
+        check(!autoRestart.retry(),"completed request cannot be retried")
         autoRestart.background()
         let legacy=MockChat();legacy.recovery=true
         let legacyIdentity=legacy.chatIdentity!
@@ -355,6 +376,18 @@ protocol ObservableObject: AnyObject {}
         check(legacy.resolutions==1 && legacy.submitted.isEmpty && legacyModel.pending==nil,"old pending only queried and safely unblocks")
         check(legacyModel.messages.allSatisfy { $0.role != .assistant },"receipt never manufactures assistant source")
         legacyModel.background()
+        for started in [Date().addingTimeInterval(-3601), Date().addingTimeInterval(3601)] {
+            let expired=MockChat();let identity=expired.chatIdentity!
+            expired.durable[identity.owner]=ChatPendingRecord(owner:identity.owner,user:identity.user,family:identity.family,
+                id:UUID(),text:"synthetic",upgraded:true,decision:nil,startedAt:started,automaticAttempts:3)
+            let expiredPending=ChatModel(gateway:expired)
+            expiredPending.synchronize()
+            check(expiredPending.retry(),"expired or future pending can resolve even after exhaustion")
+            await expiredPending.waitForOperation()
+            check(expired.resolutions==1 && expired.submitted.isEmpty,"expiry remains lookup only")
+            check(expiredPending.pending==nil,"closure receipt safely clears expired pending")
+            expiredPending.background()
+        }
         print("Chat checks passed: \(count). Synthetic only; no network or device requests.")
     }
 }

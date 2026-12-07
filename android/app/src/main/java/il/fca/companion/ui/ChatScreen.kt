@@ -68,6 +68,7 @@ internal fun ChatScreen(
     canRetryMessage: (String) -> Boolean = { true },
     loadOlder: () -> Unit = {},
     onConnected: () -> Unit = {},
+    onNetworkChanged: (Boolean) -> Unit = {},
     onBackground: () -> Unit = {},
     decide: (il.fca.companion.net.ChatProposal, Boolean) -> Boolean = { _, _ -> false },
 ) {
@@ -75,17 +76,26 @@ internal fun ChatScreen(
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current
     val currentAds by rememberUpdatedState(ads)
     DisposableEffect(lifecycle) {
+        val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
+        fun updateNetwork() {
+            val available = manager.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            onNetworkChanged(available)
+        }
+        updateNetwork()
         val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
             if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP) onBackground()
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reloadHistory();onConnected() }
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { updateNetwork();reloadHistory();onConnected() }
         }
         lifecycle.lifecycle.addObserver(observer)
-        val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
         val main=android.os.Handler(android.os.Looper.getMainLooper())
         val callback=object:android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network:android.net.Network) { main.post { if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { onConnected(); currentAds?.refresh() } } }
+            override fun onLost(network:android.net.Network) { main.post { updateNetwork() } }
+            override fun onCapabilitiesChanged(network:android.net.Network, capabilities:android.net.NetworkCapabilities) { main.post { updateNetwork() } }
+            override fun onAvailable(network:android.net.Network) { main.post { updateNetwork(); if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { onConnected(); currentAds?.refresh() } } }
         }
         manager.registerDefaultNetworkCallback(callback)
+        updateNetwork()
         onDispose { onBackground(); lifecycle.lifecycle.removeObserver(observer);manager.unregisterNetworkCallback(callback) }
     }
     SideEffect { ads?.retainAnchors(state.messages.filter { it.message.role == "assistant" }.map { it.message.requestId }.toSet()) }

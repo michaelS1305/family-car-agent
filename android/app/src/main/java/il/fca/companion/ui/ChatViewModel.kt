@@ -17,6 +17,7 @@ data class ChatDisplayMessage(val message: ChatMessage, val delivery: Delivery) 
     enum class Delivery { PENDING, COMPLETED, FAILED }
 }
 data class ChatState(
+    val networkAvailable: Boolean = true,
     val quota:ChatQuota?=null,
     val quotaLoading:Boolean=false,
     val quotaStale:Boolean=false,
@@ -77,27 +78,30 @@ class ChatViewModel(
             generation++
             ownerGeneration = generation
             owner = current; family = activeFamily()
-            state = ChatState(); serverOffset=0;responseRevision=0;quotaDirty=false
+            state = ChatState(networkAvailable = state.networkAvailable); serverOffset=0;responseRevision=0;quotaDirty=false
             if (current != null && family != null) {
                 try {
                     pendingStore?.read(current, family!!)?.let { pending ->
-                        state = ChatState(historyLoaded = true, pendingRequest = pending, error = ChatFailure.uncertain(),
+                        state = ChatState(networkAvailable = state.networkAvailable, historyLoaded = true, pendingRequest = pending, error = ChatFailure.uncertain(),
                             messages = if (pending.decision != null || pending.message.isEmpty()) emptyList() else listOf(ChatDisplayMessage(ChatMessage(pending.requestId, "user", pending.message,
                                 (pending.startedAt ?: Instant.ofEpochMilli(now()).toString()), "processing"), ChatDisplayMessage.Delivery.FAILED)))
                     }
-                } catch (_: Exception) { state = ChatState(historyError = ChatFailure.uncertain()) }
+                } catch (_: Exception) { state = ChatState(networkAvailable = state.networkAvailable, historyError = ChatFailure.uncertain()) }
             }
         }
     }
     fun enter() { foreground=true;refreshQuota(); activateOwner(); expireVisible(); loadHistory() }
     fun background() { quotaReset?.cancel();foreground=false;autoJob?.cancel();autoJob=null;expiryJob?.cancel() }
+    fun networkChanged(available: Boolean) { state = state.copy(networkAvailable = available) }
     fun connected() { foreground=true; activateOwner();refreshQuota(); if(state.historyLoaded) resumeAutomatic(true) }
     private fun lookupRequired(request:PendingChatRequest):Boolean = request.lookupOnly || request.startedAt?.let {
         val age=now()+serverOffset-Instant.parse(it).toEpochMilli();age>=3600000 || age<0
     } ?: true
     private fun resumeAutomatic(allowLookup:Boolean=false) {
         val request = state.pendingRequest ?: return
-        val query=lookupRequired(request) || request.automaticAttempts>=3
+        val query=lookupRequired(request)
+        // Exhausted transport retries do not authorize closing an absent server request.
+        if (!query && request.automaticAttempts>=3) return
         if (!foreground || !state.recoveryEnabled || state.sending || (query && !allowLookup) || autoJob?.isActive == true) return
         autoJob = timers.launch {
             kotlinx.coroutines.delay((maxOf(request.retryAt, now()+2000)-now()).coerceAtLeast(0))
@@ -182,7 +186,7 @@ class ChatViewModel(
     fun sendMessage(text: String): Boolean {
         activateOwner()
         val current = owner ?: return false
-        if (state.quota?.blocked==true || family == null || state.historyError != null || state.sending || state.historyLoading || state.pendingRequest != null) return false
+        if (!state.networkAvailable || state.quota?.blocked==true || family == null || state.historyError != null || state.sending || state.historyLoading || state.pendingRequest != null) return false
         val message = text.trim()
         // Backend counts Unicode code points, not UTF-16 code units.
         if (message.codePointCount(0, message.length) !in 1..4000) {
