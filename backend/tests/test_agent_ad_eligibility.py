@@ -33,6 +33,8 @@ def process_answer(chat, user, request_id, rid, answer, finalize):
     """Real orchestration; replace admission/provider IO, optionally real finalizer."""
     tools = Mock(proposals=[])
     with ExitStack() as stack:
+        # Deferred imports must resolve to this isolated service instance too.
+        stack.enter_context(patch.dict(sys.modules, {'chat_service': chat}))
         stack.enter_context(patch.dict(os.environ, {'SMART_AGENT_ENABLED': 'true'}))
         stack.enter_context(patch.object(chat, '_claim_request', return_value={'outcome': 'claimed', 'id': rid}))
         stack.enter_context(patch.object(chat, '_get_completed_action', return_value=None))
@@ -48,6 +50,26 @@ def process_answer(chat, user, request_id, rid, answer, finalize):
 
 
 class AgentAdEligibilityTests(unittest.TestCase):
+    def test_context_guard_uses_isolated_service_and_enforces_revision(self):
+        from chat_safe_retry import check_context
+        chat = load_chat_service()
+        user = SimpleNamespace(user_id=1, family_id=10)
+        pool = MagicMock()
+        execute = pool.connection.return_value.__enter__.return_value.execute
+        execute.return_value.fetchone.return_value = (
+            {'phase': 'accepted', 'context_revision': 7},
+        )
+        # Any accidental import of the real database must fail, not connect.
+        with patch.dict(sys.modules, {'chat_service': chat, 'database': None}):
+            check_context(pool, user, 1, 7)
+            with self.assertRaises(chat.ChatError) as caught:
+                check_context(pool, user, 1, 8)
+        self.assertEqual(caught.exception.code, 'SAFE_RETRY_UNAVAILABLE')
+        self.assertEqual(caught.exception.status_code, 409)
+        self.assertEqual(execute.call_count, 2)
+        for call in execute.call_args_list:
+            self.assertEqual(call.args[1], (1, 1, 10))
+
     def test_real_model_validation_preserves_code_and_text(self):
         for name, arguments, code in (
             ('vehicles', {'vehicle': 123}, 'INVALID_MODEL_ARGUMENTS'),
