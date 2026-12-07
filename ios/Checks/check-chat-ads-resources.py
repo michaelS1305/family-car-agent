@@ -90,7 +90,7 @@ class ChatAdsIntegration(unittest.TestCase):
         for term in ("icon.contentMode = .scaleAspectFit", "iconView = icon",
                      "icon.widthAnchor.constraint(equalToConstant: 28)",
                      "icon.heightAnchor.constraint(equalToConstant: 28)",
-                     "iconWidth.priority = .defaultHigh",
+                     "iconWidth.priority = UILayoutPriority(999)",
                      "UIStackView(arrangedSubviews: [icon, identityText])",
                      "UIStackView(arrangedSubviews: [title, advertiser])",
                      "identity.axis = .horizontal", "identity.alignment = .top"):

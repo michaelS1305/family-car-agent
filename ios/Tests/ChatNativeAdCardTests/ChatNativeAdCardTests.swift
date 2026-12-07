@@ -122,14 +122,21 @@ final class ChatNativeAdCardTests: XCTestCase {
         let parent = UIViewController()
         let child = UIViewController()
         parent.addChild(child); parent.view.addSubview(child.view); child.didMove(toParent: parent)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = parent; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
         let view = card(longText: true)
         child.view.addSubview(view)
         var results: [UIContentSizeCategory: CGSize] = [:]
         for category in [UIContentSizeCategory.large, .accessibilityExtraExtraExtraLarge, .large] {
-            parent.setOverrideTraitCollection(UITraitCollection(preferredContentSizeCategory: category), forChild: child)
-            child.view.layoutIfNeeded()
+            child.traitOverrides.preferredContentSizeCategory = category
+            child.updateTraitsIfNeeded()
+            XCTAssertTrue(view.window === window)
+            XCTAssertEqual(view.traitCollection.preferredContentSizeCategory, category)
             for direction in [UISemanticContentAttribute.forceRightToLeft, .forceLeftToRight] {
                 view.semanticContentAttribute = direction
+                XCTAssertEqual(view.effectiveUserInterfaceLayoutDirection,
+                               direction == .forceRightToLeft ? .rightToLeft : .leftToRight)
                 let size = place(view, width: 358)
                 if let previous = results[category] { XCTAssertEqual(size, previous) }
                 results[category] = size
@@ -160,14 +167,21 @@ final class ChatNativeAdCardTests: XCTestCase {
         let parent = UIViewController()
         let child = UIViewController()
         parent.addChild(child); parent.view.addSubview(child.view); child.didMove(toParent: parent)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        window.rootViewController = parent; window.makeKeyAndVisible()
+        defer { window.isHidden = true; window.rootViewController = nil }
         let view = card()
         child.view.addSubview(view)
         for scale in [CGFloat(2), 3] {
             for appearance in [UIUserInterfaceStyle.light, .dark] {
-                parent.setOverrideTraitCollection(UITraitCollection(traitsFrom: [
-                    UITraitCollection(displayScale: scale), UITraitCollection(userInterfaceStyle: appearance),
-                    UITraitCollection(preferredContentSizeCategory: .large)
-                ]), forChild: child)
+                child.traitOverrides.displayScale = scale
+                child.traitOverrides.userInterfaceStyle = appearance
+                child.traitOverrides.preferredContentSizeCategory = .large
+                child.updateTraitsIfNeeded()
+                XCTAssertTrue(view.window === window)
+                XCTAssertEqual(view.traitCollection.displayScale, scale)
+                XCTAssertEqual(view.traitCollection.userInterfaceStyle, appearance)
+                XCTAssertEqual(view.traitCollection.preferredContentSizeCategory, .large)
                 place(view, width: 358)
                 let media = try XCTUnwrap(view.mediaView)
                 XCTAssertEqual(media.bounds.width, scale == 2 ? 128 : 120, accuracy: 0.5)

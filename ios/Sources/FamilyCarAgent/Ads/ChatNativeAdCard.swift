@@ -78,8 +78,9 @@ struct ChatNativeAdCard: UIViewRepresentable {
         icon.contentMode = .scaleAspectFit
         icon.isHidden = true
         let iconWidth = icon.widthAnchor.constraint(equalToConstant: 28)
-        // Allow UIStackView to collapse the hidden arranged subview to zero width.
-        iconWidth.priority = .defaultHigh
+        // Beat intrinsic-content compression (750), but let the required hidden
+        // UIStackView constraint collapse an absent icon without a conflict.
+        iconWidth.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([iconWidth, icon.heightAnchor.constraint(equalToConstant: 28)])
         Self.populate(textColumn, icon: icon, title: title, advertiser: advertiser, body: bodyLabel, cta: cta)
         content.addArrangedSubview(media); content.addArrangedSubview(textColumn)
@@ -135,7 +136,7 @@ struct ChatNativeAdCard: UIViewRepresentable {
         let image = UIImageView()
         image.isHidden = icon.isHidden
         let width = image.widthAnchor.constraint(equalToConstant: 28)
-        width.priority = .defaultHigh
+        width.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([width, image.heightAnchor.constraint(equalToConstant: 28)])
         let button = UIButton(type: .system)
         button.setTitle(cta.title(for: .normal), for: .normal); button.isHidden = cta.isHidden
