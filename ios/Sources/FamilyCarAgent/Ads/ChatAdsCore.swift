@@ -66,7 +66,9 @@ struct ChatAdGrant: Decodable, Sendable {
     }
 }
 
-@MainActor protocol ChatAdResource: AnyObject { func release() }
+// Preserve checked sendability when the MainActor resource is type-erased for
+// continuation delivery. Mutable SDK state remains accessible only on MainActor.
+@MainActor protocol ChatAdResource: AnyObject, Sendable { func release() }
 @MainActor protocol ChatAdSource: AnyObject {
     func load(unit: String, valid: @escaping @MainActor () -> Bool) async -> (any ChatAdResource)?
 }

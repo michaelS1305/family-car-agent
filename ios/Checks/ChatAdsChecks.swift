@@ -8,6 +8,24 @@ protocol ObservableObject: AnyObject {}
     var released = false
     func release() { released = true }
 }
+// Exercise the SDK delegate-to-continuation boundary without importing the SDK.
+// Keeping an actor-owned alias reproduces the compiler's sending diagnostic if
+// the existential loses its checked Sendable requirement.
+@MainActor private final class ResourceDelivery {
+    var retained: (any ChatAdResource)?
+    private var callback: CheckedContinuation<(any ChatAdResource)?, Never>?
+    func receive(_ resource: (any ChatAdResource)?) async -> (any ChatAdResource)? {
+        retained = resource
+        return await withCheckedContinuation { callback in
+            self.callback = callback
+            finish(resource)
+        }
+    }
+    func finish(_ resource: (any ChatAdResource)?) {
+        let pending = callback; callback = nil
+        pending?.resume(returning: resource)
+    }
+}
 @MainActor private final class Source: ChatAdSource {
     var loads = 0
     var fail = false
@@ -69,6 +87,15 @@ protocol ObservableObject: AnyObject {}
     @MainActor static func main() async throws {
         var checks = 0
         func check(_ value: Bool, _ label: String) { precondition(value, label); checks += 1 }
+        let delivery = ResourceDelivery(), resource = Resource()
+        let delivered = await delivery.receive(resource)
+        check(delivered === resource && delivery.retained === resource, "continuation preserves actor-owned resource identity")
+        delivery.finish(nil) // A repeated completion must not resume twice.
+        check(!resource.released, "delivery does not release live resource")
+        delivered?.release()
+        check(resource.released, "delivered resource remains MainActor-accessible")
+        let failed = await delivery.receive(nil)
+        check(failed == nil && delivery.retained == nil, "failed load returns nil")
         func until(_ predicate: () -> Bool) async {
             for _ in 0..<10000 { if predicate() { return }; await Task.yield() }
             preconditionFailure("Synthetic async operation did not complete")
