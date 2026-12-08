@@ -64,10 +64,15 @@ class ChatAdsContractTest {
             val l=adCardLayout(width,font,density)
             assertTrue(l.mediaWidthDp>=120f);assertTrue(l.mediaHeightDp>=120f)
             assertTrue(maxOf(l.mediaHeightDp,l.mediaWidthDp)*density>=256f)
-            assertTrue(l.mediaWidthDp<=width-24f)
-            if(font>1.3f) assertFalse(l.horizontal)
-            if(l.horizontal) assertTrue(width-24f-l.mediaWidthDp-12f>=150f*font)
+            assertTrue(l.mediaWidthDp<=width-16f)
+            assertEquals(width-16f-l.mediaHeightDp-8f>=102f*font+34f,l.horizontal)
+            if(l.horizontal) assertEquals(l.mediaWidthDp,l.mediaHeightDp,0f)
         }
         assertTrue(adCardLayout(360f,1f,3f).horizontal)
+        assertTrue(adCardLayout(343f,1f,2f).horizontal)
+        assertTrue(adCardLayout(520f,2f,3f).horizontal)
+        assertFalse(adCardLayout(320f,2f,3f).horizontal)
+        assertEquals(128f,adCardLayout(343f,1f,2f).mediaHeightDp,0f)
+        assertEquals(120f,adCardLayout(343f,1f,3f).mediaHeightDp,0f)
     }
 }

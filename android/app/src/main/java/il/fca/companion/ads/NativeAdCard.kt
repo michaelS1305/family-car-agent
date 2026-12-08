@@ -31,11 +31,13 @@ import kotlin.math.roundToInt
 
 internal data class AdCardColors(val surface: Int, val text: Int, val border: Int, val action: Int, val onAction: Int)
 internal data class AdCardLayout(val horizontal: Boolean, val mediaWidthDp: Float, val mediaHeightDp: Float)
-internal fun adCardLayout(widthDp: Float, fontScale: Float, density: Float): AdCardLayout {
+internal fun adCardLayout(widthDp: Float, fontScale: Float, density: Float, hasIcon: Boolean = true): AdCardLayout {
     // Media >=120dp on each side and >=256 physical px on its longer side.
     val media = maxOf(120f, 256f / density.coerceAtLeast(0.1f))
-    val horizontal = fontScale <= 1.3f && widthDp - 24f - media - 12f >= 150f * fontScale
-    return AdCardLayout(horizontal, if (horizontal) media else (widthDp - 24f).coerceAtLeast(120f), media)
+    // Six scaled headline ems plus the optional identity icon, as in iOS.
+    // Use available reading width, not a device-width or font-scale breakpoint.
+    val horizontal = widthDp - 16f - media - 8f >= 102f * fontScale + (if (hasIcon) 34f else 0f)
+    return AdCardLayout(horizontal, minOf(media, (widthDp - 16f).coerceAtLeast(120f)), media)
 }
 
 @Composable
@@ -49,8 +51,8 @@ internal fun NativeAdCard(visible: VisibleChatAd, modifier: Modifier = Modifier)
         fcaColor(Color.White, FcaColorRole.ON_ACTION).toArgb())
     val density = LocalDensity.current
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    BoxWithConstraints(modifier.widthIn(max = 620.dp).fillMaxWidth()) {
-        val layout = adCardLayout(maxWidth.value, density.fontScale, density.density)
+    BoxWithConstraints(modifier.widthIn(max = 520.dp).fillMaxWidth()) {
+        val layout = adCardLayout(maxWidth.value, density.fontScale, density.density, handle.ad.icon?.drawable != null)
         key(visible.opportunity, colors, layout, rtl) {
             AndroidView(
                 modifier = Modifier.fillMaxWidth(),
@@ -91,45 +93,49 @@ internal fun buildNativeCard(context: Context, handle: GoogleNativeHandle, color
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
     val column = LinearLayout(context).apply {
-        orientation = LinearLayout.VERTICAL; setPadding(dp(12f), dp(4f), dp(12f), dp(12f))
+        orientation = LinearLayout.VERTICAL; setPadding(dp(8f), dp(8f), dp(8f), dp(8f))
     }
     root.addView(column, FrameLayout.LayoutParams(-1, -2))
     // Reserve a full top strip for the SDK's official AdChoices overlay at top right.
-    val attribution = text("פרסומת", 15f).apply {
+    val attribution = text("פרסומת", 12f).apply {
         // AdChoices occupies the physical top-right corner in either UI direction.
         layoutDirection = View.LAYOUT_DIRECTION_LTR
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
-        setPaddingRelative(0, 0, dp(48f), 0)
-        minimumHeight = dp(36f)
+        setPaddingRelative(0, 0, dp(28f), 0)
+        minimumHeight = dp(24f)
     }
     column.addView(attribution, LinearLayout.LayoutParams(-1, -2))
     val content = LinearLayout(context).apply {
         orientation = if (layout.horizontal) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_VERTICAL
+        gravity = Gravity.TOP
     }
-    column.addView(content, LinearLayout.LayoutParams(-1, -2))
+    column.addView(content, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) })
     val media = MediaView(context).apply { imageScaleType = ImageView.ScaleType.FIT_CENTER }
     content.addView(media, LinearLayout.LayoutParams(dp(layout.mediaWidthDp), dp(layout.mediaHeightDp)).apply {
-        if (layout.horizontal) marginEnd = dp(12f) else bottomMargin = dp(12f)
+        if (layout.horizontal) marginEnd = dp(8f) else bottomMargin = dp(8f)
     })
     val assets = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     content.addView(assets, if (layout.horizontal) LinearLayout.LayoutParams(0, -2, 1f) else LinearLayout.LayoutParams(-1, -2))
+    val identity = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.TOP }
+    assets.addView(identity, LinearLayout.LayoutParams(-1, -2))
     ad.icon?.drawable?.let { drawable ->
         val icon = ImageView(context).apply { setImageDrawable(drawable); scaleType = ImageView.ScaleType.FIT_CENTER }
-        assets.addView(icon, LinearLayout.LayoutParams(dp(40f), dp(40f)))
+        identity.addView(icon, LinearLayout.LayoutParams(dp(28f), dp(28f)).apply { marginEnd = dp(6f) })
         root.iconView = icon
     }
-    val headline = text(ad.headline, 16f, true)
-    assets.addView(headline); root.headlineView = headline
+    val identityText = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+    identity.addView(identityText, LinearLayout.LayoutParams(0, -2, 1f))
+    val headline = text(ad.headline, 17f, true)
+    identityText.addView(headline); root.headlineView = headline
     val advertiser = text(ad.advertiser, 12f)
-    assets.addView(advertiser); root.advertiserView = advertiser
-    val body = text(ad.body, 14f)
-    assets.addView(body); root.bodyView = body
-    val action = text(ad.callToAction, 14f, true).apply {
+    identityText.addView(advertiser, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) }); root.advertiserView = advertiser
+    val body = text(ad.body, 15f)
+    assets.addView(body, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) }); root.bodyView = body
+    val action = text(ad.callToAction, 17f).apply {
         setTextColor(colors.onAction); background = background(colors.action, 12f)
-        gravity = Gravity.CENTER; minimumHeight = dp(48f); setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
+        gravity = Gravity.CENTER; minimumHeight = dp(48f); setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
     }
-    assets.addView(action, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
+    assets.addView(action, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6f) })
     root.callToActionView = action
     // No custom click, touch, impression tracking or clickable card/whitespace.
     return NativeCardViews(root, media)
