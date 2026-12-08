@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 from ai_service import AI_MODEL, generate_agent_response
+from agent_result import AgentResponse
 from database import (
     pool,
 )
@@ -36,6 +37,8 @@ class ChatError(Exception):
 
     def detail(self):
         detail = {"code": self.code, "message": self.message}
+        if getattr(self,'safe_retry_offer',None) is not None:
+            detail['safe_retry']=self.safe_retry_offer
         if self.retry_after_seconds is not None:
             detail["retry_after_seconds"] = self.retry_after_seconds
         return detail
@@ -68,7 +71,7 @@ def _log_chat_processing_failure(
         code = getattr(error, "status_code", getattr(error, "code", None))
         safe_code = code if type(code) is int and 100 <= code <= 599 else None
         name = type(error).__name__
-        safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError", "APIConnectionError", "APITimeoutError", "RateLimitError", "AuthenticationError", "PermissionDeniedError", "InternalServerError", "BadRequestError", "NotFoundError", "UnprocessableEntityError", "ValueError", "ValidationError", "OperationalError", "InterfaceError", "ProposalError", "TemporalClarification"} else "OtherError"
+        safe_class = name if name in {"RuntimeError", "TimeoutError", "ClientError", "ServerError", "APIError", "APIConnectionError", "APITimeoutError", "RateLimitError", "AuthenticationError", "PermissionDeniedError", "InternalServerError", "BadRequestError", "NotFoundError", "UnprocessableEntityError", "ValueError", "AgentInputLimit", "ValidationError", "OperationalError", "InterfaceError", "ProposalError", "TemporalClarification"} else "OtherError"
         from agent_diagnostics import TOOLS,REASONS,provider_error_metadata
         provider_metadata = provider_error_metadata(error)
         tool=getattr(error,'chat_tool',None)
@@ -130,13 +133,19 @@ def _valid_completed_action(row):
     )
 
 
-def _claim_request(current_user, request_id, message, lease_token, *, display_message=None, started_at=None, recovery_protocol=None):
+def _claim_request(current_user, request_id, message, lease_token, *, display_message=None, started_at=None, recovery_protocol=None, retry_failed_attempt=None):
     with pool.connection() as conn:
         require_user(conn, current_user.user_id)
         with conn.transaction():
             conn.execute("SELECT pg_advisory_xact_lock(%s, %s)",
                          (1178686275, current_user.user_id))
             from chat_recovery import enabled as recovery_enabled, admission
+            if retry_failed_attempt is not None:
+                if not recovery_enabled():
+                    raise ChatError(409,'SAFE_RETRY_UNAVAILABLE','יש לרענן את השיחה.')
+                from chat_safe_retry import claim as retry_claim
+                accepted=retry_claim(conn,current_user,request_id,message,retry_failed_attempt,lease_token,recovery_protocol)
+                if accepted is not None: return accepted
             if recovery_enabled():
                 settled = admission(conn, current_user, request_id, message, started_at, recovery_protocol)
                 if settled is not None:
@@ -358,7 +367,7 @@ def get_chat_history(current_user, limit=CHAT_HISTORY_LIMIT):
     ]
 
 
-def _finalize_request(chat_request_id, lease_token, current_user, response):
+def _finalize_request(chat_request_id, lease_token, current_user, response, *, ad_eligible=False):
     assistant = response["assistant_message"]
     with pool.connection() as conn:
         require_user(conn, current_user.user_id)
@@ -415,7 +424,13 @@ def _finalize_request(chat_request_id, lease_token, current_user, response):
             ).fetchone()
             if not completed:
                 raise ChatLeaseLostError()
+            if ad_eligible:
+                from chat_ads import stamp_completed
+                stamp_completed(conn, current_user, chat_request_id)
             _check_finalization_deadline(conn, chat_request_id)
+    if ad_eligible:
+        from chat_ads import synchronize
+        synchronize(pool, current_user)
     event('finalization','completed',request_id=response.get('request_id'))
     return response
 
@@ -451,6 +466,11 @@ def _mark_failed(chat_request_id, lease_token, error):
                 lease_token,
             ),
         ).fetchone()
+        revision=getattr(error,'safe_retry_revision',None)
+        if failed and type(revision) is int:
+            from chat_safe_retry import record, offer
+            record(conn,chat_request_id,revision)
+            error.safe_retry_offer=offer(conn,error.safe_retry_user,chat_request_id)
     return bool(failed)
 
 
@@ -524,8 +544,10 @@ def _finalize_completed_action(
         ) from error
 
 
-def process_chat_message(request_id, message, current_user: CurrentUser, *, agent_protocol=None, started_at=None, recovery_protocol=None):
+def process_chat_message(request_id, message, current_user: CurrentUser, *, agent_protocol=None, started_at=None, recovery_protocol=None, retry_failed_attempt=None):
     event('request','started',request_id=request_id)
+    if retry_failed_attempt is not None and agent_protocol != 'agent-proposals-v1':
+        raise ChatError(409,'SAFE_RETRY_UNAVAILABLE','יש לרענן את השיחה.')
     if current_user.family_id is None:
         raise ChatError(403, "FAMILY_REQUIRED", "המשתמש אינו משויך למשפחה.")
 
@@ -540,7 +562,8 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
     started = time.monotonic()
     lease_token = str(uuid4())
     try:
-        claim = _claim_request(current_user, request_id, message, lease_token, started_at=started_at, recovery_protocol=recovery_protocol)
+        claim = _claim_request(current_user, request_id, message, lease_token, started_at=started_at, recovery_protocol=recovery_protocol,
+                               **({'retry_failed_attempt':retry_failed_attempt} if retry_failed_attempt is not None else {}))
     except Exception as error:
         _log_chat_processing_failure(error, "claim", request_id)
         raise
@@ -600,7 +623,7 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
             info=get(conn,current_user,row[0]) if row else None
         if info:
             response={**_response(request_id,"ההצעה נשמרה. בדקו את הפרטים בכרטיס לפני אישור."),'proposals':[info]}
-            return _finalize_request(chat_request_id,lease_token,current_user,response)
+            return _finalize_request(chat_request_id,lease_token,current_user,response,ad_eligible=True)
         return None
     recovered=recover_proposal()
     if recovered is not None: return recovered
@@ -626,6 +649,9 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
     ai_succeeded = False
     try:
         _renew_lease(chat_request_id, lease_token)
+        if agent_tools:
+            from chat_safe_retry import check_context
+            check_context(pool,current_user,chat_request_id,agent_tools.revision)
         reply = generate_agent_response(
             message,
             current_user,
@@ -638,9 +664,12 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         )
         ai_succeeded = True
         _renew_lease(chat_request_id, lease_token)
-        response = _response(request_id, reply)
+        response = _response(request_id, str(reply))
         if agent_tools:
             response["proposals"] = agent_tools.proposals
+        if agent_tools is not None:
+            return _finalize_request(chat_request_id, lease_token, current_user, response,
+                                     ad_eligible=isinstance(reply, AgentResponse) and reply.ad_eligible)
         return _finalize_request(chat_request_id, lease_token, current_user, response)
     except IdentityUnavailable:
         raise
@@ -668,7 +697,9 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         event('admission','blocked',request_id=request_id,reason=code,level=logging.WARNING)
         raise ChatError(429 if code == 'AI_USER_QUOTA_EXCEEDED' else 503, code,
                         "הבקשה ממתינה לעיבוד. נסו שוב בעוד רגע.", 5) from error
-    except ChatError:
+    except ChatError as error:
+        if error.code=='SAFE_RETRY_UNAVAILABLE':
+            _mark_failed(chat_request_id,lease_token,error)
         raise
     except Exception as error:
         _log_chat_processing_failure(
@@ -692,6 +723,10 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
         tool_failure = getattr(error,'chat_failure_category',None) in ('database_timeout','database_failure','validation_failure','application_failure')
         safe_error = ChatError(502, 'AGENT_TOOL_UNAVAILABLE' if tool_failure else 'AI_UNAVAILABLE',
                               'לא ניתן להשלים את הבדיקה כרגע. אפשר לנסות שוב.' if tool_failure else 'לא הצלחנו לקבל תשובה כרגע. אפשר לנסות שוב.')
+        from ai_service import AgentInputLimit
+        if isinstance(error,AgentInputLimit) and agent_tools is not None:
+            safe_error.safe_retry_revision=agent_tools.revision
+            safe_error.safe_retry_user=current_user
         if not _mark_failed(chat_request_id, lease_token, safe_error):
             raise ChatError(
                 503,

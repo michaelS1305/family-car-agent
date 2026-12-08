@@ -54,6 +54,14 @@ class ProductionChecks(unittest.TestCase):
             self.assertEqual(settings[0]['SWIFT_OPTIMIZATION_LEVEL'],'-O')
             info=plistlib.loads((output/'Production-Info.plist').read_bytes())
             self.assertEqual(info['FCAEnvironment'],'production')
+            self.assertEqual(info['GADApplicationIdentifier'],'ca-app-pub-4255505944686587~9440329489')
+            self.assertTrue(info['GADDelayAppMeasurementInit'])
+            self.assertNotIn('NSUserTrackingUsageDescription',info)
+            for repository,name,version in wrapper.ADS_PACKAGES:
+                self.assertTrue(any(o.get('productName')==name for o in project['objects'].values()))
+                self.assertTrue(any(o.get('repositoryURL')==f'https://github.com/googleads/{repository}.git' and
+                                    o.get('requirement')=={'kind':'exactVersion','version':version}
+                                    for o in project['objects'].values()))
             self.assertEqual(info['FCASupabasePublishableKey'],'sb_publishable_synthetic')
             self.assertEqual(info['CFBundleURLTypes'][0]['CFBundleURLSchemes'],['com.familycaragent.app'])
             self.assertFalse(info['FirebaseMessagingAutoInitEnabled'])

@@ -277,6 +277,7 @@ class ChatRequest(BaseModel):
     agent_protocol: str | None = None
     started_at: str | None = None
     recovery_protocol: str | None = None
+    retry_failed_attempt: int | None = Field(default=None, ge=1, le=2, strict=True)
 
     @field_validator("agent_protocol")
     @classmethod

@@ -47,6 +47,14 @@ class FcaApi(private val auth: SessionStore) {
             return attempt(true)
         }
     }
+    internal fun ads(owner: String, path: String, method: String, body: JSONObject?): String {
+        // Single attempt, including HTTP 401. Never repeat a one-shot claim.
+        require((method == "GET" && path == "/api/chat/ads/policy") ||
+            (method == "POST" && Regex("/api/chat/ads/opportunities/[0-9a-fA-F-]{36}/claim").matches(path)))
+        val token = auth.access(owner)
+        check(auth.owner() == owner)
+        return Http.request(BuildConfig.FCA_BASE_URL, path, method, body, token)
+    }
     fun onboarding(owner: String, path: String, method: String = "GET", body: JSONObject? = null): String {
         require(OnboardingFailure.supports(path, method))
         try { return Http.onboardingRequest(BuildConfig.FCA_BASE_URL, path, method, body, auth.access(owner)) }

@@ -3,6 +3,47 @@ import groovy.json.JsonSlurper
 import java.security.MessageDigest
 import org.gradle.api.tasks.testing.Test
 
+// Settings repository: project repositories are forbidden by the Android build.
+// Only this exact version is routed locally; all other dependencies keep their repositories.
+gradle.settingsEvaluated { settings ->
+    def directory = System.getenv('FCA_ROBOLECTRIC_RUNTIME_DIR')
+    if (!directory) throw new GradleException('Verified Robolectric runtime directory is required')
+    def manifest = new JsonSlurper().parse(new File(settings.settingsDir.parentFile, '.github/robolectric_runtime.json'))
+    def nativeArtifacts = manifest.native_artifacts
+    if (nativeArtifacts == null || nativeArtifacts.size() != 2 ||
+        nativeArtifacts.collect { it.extension }.toSet() != ['jar', 'pom'].toSet()) {
+        throw new GradleException('Invalid pinned native runtime manifest')
+    }
+    nativeArtifacts.each { artifact ->
+        if (artifact.module != 'nativeruntime-dist-compat' || artifact.version != '1.0.18') {
+            throw new GradleException('Unexpected native runtime coordinate')
+        }
+        def file = new File(directory, "org/robolectric/${artifact.module}/${artifact.version}/${artifact.module}-${artifact.version}.${artifact.extension}")
+        if (!file.isFile() || java.nio.file.Files.isSymbolicLink(file.toPath())) {
+            throw new GradleException('Missing verified native runtime; network fallback disabled')
+        }
+        def digest = MessageDigest.getInstance('SHA-512')
+        file.withInputStream { input ->
+            byte[] buffer = new byte[1024 * 1024]
+            int size
+            while ((size = input.read(buffer)) != -1) digest.update(buffer, 0, size)
+        }
+        if (digest.digest().encodeHex().toString() != artifact.sha512) {
+            throw new GradleException('Native runtime integrity failed')
+        }
+    }
+    def repositories = settings.dependencyResolutionManagement.repositories
+    def nativeRepository = repositories.maven {
+        name = 'verifiedRobolectricNative'
+        url = new File(directory).toURI()
+        metadataSources { mavenPom(); ignoreGradleMetadataRedirection() }
+    }
+    repositories.exclusiveContent {
+        forRepositories(nativeRepository)
+        filter { includeVersion('org.robolectric', 'nativeruntime-dist-compat', '1.0.18') }
+    }
+}
+
 gradle.beforeProject { project ->
     project.tasks.withType(Test).configureEach { task ->
         def directory = System.getenv('FCA_ROBOLECTRIC_RUNTIME_DIR')

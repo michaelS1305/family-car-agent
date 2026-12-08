@@ -13,6 +13,10 @@ from firebase_dev_config import validate as validate_firebase, validate_bundle, 
 
 PROBE_ID = "com.familycaragent.intentprobe"
 PROBE_NAME = "FCA Intent Probe"
+ADS_PACKAGES = (
+    ("swift-package-manager-google-mobile-ads", "GoogleMobileAds", "13.13.0"),
+    ("swift-package-manager-google-user-messaging-platform", "GoogleUserMessagingPlatform", "3.1.0"),
+)
 
 
 def generate(ios: Path, output: Path, probe=False, firebase_config=None, production=False):
@@ -32,7 +36,7 @@ def generate(ios: Path, output: Path, probe=False, firebase_config=None, product
         raise ValueError("Expected the existing Dev bundle identifier")
     package = (ios / "Package.swift").read_text()
     resources = re.findall(r'\.copy\("([^"]+)"\)', package)
-    if set(resources) != {"Resources/EntryAssets", "Resources/AppAssets"} or ".process(" in package:
+    if set(resources) != {"Resources/EntryAssets", "Resources/AppAssets", "PrivacyInfo.xcprivacy"} or ".process(" in package:
         raise ValueError("Resource declarations changed; review the wrapper")
     if ".iOS(.v17)" not in package or "swift-tools-version: 6.0" not in package:
         raise ValueError("Package platform/tool version changed; review the wrapper")
@@ -43,6 +47,9 @@ def generate(ios: Path, output: Path, probe=False, firebase_config=None, product
         validate_firebase(firebase_config)
         if f'exact: "{SDK_VERSION}"' not in package:
             raise ValueError("Firebase SDK version mismatch")
+        for repository, _, version in ADS_PACKAGES:
+            if f'.package(url: "https://github.com/googleads/{repository}.git", exact: "{version}")' not in package:
+                raise ValueError("Ads SDK version mismatch")
     for required in ("FamilyCarAgentApp.swift", "FCAConnectionTestIntent.swift"):
         if not any(p.name == required for p in sources):
             raise ValueError(f"Missing required source: {required}")
@@ -63,6 +70,7 @@ def generate(ios: Path, output: Path, probe=False, firebase_config=None, product
         config["bundleID"] = "com.familycaragent.app"
         info = plistlib.loads(info_path.read_bytes())
         info.update(CFBundleDisplayName="Family Car Agent", FCAEnvironment="production", FCASupabasePublishableKey=key, CFBundleVersion=build_number)
+        info["GADApplicationIdentifier"] = "ca-app-pub-4255505944686587~9440329489"
         info["CFBundleURLTypes"] = [{"CFBundleURLName":"com.familycaragent.app.auth", "CFBundleURLSchemes":["com.familycaragent.app"]}]
         info_path = output / "Production-Info.plist"
         info_path.write_bytes(plistlib.dumps(info))
@@ -99,7 +107,8 @@ def generate(ios: Path, output: Path, probe=False, firebase_config=None, product
                    lastKnownFileType=kind)
 
     source_refs = [file(p, "sourcecode.swift") for p in sources + [accessor]]
-    resource_refs = [file(ios / "Sources/FamilyCarAgent" / p, "folder") for p in resources]
+    resource_refs = [file(ios / "Sources/FamilyCarAgent" / p,
+                          "text.xml" if p == "PrivacyInfo.xcprivacy" else "folder") for p in resources]
     package_refs, products, framework_builds = [], [], []
     if not probe:
         resource_refs.append(file(Path(firebase_config).resolve(), "text.plist.xml"))
@@ -112,6 +121,14 @@ def generate(ios: Path, output: Path, probe=False, firebase_config=None, product
         package_refs.append(package_ref)
         products.append(product_ref)
         framework_builds.append(obj("firebase-link", "PBXBuildFile", productRef=product_ref))
+        for repository, name, version in ADS_PACKAGES:
+            reference = obj(repository, "XCRemoteSwiftPackageReference",
+                            repositoryURL=f"https://github.com/googleads/{repository}.git",
+                            requirement={"kind": "exactVersion", "version": version})
+            product_ref = obj(name, "XCSwiftPackageProductDependency", package=reference, productName=name)
+            package_refs.append(reference)
+            products.append(product_ref)
+            framework_builds.append(obj(name + "-link", "PBXBuildFile", productRef=product_ref))
     build_sources = [obj("build" + r, "PBXBuildFile", fileRef=r) for r in source_refs]
     build_resources = [obj("build" + r, "PBXBuildFile", fileRef=r) for r in resource_refs]
     phases = [obj("sources", "PBXSourcesBuildPhase", buildActionMask="2147483647",

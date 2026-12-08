@@ -2,6 +2,10 @@
 import contextlib
 import hashlib
 import io
+import json
+import os
+import subprocess
+import time
 from pathlib import Path
 import ssl
 import tempfile
@@ -18,12 +22,22 @@ class Response(io.BytesIO):
 
 class RuntimeChecks(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.cleanup_directory)
         self.directory = Path(self.temp.name)
         self.artifact = dict(runtime.load_manifest()['artifacts'][0], sha512=hashlib.sha512(b'valid jar').hexdigest())
         self.sleep = Mock()
         self.logs = io.StringIO()
         self.capture = contextlib.redirect_stdout(self.logs); self.capture.__enter__(); self.addCleanup(self.capture.__exit__, None, None, None)
+
+    def cleanup_directory(self):
+        # Single-use Gradle daemons can still be releasing DLL handles on Windows.
+        for attempt in range(30):
+            try:
+                self.temp.cleanup()
+                return
+            except PermissionError:
+                if attempt == 29: raise
+                time.sleep(0.2)
 
     def prepare(self, opener):
         return runtime.prepare(self.artifact, self.directory, opener, self.sleep)
@@ -139,5 +153,102 @@ class RuntimeChecks(unittest.TestCase):
                          "task.systemProperty('robolectric.offline', 'true')",'network fallback disabled',
                          "MessageDigest.getInstance('SHA-512')",'artifact.sha512'):
             self.assertIn(required,source)
+
+
+    def test_native_warm_cache_and_cold_retry(self):
+        for original in runtime.load_manifest()['native_artifacts']:
+            with self.subTest(extension=original['extension']):
+                a = dict(original, sha512=self.artifact['sha512'])
+                network = Mock(side_effect=[self.error(429), Response()])
+                path = runtime.prepare(a, self.directory, network, self.sleep)
+                self.assertEqual(network.call_count, 2)
+                self.sleep.assert_called_with(60)
+                forbidden = Mock(side_effect=AssertionError('warm native cache must not download'))
+                runtime.prepare(a, self.directory, forbidden, self.sleep)
+                forbidden.assert_not_called()
+                path.write_bytes(b'corrupt')
+                with self.assertRaisesRegex(runtime.PreparationError, 'existing_integrity_failed'):
+                    runtime.prepare(a, self.directory, forbidden, self.sleep)
+                forbidden.assert_not_called()
+                path.unlink()
+                with self.assertRaisesRegex(runtime.PreparationError, 'checksum_mismatch'):
+                    runtime.prepare(a, self.directory, Mock(return_value=Response(b'bad')), self.sleep)
+                self.assertFalse(path.exists())
+
+    def test_native_manifest_rejects_other_coordinates(self):
+        from unittest.mock import patch
+        original = runtime.load_manifest()
+        for field, value in [('module', 'other'), ('version', '1.0.19'), ('extension', '../jar'), ('sha512', 'bad')]:
+            manifest = json.loads(json.dumps(original))
+            manifest['native_artifacts'][0][field] = value
+            with patch.object(runtime.MANIFEST.__class__, 'read_text', return_value=json.dumps(manifest)):
+                with self.assertRaisesRegex(runtime.PreparationError, 'invalid_manifest'):
+                    runtime.load_manifest()
+
+    @unittest.skipUnless(os.environ.get('FCA_TEST_GRADLE'), 'Set FCA_TEST_GRADLE to an installed Gradle executable for offline integration')
+    def test_gradle_cold_cache_exact_coordinate_and_integrity(self):
+        # Real Gradle, no Android SDK/plugin/network. Resolve from two local repositories.
+        root = self.directory
+        (root / '.github').mkdir()
+        project = root / 'android'; project.mkdir()
+        verified = root / 'verified'
+        ordinary = root / 'ordinary'
+        def publish(repo, group, module, version, payload):
+            folder = repo / group.replace('.', '/') / module / version
+            folder.mkdir(parents=True, exist_ok=True)
+            jar = folder / f'{module}-{version}.jar'; jar.write_bytes(payload)
+            pom = folder / f'{module}-{version}.pom'
+            pom.write_text(f'<project><modelVersion>4.0.0</modelVersion><groupId>{group}</groupId><artifactId>{module}</artifactId><version>{version}</version></project>')
+            return jar, pom
+        jar, pom = publish(verified, 'org.robolectric', 'nativeruntime-dist-compat', '1.0.18', b'verified native')
+        publish(ordinary, 'org.robolectric', 'nativeruntime-dist-compat', '1.0.18', b'wrong repository')
+        publish(ordinary, 'org.robolectric', 'nativeruntime-dist-compat', '1.0.19', b'other version')
+        publish(ordinary, 'example', 'unrelated', '1.0', b'ordinary dependency')
+        manifest = runtime.load_manifest()
+        for a, file in zip(manifest['native_artifacts'], [jar, pom]):
+            a['sha512'] = runtime.digest(file)
+        (root / '.github/robolectric_runtime.json').write_text(json.dumps(manifest))
+        (project / 'settings.gradle').write_text("dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { maven { url = uri('" + ordinary.as_posix() + "') } } }\nrootProject.name = 'offline-native-check'\n")
+        build = """plugins { id 'base' }
+configurations { probe }
+dependencies {
+ probe 'org.robolectric:nativeruntime-dist-compat:1.0.18'
+ probe 'example:unrelated:1.0'
+}
+tasks.register('verify') { doLast {
+ def files = configurations.probe.files
+ assert files.find { it.name == 'nativeruntime-dist-compat-1.0.18.jar' }.text == 'verified native'
+ assert files.find { it.name == 'unrelated-1.0.jar' }.text == 'ordinary dependency'
+ println 'EXACT_NATIVE_AND_ORDINARY_OK'
+} }
+"""
+        (project / 'build.gradle').write_text(build)
+        script = Path(__file__).with_name('robolectric-offline.init.gradle').resolve()
+        env = dict(os.environ, FCA_ROBOLECTRIC_RUNTIME_DIR=str(verified))
+        def run(home):
+            command = [os.environ['FCA_TEST_GRADLE'], '--offline', '--no-daemon', '--no-watch-fs', '--console=plain', '-g', str(root/home), '-I', str(script), 'verify']
+            return subprocess.run(command, cwd=project, env=env, capture_output=True, text=True, timeout=180)
+        first = run('gradle-empty-1')
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn('EXACT_NATIVE_AND_ORDINARY_OK', first.stdout)
+        # Changed Gradle file, another entirely empty Gradle home, same verified artifacts.
+        (project / 'build.gradle').write_text(build + '\n// changed build configuration\n')
+        second = run('gradle-empty-2')
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        # Other version is not captured by exclusiveContent.
+        (project / 'build.gradle').write_text(build.replace('1.0.18', '1.0.19').replace('verified native', 'other version'))
+        other = run('gradle-empty-2')
+        self.assertEqual(other.returncode, 0, other.stdout + other.stderr)
+        # Recheck even when Gradle itself is warm; neither corruption nor absence can fall back.
+        for file in (jar, pom):
+            data = file.read_bytes(); file.write_bytes(b'corrupt')
+            failed = run('gradle-empty-2')
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('Native runtime integrity failed', failed.stdout + failed.stderr)
+            file.write_bytes(data)
+        jar.unlink()
+        missing = run('gradle-empty-2')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('network fallback disabled', missing.stdout + missing.stderr)
 
 if __name__=='__main__': unittest.main()

@@ -282,3 +282,37 @@ then inspect cache restoration and `verified_existing` for both SDKs in authoriz
 main/develop/PR runs. Confirm no `verified_download`/network calls on a warm hit.
 Pinned digest checks remain mandatory even for PR-supplied cached content. Repository
 review protections, not the classifier itself, protect trusted manifest/script changes.
+
+
+### Pinned native runtime dependency (CI only)
+
+The same verified Robolectric cache also stores the JAR and POM for exactly
+`org.robolectric:nativeruntime-dist-compat:1.0.18`, in Maven directory layout.
+Both SHA-512 digests are pinned in `robolectric_runtime.json` from Maven Central:
+
+- https://repo.maven.apache.org/maven2/org/robolectric/nativeruntime-dist-compat/1.0.18/nativeruntime-dist-compat-1.0.18.jar.sha512
+- https://repo.maven.apache.org/maven2/org/robolectric/nativeruntime-dist-compat/1.0.18/nativeruntime-dist-compat-1.0.18.pom.sha512
+
+The published POM has no dependencies. CI's existing init script verifies both
+files before dependency resolution and adds an exclusive settings-level Maven
+repository for this exact group, module and version. It uses the verified POM
+and disables Gradle metadata redirection. Other coordinates, including other
+versions of this module, retain their normal repositories. Missing/corrupt native
+files fail closed; they do not fall back to an unverified network download.
+Application Gradle files and developer builds without the CI init script are unchanged.
+
+The cache key remains independent of application Gradle files. A Gradle cache
+miss after changing those files therefore does not require downloading this
+native artifact when the verified cache is warm. This extension changes the
+existing verified cache key once; the first cold preparation still requires
+Maven Central and uses the existing bounded download retries (no new cache or
+retry mechanism). A completely cold cache can still fail during a sustained 429.
+
+Local offline integration regression: set `FCA_TEST_GRADLE` to an already
+installed Gradle executable, then run `python .github/test_robolectric_runtime.py`.
+It uses synthetic local Maven repositories, fresh Gradle user homes, changed
+build files, unrelated dependencies and another native module version. It also
+checks corruption and missing files with a warm Gradle cache. No Android build,
+remote repository access or application configuration is required. Without this
+variable only this integration test is skipped; the existing offline preparation
+and CI policy regressions still run.

@@ -56,6 +56,14 @@ class MetadataPoCTests(unittest.TestCase):
 
             self.assertTrue(any(o.get("productName") == "FirebaseMessaging" for o in objects))
             self.assertTrue(any(o.get("requirement", {}).get("version") == "12.19.3" for o in objects))
+            for repository, name, version in poc.ADS_PACKAGES:
+                self.assertTrue(any(o.get("productName") == name for o in objects))
+                self.assertTrue(any(o.get("repositoryURL") == f"https://github.com/googleads/{repository}.git" and
+                                    o.get("requirement") == {"kind": "exactVersion", "version": version} for o in objects))
+            dev_info = plistlib.loads((ios / "Config/Info.Dev.plist").read_bytes())
+            self.assertEqual(dev_info["GADApplicationIdentifier"], "ca-app-pub-3940256099942544~1458002511")
+            self.assertTrue(dev_info["GADDelayAppMeasurementInit"])
+            self.assertNotIn("NSUserTrackingUsageDescription", dev_info)
             paths = [o.get("path", "") for o in objects]
             self.assertIn(str((Path(temp) / "GoogleService-Info.plist").resolve()), paths)
             self.assertTrue(
@@ -67,6 +75,7 @@ class MetadataPoCTests(unittest.TestCase):
                 str(ios / "Sources/FamilyCarAgent/FamilyCarAgentApp.swift"),
                 paths,
             )
+            self.assertIn(str(ios / "Sources/FamilyCarAgent/PrivacyInfo.xcprivacy"), paths)
             self.assertIn(
                 str(ios / "Sources/FamilyCarAgent/FCAConnectionTestIntent.swift"),
                 paths,

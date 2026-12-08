@@ -62,6 +62,17 @@ class AgentChatTest {
         disk().use { assertEquals(pending, it.read(pending.owner, 5)); it.complete(pending) }
         disk().use { assertNull(it.read(pending.owner, 5)) }
     }
+    @Test fun explicitRetryCommandSurvivesEncryptedStoreRestart() {
+        app.deleteDatabase("agent_pending.db")
+        val request=pending.copy(decision=null,retryFailedAttempt=1)
+        disk().use { it.save(request) }
+        disk().use {
+            assertEquals(request,it.read(request.owner,request.family))
+            assertThrows(IllegalStateException::class.java) { it.save(request.copy(retryFailedAttempt=2)) }
+            it.complete(request)
+        }
+        disk().use { assertNull(it.read(request.owner,request.family)) }
+    }
     @Test fun deletionFenceBlocksLateWritersAndPreservesOtherOwner() {
         app.deleteDatabase("agent_pending.db")
         val other = pending.copy(owner = "other")

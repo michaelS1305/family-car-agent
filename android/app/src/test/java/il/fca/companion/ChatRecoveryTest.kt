@@ -20,6 +20,8 @@ class ChatRecoveryTest {
     private open class Gateway:ChatGateway {
         val calls=mutableListOf<PendingChatRequest>()
         var queries=0
+        var offline=true
+        val completed=mutableMapOf<String,ChatReply>()
         var pageCalls=0
         var rows=emptyList<ChatMessage>()
         override suspend fun history(owner:String)=rows
@@ -27,9 +29,17 @@ class ChatRecoveryTest {
             pageCalls++;return ChatPage(rows,emptyList(),null,Instant.now().toString())
         }
         override suspend fun send(owner:String,requestId:String,message:String):ChatReply=error("unexpected legacy send")
-        override suspend fun submit(request:PendingChatRequest):ChatReply { calls+=request;throw ChatFailure.uncertain() }
+        override suspend fun submit(request:PendingChatRequest):ChatReply {
+            calls+=request
+            if(offline) throw ChatFailure.uncertain()
+            return completed.getOrPut(request.requestId) {
+                ChatReply(request.requestId,ChatMessage(request.requestId,"assistant","תשובה",Instant.now().toString(),"completed"))
+            }
+        }
         override suspend fun resolve(request:PendingChatRequest):ChatReply {
-            queries++;if(request.automaticAttempts>=3) throw ChatFailure(ChatFailure.Kind.IN_PROGRESS,retryable=true)
+            queries++
+            // The real status endpoint closes an absent ID, even after exhausted retries.
+            completed[request.requestId]?.let { return it }
             return ChatReply(request.requestId,ChatMessage(request.requestId,"assistant","",Instant.now().toString(),"completed"))
         }
     }
@@ -52,11 +62,56 @@ class ChatRecoveryTest {
         val restarted=ChatViewModel(api,{"synthetic"},testScope=this,timerScope=this,pendingStore=disk)
         restarted.enter();yield();delay(2100);assertEquals(4,api.calls.size)
         assertTrue(restarted.state.historyLoaded);assertFalse(restarted.sendMessage("new"))
+        assertEquals(0,api.queries)
+        api.offline=false
+        restarted.connected();delay(2100)
+        assertEquals(4,api.calls.size);assertEquals(0,api.queries)
+        assertNotNull(disk.value)
+        val original=disk.value!!
+        assertTrue(restarted.retryPendingRequest());yield();yield()
+        assertEquals(original,api.calls.last())
+        assertEquals(3,api.calls.last().automaticAttempts)
+        assertNull(restarted.state.pendingRequest);assertNull(disk.value)
+        assertEquals(1,restarted.state.messages.count { it.message.role=="user" })
+        assertEquals(1,restarted.state.messages.count { it.message.role=="assistant" })
+        assertEquals(1,api.completed.size)
+        assertFalse(restarted.retryPendingRequest())
         restarted.background()
     }
+    @Test fun knownOfflineBlocksNewMessagePreservesDraftButAllowsPendingRetry()=runBlocking {
+        val api=Gateway();val disk=Store()
+        val model=ChatViewModel(api,{"synthetic"},testScope=this,pendingStore=disk)
+        model.enter();yield();model.networkChanged(false)
+        val draft="טיוטה נשמרת"
+        assertFalse(model.state.canSend(draft))
+        assertEquals(draft,draftAfterChatSend(draft,model::sendMessage))
+        assertTrue(api.calls.isEmpty());assertNull(disk.value)
+        model.networkChanged(true);assertTrue(model.sendMessage(draft));yield()
+        model.networkChanged(false)
+        assertTrue(model.retryPendingRequest());yield()
+        assertEquals(2,api.calls.size)
+        assertEquals(1,api.calls.map { it.requestId }.distinct().size)
+        model.background()
+    }
+
+    @Test fun lostReplyReplaysCompletedResultWithoutSecondLogicalExecution()=runBlocking {
+        val api=Gateway();val disk=Store()
+        val model=ChatViewModel(api,{"synthetic"},testScope=this,pendingStore=disk)
+        model.enter();yield();assertTrue(model.sendMessage("בדיקה"));yield()
+        val pending=disk.value!!
+        // Server committed, but transport lost the reply.
+        api.completed[pending.requestId]=ChatReply(pending.requestId,
+            ChatMessage(pending.requestId,"assistant","תשובה",Instant.now().toString(),"completed"))
+        api.offline=false
+        assertTrue(model.retryPendingRequest());assertFalse(model.retryPendingRequest());yield();yield()
+        assertEquals(1,api.completed.size);assertEquals(0,api.queries)
+        assertEquals(1,model.state.messages.count { it.message.role=="assistant" })
+        assertNull(disk.value);model.background()
+    }
+
     @Test fun historicalMissingStartAndOldPendingOnlyResolveAndStillLoadHistory()=runBlocking {
         for(start in listOf(null,Instant.now().minusSeconds(3601).toString(),Instant.now().plusSeconds(3601).toString())) {
-            val api=Gateway();val disk=Store(PendingChatRequest("synthetic",UUID.randomUUID().toString(),"synthetic",startedAt=start))
+            val api=Gateway();val disk=Store(PendingChatRequest("synthetic",UUID.randomUUID().toString(),"synthetic",startedAt=start,automaticAttempts=3))
             val model=ChatViewModel(api,{"synthetic"},testScope=this,pendingStore=disk)
             model.enter();yield();assertTrue(model.state.historyLoaded)
             assertTrue(model.retryPendingRequest());yield();yield()

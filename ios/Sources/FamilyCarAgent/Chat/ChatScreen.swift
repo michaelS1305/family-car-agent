@@ -8,6 +8,7 @@ private struct ChatBottomPreference: PreferenceKey {
 
 struct ChatScreen: View {
     @ObservedObject var model: ChatModel
+    @ObservedObject var ads: ChatAdsController
     let userName: String
     let retryHistory: () -> Void
     @Environment(\.scenePhase) private var scenePhase
@@ -37,9 +38,20 @@ struct ChatScreen: View {
                                 ProgressView().id(model.nextCursor).onAppear { olderAnchor=model.messages.first?.id;model.loadOlder() }
                             }
                             ForEach(ChatTimeline.rows(model.messages, proposals: model.proposals)) { message in
-                                if !message.content.isEmpty { bubble(message).id(message.id) }
+                                if !message.content.isEmpty {
+                                    bubble(message).id(message.id)
+                                        .onAppear { if message.role == .assistant { ads.answerDisplayed(message.requestID) } }
+                                        .onChange(of: ads.revision) { _, _ in
+                                            if message.role == .assistant { ads.answerDisplayed(message.requestID) }
+                                        }
+                                }
                                 if message.role == .assistant {
                                     ForEach(model.proposals.filter { $0.origin_request_id == message.requestID }) { proposal in proposalCard(proposal) }
+                                    if let visible = ads.visible, visible.anchor == message.requestID,
+                                       let resource = visible.resource as? GoogleChatAdResource {
+                                        ChatNativeAdCard(resource: resource)
+                                            .frame(maxWidth: 520).frame(maxWidth: .infinity)
+                                    }
                                 }
                             }
                             if model.sending && model.pending?.record.decision == nil {
@@ -208,6 +220,12 @@ struct ChatScreen: View {
             }
         }
         .contextMenu {
+            if model.offersRetry(for: message) {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    Button("ניסיון חוזר", systemImage: "arrow.clockwise") { model.retry(message) }
+                        .disabled(!model.canRetry(message,at: context.date))
+                }
+            }
             Button("העתקה",systemImage:"doc.on.doc") {
                 UIPasteboard.general.string=message.role == .user ? message.content : String(safeAnswer(message.content).characters)
                 copied=true

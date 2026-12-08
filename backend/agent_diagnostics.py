@@ -21,7 +21,7 @@ flow_logger = operational_logger('fca.agent.lifecycle')
 
 def event(stage, outcome, *, request_id=None, count=None, elapsed_ms=None, tool=None, reason=None, level=logging.INFO):
     """Only fixed enums and bounded numbers; no caller-provided text fields."""
-    stages={'request','admission','provider','budget','capacity','schema','context','candidates','proposal','decision','execution','recovery','finalization','authorization'}
+    stages={'generation','request','admission','provider','budget','capacity','schema','context','candidates','proposal','decision','execution','recovery','finalization','authorization'}
     outcomes={'started','accepted','blocked','reserved','dispatched','settled','unknown','cancelled','completed','failed','validated','saved','selected','offered','created','approved','rejected','expired','replayed'}
     if stage not in stages or outcome not in outcomes:
         return
@@ -58,7 +58,7 @@ def category(error):
 
 REASONS=frozenset(('MISSING_DATE','MISSING_TIME_RANGE','INVALID_TIME_RANGE','MISSING_DESCRIPTION','AMBIGUOUS_VEHICLE','AMBIGUOUS_TARGET','TARGET_UNAVAILABLE','VEHICLE_UNAVAILABLE','PERMISSION_DENIED','MISSING_CHANGES','INVALID_MODEL_ARGUMENTS','NO_PROGRESS','TEMPORAL_CLARIFICATION_REQUIRED','WEEKDAY_DATE_CONFLICT','TEMPORAL_REFERENCE_UNAVAILABLE','TEMPORAL_SOURCE_MISMATCH','RESERVATION_CONFLICT','PROPOSAL_PERSISTED','CALENDAR_DATE_REQUIRED','TIME_RANGE_REQUIRED','NONEXISTENT_LOCAL_TIME','AMBIGUOUS_LOCAL_TIME'))
 REASONS=REASONS | {'APPLICATION_MISSING_FIELD','APPLICATION_TYPE_ERROR','APPLICATION_INVARIANT','OVERNIGHT_CLARIFICATION_REQUIRED','COMPLETE_DATASET_LIMIT_EXCEEDED'}
-REASONS=REASONS | {'INVALID_TOOL_ARGUMENTS','CONVERSATION_CONTEXT_CHANGED','INVALID_CONTINUATION'}
+REASONS=REASONS | {'INVALID_TOOL_ARGUMENTS','CONVERSATION_CONTEXT_CHANGED','INVALID_CONTINUATION','AGENT_INPUT_LIMIT'}
 REASONS=REASONS | {'TARGET_CHANGED','SELECT_TARGET','STALE_CHOICE','NARROW_TARGET','NO_TARGET','MISSING_VEHICLE','MISSING_TIME','OWNERSHIP_DENIED','MAINTENANCE_FORBIDDEN','READ_RESULT','SUPPORT','CAPABILITIES','UNSUPPORTED','DATE_CLARIFICATION_REQUIRED'}
 
 

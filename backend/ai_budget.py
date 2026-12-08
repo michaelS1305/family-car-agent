@@ -3,6 +3,7 @@ import json
 import logging
 from ai_usage import PRICING_VERSION, INPUT_RATE, READ_RATE, WRITE_RATE, OUTPUT_RATE, usage
 from agent_diagnostics import event
+from ai_request_encoding import MAX_REQUEST_BYTES, request_bytes
 
 logger = logging.getLogger('fca.ai.budget')
 
@@ -26,8 +27,8 @@ def maintain(pool):
 
 
 def reservation(kwargs):
-    raw = json.dumps(kwargs, ensure_ascii=True, separators=(',', ':')).encode()
-    if len(raw) > 24000 or kwargs.get('max_output_tokens') != 2048:
+    raw = request_bytes(kwargs)
+    if len(raw) > MAX_REQUEST_BYTES or kwargs.get('max_output_tokens') != 2048:
         raise BudgetUnavailable('AI_INPUT_LIMIT')
     if (kwargs.get('model') != 'gpt-6.1-sol' or kwargs.get('reasoning') != {'effort':'low'}
             or kwargs.get('service_tier') != 'default' or kwargs.get('store') is not False

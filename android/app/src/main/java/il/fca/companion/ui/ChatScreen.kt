@@ -1,6 +1,7 @@
 
 package il.fca.companion.ui
 
+
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import androidx.compose.foundation.*
@@ -15,13 +16,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asComposeRenderEffect
@@ -61,31 +59,46 @@ internal data class ChatMessagePresentation(
 @Composable
 internal fun ChatScreen(
     state: ChatState,
+    ads: il.fca.companion.ads.ChatAdsController? = null,
     send: (String) -> Boolean,
     retry: () -> Boolean,
     reloadHistory: () -> Unit,
     userName: String,
+    retryMessage: (String) -> Boolean = { retry() },
+    canRetryMessage: (String) -> Boolean = { true },
     loadOlder: () -> Unit = {},
     onConnected: () -> Unit = {},
+    onNetworkChanged: (Boolean) -> Unit = {},
     onBackground: () -> Unit = {},
     decide: (il.fca.companion.net.ChatProposal, Boolean) -> Boolean = { _, _ -> false },
 ) {
     val context=androidx.compose.ui.platform.LocalContext.current
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val currentAds by rememberUpdatedState(ads)
     DisposableEffect(lifecycle) {
+        val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
+        fun updateNetwork() {
+            val available = manager.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            onNetworkChanged(available)
+        }
+        updateNetwork()
         val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
             if(event==androidx.lifecycle.Lifecycle.Event.ON_STOP) onBackground()
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { reloadHistory();onConnected() }
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { updateNetwork();reloadHistory();onConnected() }
         }
         lifecycle.lifecycle.addObserver(observer)
-        val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
         val main=android.os.Handler(android.os.Looper.getMainLooper())
         val callback=object:android.net.ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network:android.net.Network) { main.post { if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) onConnected() } }
+            override fun onLost(network:android.net.Network) { main.post { updateNetwork() } }
+            override fun onCapabilitiesChanged(network:android.net.Network, capabilities:android.net.NetworkCapabilities) { main.post { updateNetwork() } }
+            override fun onAvailable(network:android.net.Network) { main.post { updateNetwork(); if(lifecycle.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) { onConnected(); currentAds?.refresh() } } }
         }
         manager.registerDefaultNetworkCallback(callback)
+        updateNetwork()
         onDispose { onBackground(); lifecycle.lifecycle.removeObserver(observer);manager.unregisterNetworkCallback(callback) }
     }
+    SideEffect { ads?.retainAnchors(state.messages.filter { it.message.role == "assistant" }.map { it.message.requestId }.toSet()) }
     val clipboard=context.getSystemService(android.content.ClipboardManager::class.java)
 
     val ink = fcaColor(Color(0xFF243341), FcaColorRole.TEXT)
@@ -198,44 +211,11 @@ internal fun ChatScreen(
             // The top space is inside the scrollable content rather than
             // being a separate header row, so messages can move behind the
             // fixed wordmark/header treatment while scrolling.
-            val viewportBackground = fcaColor(Color(0xFFF6F7F7), FcaColorRole.BACKGROUND)
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .drawWithContent {
-                        drawContent()
-
-                        // Bottom viewport overlay remains unchanged.
-                        val fade = minOf(
-                            36.dp.toPx(),
-                            size.height / 2f
-                        )
-
-                        val background = viewportBackground
-
-                        if (fade > 0f) {
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0f to background.copy(alpha = 0f),
-                                    .55f to background.copy(alpha = .55f),
-                                    1f to background.copy(alpha = .94f),
-                                    startY = size.height - fade,
-                                    endY = size.height
-                                ),
-                                topLeft = Offset(
-                                    0f,
-                                    size.height - fade
-                                ),
-                                size = Size(
-                                    size.width,
-                                    fade
-                                )
-                            )
-                        }
-                    }
-                    // Only this conversation layer is sampled. The fixed wordmark,
-                    // composer and bottom fade are outside the effect.
+                    // Preserve the existing header effect; no bottom fade overlay.
                     .graphicsLayer { renderEffect = headerBlur }
                     .nestedScroll(userScroll)
                     .verticalScroll(scroll)
@@ -297,8 +277,21 @@ internal fun ChatScreen(
                             )
                     ) {
                         var copyMenu by remember(message) { mutableStateOf(false) }
+                        var menuRetryReady by remember(copyMenu,state) { mutableStateOf(canRetryMessage(timeline[index].message.requestId)) }
+                        LaunchedEffect(copyMenu,state) {
+                            while(copyMenu) {
+                                menuRetryReady=canRetryMessage(timeline[index].message.requestId)
+                                delay(1000)
+                            }
+                        }
                         Box {
                         DropdownMenu(expanded=copyMenu,onDismissRequest={copyMenu=false}) {
+                            if (state.offersRetry(timeline[index])) {
+                                DropdownMenuItem(text={Text("ניסיון חוזר")},
+                                    leadingIcon={Icon(painterResource(R.drawable.ic_chat_retry), contentDescription=null)},
+                                    enabled=retryReady && !state.sending && menuRetryReady,
+                                    onClick={copyMenu=false;if(retryMessage(timeline[index].message.requestId)) scrollPolicy.sent()})
+                            }
                             DropdownMenuItem(text={Text("העתקה")},onClick={
                                 clipboard.setPrimaryClip(android.content.ClipData.newPlainText("",if(message.fromUser) message.text else safeChatAnswer(message.text).text));copyMenu=false
                             })
@@ -418,6 +411,17 @@ internal fun ChatScreen(
                         } else {
                             Text(mapOf("completed" to (proposal.completionText ?: "הפעולה הושלמה"), "cancelled" to "ההצעה בוטלה", "expired" to "תוקף ההצעה פג",
                                 "superseded" to "ההצעה הוחלפה", "failed" to "הפעולה לא בוצעה")[proposal.state] ?: "הבקשה בעיבוד")
+                        }
+                    }
+                }
+                if (!message.fromUser && timeline.indexOfLast {
+                        it.message.role == "assistant" && it.message.requestId == timeline[index].message.requestId
+                    } == index) {
+                    val requestId = timeline[index].message.requestId
+                    LaunchedEffect(ads, requestId, ads?.answerRevision) { ads?.answerDisplayed(requestId) }
+                    ads?.visible?.takeIf { it.anchor == requestId }?.let { ad ->
+                        key(ad.opportunity) {
+                            il.fca.companion.ads.NativeAdCard(ad, Modifier.align(Alignment.CenterHorizontally))
                         }
                     }
                 }

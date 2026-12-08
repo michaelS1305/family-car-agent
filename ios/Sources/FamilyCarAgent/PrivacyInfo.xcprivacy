@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <!-- Ads use elapsed intervals for permits and a server-aligned chat entry timestamp.
+         Raw uptime/boot time is never persisted, logged or transmitted. SDK manifests
+         remain in the vendor frameworks; this is not a replacement for store disclosures. -->
+    <key>NSPrivacyAccessedAPITypes</key><array><dict>
+        <key>NSPrivacyAccessedAPIType</key><string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+        <key>NSPrivacyAccessedAPITypeReasons</key><array><string>35F9.1</string><string>8FFB.1</string></array>
+    </dict></array>
+</dict></plist>

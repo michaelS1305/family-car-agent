@@ -9,7 +9,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 data class ChatMessage(val requestId: String, val role: String, val content: String,
-    val timestamp: String, val requestStatus: String, val sequence:Long? = null)
+    val timestamp: String, val requestStatus: String, val sequence:Long? = null, val safeRetry: SafeChatRetry? = null)
+
+data class SafeChatRetry(val attempt:Int,val startedAt:String,val expiresAt:String)
 data class ChatReply(val requestId: String, val assistant: ChatMessage, val proposals: List<ChatProposal> = emptyList())
 data class ChatProposal(val id: String, val revision: Int, val state: String, val title: String, val lines: List<String>, val originRequestId: String? = null, val createdAt: String? = null, val completionText: String? = null)
 data class ChatPage(val messages: List<ChatMessage>, val proposals: List<ChatProposal>, val nextCursor:String?, val serverTime:String?)
@@ -81,6 +83,7 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
         return request {
             val body = request.decision?.let(::JSONObject) ?: JSONObject().put("message", request.message)
             request.startedAt?.let { body.put("started_at",it).put("recovery_protocol","chat-recovery-v2") }
+            request.retryFailedAttempt?.let { body.put("retry_failed_attempt",it) }
             body.put("request_id", request.requestId)
             if(request.upgraded) body.put(if (request.decision == null) "agent_protocol" else "protocol", "agent-proposals-v1")
             try {
@@ -113,7 +116,11 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
             UUID.fromString(id)
             val role = string(obj, "role").also { require(it == "user" || it == "assistant") }
             val timestamp = string(obj, "created_at").also { Instant.parse(it) }
-            return ChatMessage(id, role, string(obj, "content"), timestamp, status, if(obj.has("message_id")) obj.getLong("message_id") else null)
+            return ChatMessage(id, role, string(obj, "content"), timestamp, status, if(obj.has("message_id")) obj.getLong("message_id") else null, obj.optJSONObject("safe_retry")?.let {
+                val attempt=it.getInt("attempt");require(attempt in 1..2)
+                val start=it.getString("started_at");val expiry=it.getString("expires_at");Instant.parse(start);Instant.parse(expiry)
+                SafeChatRetry(attempt,start,expiry)
+            })
         }
         internal fun parseReply(body: String, expected: String): ChatReply {
             val obj = JSONObject(body)

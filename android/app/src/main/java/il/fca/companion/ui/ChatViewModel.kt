@@ -12,11 +12,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-data class PendingChatRequest(val owner: String, val requestId: String, val message: String, val family: Long = 0, val upgraded: Boolean = false, val decision: String? = null, val startedAt: String? = null, val automaticAttempts: Int = 0, val retryAt: Long = 0, val lookupOnly: Boolean = false)
+data class PendingChatRequest(val owner: String, val requestId: String, val message: String, val family: Long = 0, val upgraded: Boolean = false, val decision: String? = null, val startedAt: String? = null, val automaticAttempts: Int = 0, val retryAt: Long = 0, val lookupOnly: Boolean = false, val retryFailedAttempt:Int? = null)
 data class ChatDisplayMessage(val message: ChatMessage, val delivery: Delivery) {
     enum class Delivery { PENDING, COMPLETED, FAILED }
 }
 data class ChatState(
+    val networkAvailable: Boolean = true,
     val quota:ChatQuota?=null,
     val quotaLoading:Boolean=false,
     val quotaStale:Boolean=false,
@@ -33,6 +34,11 @@ data class ChatState(
     val error: ChatFailure? = null,
     val retryNotBefore: Long? = null,
 )
+
+internal fun ChatState.offersRetry(message: ChatDisplayMessage): Boolean =
+    message.message.role == "user" && message.delivery == ChatDisplayMessage.Delivery.FAILED &&
+        ((pendingRequest?.requestId == message.message.requestId && pendingRequest?.decision == null && error?.retryable == true) ||
+        (pendingRequest == null && message.message.safeRetry != null))
 
 /** Main-thread presentation and durable, owner-scoped recovery.
  * activeOwner must match BOTH SessionStore.owner() and LocalStore.activeOwner().
@@ -53,6 +59,7 @@ class ChatViewModel(
     private var generation = 0L
     private var serverOffset = 0L
     private var foreground = false
+    var adEvents: il.fca.companion.ads.ChatAdEvents? = null
     private var responseRevision = 0L
     private val timers get() = timerScope ?: viewModelScope
     private var autoJob: kotlinx.coroutines.Job? = null
@@ -71,27 +78,30 @@ class ChatViewModel(
             generation++
             ownerGeneration = generation
             owner = current; family = activeFamily()
-            state = ChatState(); serverOffset=0;responseRevision=0;quotaDirty=false
+            state = ChatState(networkAvailable = state.networkAvailable); serverOffset=0;responseRevision=0;quotaDirty=false
             if (current != null && family != null) {
                 try {
                     pendingStore?.read(current, family!!)?.let { pending ->
-                        state = ChatState(historyLoaded = true, pendingRequest = pending, error = ChatFailure.uncertain(),
+                        state = ChatState(networkAvailable = state.networkAvailable, historyLoaded = true, pendingRequest = pending, error = ChatFailure.uncertain(),
                             messages = if (pending.decision != null || pending.message.isEmpty()) emptyList() else listOf(ChatDisplayMessage(ChatMessage(pending.requestId, "user", pending.message,
                                 (pending.startedAt ?: Instant.ofEpochMilli(now()).toString()), "processing"), ChatDisplayMessage.Delivery.FAILED)))
                     }
-                } catch (_: Exception) { state = ChatState(historyError = ChatFailure.uncertain()) }
+                } catch (_: Exception) { state = ChatState(networkAvailable = state.networkAvailable, historyError = ChatFailure.uncertain()) }
             }
         }
     }
     fun enter() { foreground=true;refreshQuota(); activateOwner(); expireVisible(); loadHistory() }
     fun background() { quotaReset?.cancel();foreground=false;autoJob?.cancel();autoJob=null;expiryJob?.cancel() }
+    fun networkChanged(available: Boolean) { state = state.copy(networkAvailable = available) }
     fun connected() { foreground=true; activateOwner();refreshQuota(); if(state.historyLoaded) resumeAutomatic(true) }
     private fun lookupRequired(request:PendingChatRequest):Boolean = request.lookupOnly || request.startedAt?.let {
         val age=now()+serverOffset-Instant.parse(it).toEpochMilli();age>=3600000 || age<0
     } ?: true
     private fun resumeAutomatic(allowLookup:Boolean=false) {
         val request = state.pendingRequest ?: return
-        val query=lookupRequired(request) || request.automaticAttempts>=3
+        val query=lookupRequired(request)
+        // Exhausted transport retries do not authorize closing an absent server request.
+        if (!query && request.automaticAttempts>=3) return
         if (!foreground || !state.recoveryEnabled || state.sending || (query && !allowLookup) || autoJob?.isActive == true) return
         autoJob = timers.launch {
             kotlinx.coroutines.delay((maxOf(request.retryAt, now()+2000)-now()).coerceAtLeast(0))
@@ -176,7 +186,7 @@ class ChatViewModel(
     fun sendMessage(text: String): Boolean {
         activateOwner()
         val current = owner ?: return false
-        if (state.quota?.blocked==true || family == null || state.historyError != null || state.sending || state.historyLoading || state.pendingRequest != null) return false
+        if (!state.networkAvailable || state.quota?.blocked==true || family == null || state.historyError != null || state.sending || state.historyLoading || state.pendingRequest != null) return false
         val message = text.trim()
         // Backend counts Unicode code points, not UTF-16 code units.
         if (message.codePointCount(0, message.length) !in 1..4000) {
@@ -189,6 +199,29 @@ class ChatViewModel(
         state = state.copy(messages = state.messages + ChatDisplayMessage(
             ChatMessage(request.requestId, "user", message, Instant.ofEpochMilli(now()).toString(), "processing"),
             ChatDisplayMessage.Delivery.PENDING), pendingRequest = request)
+        runCatching { adEvents?.requestStarted(request.requestId) }
+        submit(request)
+        return true
+    }
+    fun canRetryMessage(id:String):Boolean {
+        val row=state.messages.find { it.message.requestId==id && state.offersRetry(it) } ?: return false
+        if(state.sending || now()<(state.retryNotBefore ?: 0)) return false
+        if(state.pendingRequest!=null) return state.pendingRequest?.requestId==id
+        return row.message.safeRetry?.let { now()+serverOffset<Instant.parse(it.expiresAt).toEpochMilli() } == true
+    }
+    fun retryMessage(id:String):Boolean {
+        activateOwner()
+        if(!canRetryMessage(id)) return false
+        if(state.pendingRequest!=null) return if(state.pendingRequest?.requestId==id) retryPendingRequest() else false
+        val row=state.messages.find { it.message.requestId==id && state.offersRetry(it) } ?: return false
+        val offer=row.message.safeRetry ?: return false
+        if(state.sending || now()+serverOffset>=Instant.parse(offer.expiresAt).toEpochMilli()) return false
+        val current=owner ?: return false
+        val request=PendingChatRequest(current,id,row.message.content,family ?: return false,true,
+            startedAt=offer.startedAt,retryFailedAttempt=offer.attempt)
+        try { pendingStore?.save(request) } catch (_:Exception) { return false }
+        state=state.copy(pendingRequest=request)
+        runCatching { adEvents?.requestStarted(id) }
         submit(request)
         return true
     }
@@ -234,6 +267,8 @@ class ChatViewModel(
                 state = state.copy(messages = if (request.decision == null && reply.assistant.content.isNotEmpty()) completed + ChatDisplayMessage(reply.assistant, ChatDisplayMessage.Delivery.COMPLETED) else completed,
                     proposals = state.proposals.filterNot { old -> reply.proposals.any { it.id == old.id } } + reply.proposals,
                     pendingRequest = null, error = null, retryNotBefore = null)
+                if (request.decision == null && reply.assistant.content.isNotEmpty())
+                    runCatching { adEvents?.answerReady(request.requestId) }
                 if (valid(request.owner, version)) { state = state.copy(sending = false); loadHistory() }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -248,10 +283,11 @@ class ChatViewModel(
                 val retained=request.copy(retryAt=now()+(failure.retryAfterSeconds?.times(1000) ?: 0L))
                 if(failure.retryable) try { pendingStore?.save(retained) } catch (_:Exception) { state=state.copy(sending=false,error=ChatFailure.uncertain());return@launch }
                 state = state.copy(sending = false, error = failure,
-                    messages = mark(request, ChatDisplayMessage.Delivery.FAILED),
+                    messages = mark(request, ChatDisplayMessage.Delivery.FAILED).map { row -> if(row.message.requestId==request.requestId && row.message.role=="user") row.copy(message=row.message.copy(safeRetry=failure.safeRetry)) else row },
                     pendingRequest = if (failure.retryable) retained else null,
                     retryNotBefore = retained.retryAt)
                 if(failure.retryable && state.recoveryEnabled && !queryOnly) resumeAutomatic()
+                if(!failure.retryable) loadHistory()
             }
         }
     }

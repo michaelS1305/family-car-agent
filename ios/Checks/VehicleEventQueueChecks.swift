@@ -123,8 +123,12 @@ private func sql(_ directory: URL, _ statement: String) throws {
         let production = try ChatPendingDisk.read(environment: .production, identity: identity, directory: root)
         precondition(production == nil)
         let other = ChatIdentity(owner: UUID(), user: 3, family: 2, generation: 0, version: 0)
-        let otherRequest = ChatPendingRecord(owner: other.owner, user: 3, family: 2, id: UUID(), text: "other", upgraded: true, decision: nil, startedAt:Date())
+        let otherRequest = ChatPendingRecord(owner: other.owner, user: 3, family: 2, id: UUID(), text: "other", upgraded: true, decision: nil, startedAt:Date(),retryFailedAttempt:1)
         try ChatPendingDisk.write(environment: .development, identity: other, record: otherRequest, directory: root)
+        let retryRestored=try ChatPendingDisk.read(environment:.development,identity:other,directory:root)
+        precondition(retryRestored == otherRequest)
+        var changedRetry=otherRequest;changedRetry.retryFailedAttempt=2
+        await fails { try ChatPendingDisk.write(environment:.development,identity:other,record:changedRetry,directory:root) }
         let conflicting = ChatPendingRecord(owner: identity.owner, user: 1, family: 2, id: UUID(), text: "changed", upgraded: true, decision: nil, startedAt:Date())
         await fails { try ChatPendingDisk.write(environment: .development, identity: identity, record: conflicting, directory: root) }
         await fails { try ChatPendingDisk.complete(environment: .development, identity: identity, record: conflicting, directory: root) }

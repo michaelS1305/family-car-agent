@@ -4,6 +4,7 @@ import UserNotifications
 /// Account, system permission indicators and shared logout; public legal and support destinations.
 struct SettingsScreen: View {
     @ObservedObject var entry: EntryModel
+    @ObservedObject private var adConsent = AdConsent.shared
     let back: () -> Void
     let openFamily: () -> Void
     let openVehicles: () -> Void
@@ -42,6 +43,13 @@ struct SettingsScreen: View {
 
             ScrollView {
                 VStack(spacing: 18) {
+                    if adConsent.privacyOptionsRequired {
+                        SettingsCard(title: "פרטיות בפרסום") {
+                            Button("ניהול העדפות פרטיות") { Task { await adConsent.privacyOptions() } }
+                                .disabled(adConsent.busy).frame(minHeight: 44)
+                            if adConsent.failed { Text("לא ניתן לפתוח את העדפות הפרטיות כרגע. אפשר לנסות שוב.").font(.footnote) }
+                        }
+                    }
                     AppAssetImage(path: "icons/archive/settings_icon.png", monochromeControl: true)
                         .frame(width: 200, height: 200).offset(y: -15).frame(height: 108)
                         .accessibilityLabel("הגדרות").accessibilityAddTraits(.isHeader)

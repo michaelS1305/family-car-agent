@@ -25,6 +25,7 @@ protocol ObservableObject: AnyObject {}
     var durable: [UUID: ChatPendingRecord] = [:]
     var storageFails = false
     var submitted: [ChatPendingRecord] = []
+    var serverReplies: [UUID: ChatMessage] = [:]
     func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
         ChatPage(messages:try await chatHistory(identity:identity),proposals:try await chatProposals(identity:identity),cursor:nil,serverTime:recovery ? Date() : nil)
     }
@@ -55,9 +56,35 @@ protocol ObservableObject: AnyObject {}
         calls.append((id, message))
         if pause { await withCheckedContinuation { continuation = $0 } }
         if let failure { throw failure }
+        if let completed=serverReplies[id] { return completed }
         return ChatMessage(requestID: wrongReply ? UUID() : id, role: .assistant, content: "תשובה", timestamp: Date(), delivery: .completed, proposals: replyCards)
     }
     func release() { pause = false; continuation?.resume(); continuation = nil }
+}
+
+@MainActor final class ControlledQuotaSleep {
+    var delays: [TimeInterval] = []
+    var cancellations = 0
+    private var sleeper: CheckedContinuation<Void, Never>?
+    private var registration: CheckedContinuation<Void, Never>?
+    func sleep(_ delay: TimeInterval) async throws {
+        delays.append(delay)
+        await withCheckedContinuation { continuation in
+            precondition(sleeper == nil, "only one pending reset")
+            sleeper = continuation
+            registration?.resume(); registration = nil
+        }
+        if Task.isCancelled { cancellations += 1 }
+        try Task.checkCancellation()
+    }
+    func registered() async {
+        if sleeper != nil { return }
+        await withCheckedContinuation { registration = $0 }
+    }
+    func fire() {
+        precondition(sleeper != nil, "reset registered before firing")
+        let pending = sleeper; sleeper = nil; pending?.resume()
+    }
 }
 
 @main struct ChatChecks {
@@ -86,15 +113,39 @@ protocol ObservableObject: AnyObject {}
         check(quotaModel.quotaStale && quotaModel.quota != nil,"same owner stale data")
         quotaGateway.chatIdentity=nil;quotaModel.synchronize();check(quotaModel.quota==nil,"quota identity fence")
         check(quota().resetDelay==43200,"reset based on server clock")
-        let resetGateway=MockChat();let resetModel=ChatModel(gateway:resetGateway)
-        resetGateway.quotaValue=ChatQuota(daily:.init(remaining_percentage:0,exhausted:true,reset_at:"2027-01-01T12:00:00.050Z"),monthly:quota().monthly,server_time:quota().server_time)
-        resetModel.enter()
-        for _ in 0..<20 { await Task.yield() }
-        check(resetModel.quota?.blocked==true,"quota before reset")
-        resetGateway.quotaValue=quota()
-        try await Task.sleep(for:.milliseconds(120))
-        check(resetGateway.quotaReads==2 && resetModel.quota?.blocked==false,"one shot refresh confirms reset")
-        resetModel.background()
+        // Also executed with Apple Foundation by the existing macOS CI checks.
+        let resetValue=ChatQuota(daily:.init(remaining_percentage:0,exhausted:true,reset_at:"2027-01-01T12:00:00.050Z"),monthly:quota().monthly,server_time:quota().server_time)
+        check(abs((resetValue.resetDelay ?? -1)-0.05)<0.000001,"fractional ISO reset delay is 50ms")
+        for _ in 0..<25 {
+            let timer=ControlledQuotaSleep();let resetGateway=MockChat()
+            let resetModel=ChatModel(gateway:resetGateway,quotaResetSleep:timer.sleep)
+            resetGateway.quotaValue=resetValue;resetModel.enter()
+            await resetModel.waitForQuotaRefresh();await timer.registered()
+            check(resetGateway.quotaReads==1,"exactly one initial quota read")
+            check(resetModel.quota?.blocked==true,"quota before reset")
+            check(timer.delays.count==1 && abs(timer.delays[0]-0.05)<0.000001,"scheduled reset delay is 50ms")
+            resetGateway.quotaValue=quota();timer.fire()
+            await resetModel.waitForQuotaReset()
+            check(resetGateway.quotaReads==2,"one shot reset performs exactly two quota reads")
+            check(resetModel.quota?.blocked==false,"one shot refresh confirms reset")
+            check(!resetModel.quotaLoading && !resetModel.quotaStale,"quota refresh completed")
+            await timer.registered()
+            resetModel.background();timer.fire()
+            await resetModel.waitForQuotaReset()
+            check(timer.cancellations==1,"background cancels scheduled reset")
+            check(resetGateway.quotaReads==2,"background reset performs no additional read")
+        }
+        let identityTimer=ControlledQuotaSleep();let identityGateway=MockChat()
+        let identityModel=ChatModel(gateway:identityGateway,quotaResetSleep:identityTimer.sleep)
+        identityGateway.quotaValue=resetValue;identityModel.enter()
+        await identityModel.waitForQuotaRefresh();await identityTimer.registered()
+        identityGateway.chatIdentity=ChatIdentity(owner:UUID(),user:3,family:4,generation:0,version:0)
+        identityModel.synchronize();identityTimer.fire()
+        await identityModel.waitForQuotaReset()
+        check(identityTimer.cancellations==1,"identity change cancels old reset")
+        check(identityGateway.quotaReads==1,"old timer cannot refresh new identity")
+        check(identityModel.quota==nil,"old identity quota cleared")
+        identityModel.background()
 
         let id = UUID()
         func row(_ role: String, _ content: String = "טקסט") -> String {
@@ -143,10 +194,39 @@ protocol ObservableObject: AnyObject {}
         check(!policy.update(["0","1","2"], ready: true), "prepend")
         policy.userScrolled(distance: 48); check(policy.following, "threshold")
 
+        let safeGateway=MockChat()
+        let safeID=UUID()
+        let safeOffer=SafeChatRetry(attempt:1,started_at:ISO8601DateFormatter().string(from:now),expires_at:ISO8601DateFormatter().string(from:now.addingTimeInterval(3600)))
+        let failedRow=ChatMessage(requestID:safeID,role:.user,content:"4",timestamp:now,delivery:.failed,safeRetry:safeOffer)
+        safeGateway.history=[failedRow]
+        let safeModel=ChatModel(gateway:safeGateway,now:{now})
+        safeModel.enter();await safeModel.waitForOperation()
+        check(safeModel.offersRetry(for:failedRow),"server offer restored from history")
+        safeGateway.pause=true
+        check(safeModel.retry(failedRow),"explicit terminal retry accepted")
+        check(!safeModel.retry(failedRow),"double terminal retry excluded")
+        while safeGateway.continuation == nil { await Task.yield() }
+        safeGateway.failure = .uncertain;safeGateway.release();await safeModel.waitForOperation()
+        check(safeGateway.submitted.last?.retryFailedAttempt==1,"retry command carries failed attempt")
+        let safeRestart=ChatModel(gateway:safeGateway,now:{now})
+        safeRestart.synchronize()
+        check(safeRestart.pending?.record.retryFailedAttempt==1,"lost response command restored durably")
+        safeGateway.failure=nil;safeGateway.history=[]
+        check(safeRestart.retry(),"uncertain explicit retry recovers original command")
+        await safeRestart.waitForOperation()
+        check(safeGateway.submitted.allSatisfy {$0.id==safeID && $0.retryFailedAttempt==1},"same id and retry generation across restart")
+        check(safeRestart.messages.filter {$0.role == .user}.count==1,"safe retry does not duplicate bubble")
+        check(!safeRestart.offersRetry(for:safeRestart.messages.first!),"successful retry removes menu eligibility")
+        let expiredModel=ChatModel(gateway:safeGateway,now:{now})
+        safeGateway.history=[failedRow];expiredModel.enter();await expiredModel.waitForOperation()
+        check(!expiredModel.canRetry(failedRow,at:now.addingTimeInterval(3601)),"expired server offer disabled")
         let gateway = MockChat(); let model = ChatModel(gateway: gateway, now: { now })
+        var adStarts: [UUID] = []; var adAnswers: [UUID] = []
+        model.adRequestStarted = { adStarts.append($0) }; model.adAnswerReady = { adAnswers.append($0) }
         model.draft = "cannot send yet"; check(!model.send(), "initial blocked")
         model.enter(); model.enter(); await model.waitForOperation()
         check(gateway.historyCalls == 1 && model.showSuggestions, "single history / suggestions")
+        check(adStarts.isEmpty && adAnswers.isEmpty, "history never emits ad events")
         check(ChatModel.suggestions.count == 3, "suggestions")
         model.draft = ChatModel.suggestions[0]
         check(gateway.calls.isEmpty, "suggestion never sends")
@@ -158,12 +238,18 @@ protocol ObservableObject: AnyObject {}
         model.draft = "second"; check(!model.send(), "duplicate blocked")
         model.loadHistory(); await Task.yield(); check(gateway.historyCalls == 2, "pending history remains readable")
         while gateway.continuation == nil { await Task.yield() }
-        gateway.failure = .uncertain; gateway.release(); await model.waitForOperation()
+        gateway.failure = ChatFailure.parse(status: 502, data: Data(), retryHeader: nil); gateway.release(); await model.waitForOperation()
         let original = gateway.calls[0]
+        check(model.offersRetry(for: model.messages[0]), "retryable 502 offers message retry")
+        check(!model.offersRetry(for: ChatMessage(requestID: UUID(),role:.user,content:"other",timestamp:now,delivery:.failed)), "only original pending message offers retry")
+
         check(model.pending != nil && model.messages[0].delivery == .failed && !model.sending, "uncertain retained")
+        check(adStarts.count == 1 && adAnswers.isEmpty, "uncertain response never signals display")
         model.loadHistory(); await model.waitForOperation(); check(gateway.historyCalls == 3, "uncertain history remains readable")
         gateway.failure = nil; model.loadHistory(); await model.waitForOperation(); check(model.retry(), "retry accepted"); await model.waitForOperation()
         check(gateway.calls.count == 2 && gateway.calls[1].0 == original.0 && gateway.calls[1].1 == original.1, "same id and payload")
+        check(adStarts == [original.0] && adAnswers == [original.0], "recovery emits answer for original live start only")
+        check(!model.offersRetry(for: model.messages[0]), "completed message copy only")
         check(model.messages.count == 2 && model.pending == nil && model.messages.allSatisfy { $0.delivery == .completed }, "no duplicate user")
         gateway.failure = limited; model.draft = "rate limited"; check(model.send(), "second request"); await model.waitForOperation()
         check(!model.retry() && !model.canRetry(at: now.addingTimeInterval(7)) && model.canRetry(at: now.addingTimeInterval(8)), "retry deadline")
@@ -187,6 +273,8 @@ protocol ObservableObject: AnyObject {}
         upgraded.cards = [ChatProposal(proposal_id:card.id,revision:card.revision,state:card.state,presentation:card.presentation,expires_at:card.expires_at,origin_request_id:id)]
         upgraded.history=[ChatMessage(requestID:id,role:.assistant,content:"בדקו את הכרטיס",timestamp:Date(),delivery:.completed)]
         let first = ChatModel(gateway: upgraded); first.enter(); await first.waitForOperation()
+        var decisionAdEvents = 0
+        first.adRequestStarted = { _ in decisionAdEvents += 1 }; first.adAnswerReady = { _ in decisionAdEvents += 1 }
         check(first.agentEnabled && first.proposals == upgraded.cards, "capability and structured card")
         upgraded.failure = .uncertain
         upgraded.quotaValue=quota(true,true);first.refreshQuota()
@@ -195,6 +283,7 @@ protocol ObservableObject: AnyObject {}
         check(first.decide(upgraded.cards[0], approve: true), "structured approval despite exhausted quota")
         await first.waitForOperation()
         let durable = first.pending!.record
+        check(decisionAdEvents == 0, "approval excluded from ad events")
         check(upgraded.durable[durable.owner] == durable && durable.decision?.revision == 3, "persist before uncertain decision")
         check(!first.decide(upgraded.cards[0], approve: true), "no concurrent decision")
         let restarted = ChatModel(gateway: upgraded); restarted.enter()
@@ -203,6 +292,13 @@ protocol ObservableObject: AnyObject {}
         check(restarted.retry(), "retry restored decision"); await restarted.waitForOperation()
         check(upgraded.submitted.suffix(2).allSatisfy { $0.id==durable.id && $0.startedAt==durable.startedAt && $0.decision==durable.decision }, "lost response identical payload")
         check(upgraded.durable[durable.owner] == nil && restarted.pending == nil, "acknowledgment clears exact request")
+        var cancellationAdEvents = 0
+        restarted.adRequestStarted = { _ in cancellationAdEvents += 1 }
+        restarted.adAnswerReady = { _ in cancellationAdEvents += 1 }
+        check(restarted.decide(upgraded.cards[0], approve: false), "synthetic cancellation accepted")
+        await restarted.waitForOperation()
+        check(upgraded.submitted.last?.decision?.decision == "cancel" && cancellationAdEvents == 0,
+              "successful cancellation never emits ad events")
         upgraded.storageFails = true; restarted.draft = "בדיקה"
         let before = upgraded.submitted.count
         check(!restarted.send() && upgraded.submitted.count == before, "storage failure prevents network")
@@ -251,6 +347,25 @@ protocol ObservableObject: AnyObject {}
         let autoRestart=ChatModel(gateway:automatic);autoRestart.enter();await autoRestart.waitForOperation()
         try await Task.sleep(for:.seconds(2.1))
         check(automatic.submitted.count==4 && autoRestart.pending?.record==finalPending,"restart never resets retry budget")
+        check(automatic.resolutions==0,"exhaustion and restart never close absent request")
+        automatic.failure=nil
+        autoRestart.connected()
+        try await Task.sleep(for:.seconds(2.1))
+        check(automatic.resolutions==0 && automatic.submitted.count==4,"reconnection stops exhausted automation")
+        check(autoRestart.pending?.record==finalPending,"pending survives reconnection")
+        // Simulate a server completion whose response was lost on the device.
+        automatic.serverReplies[finalPending.id]=ChatMessage(requestID:finalPending.id,role:.assistant,
+            content:"תשובה שנשמרה",timestamp:Date(),delivery:.completed)
+        check(autoRestart.retry(),"manual retry remains available after exhaustion")
+        check(!autoRestart.retry(),"parallel retry rejected")
+        await autoRestart.waitForOperation()
+        check(automatic.submitted.last==finalPending,"manual retry preserves ID text start and automatic count")
+        check(autoRestart.pending==nil,"manual retry completes original pending")
+        check(automatic.serverReplies.count==1 && autoRestart.messages.last?.content=="תשובה שנשמרה",
+              "completed server response replayed without new logical result")
+        check(autoRestart.messages.filter {$0.role == .user}.count==1,"one original user bubble")
+        check(autoRestart.messages.filter {$0.role == .assistant}.count==1,"one recovered answer")
+        check(!autoRestart.retry(),"completed request cannot be retried")
         autoRestart.background()
         let legacy=MockChat();legacy.recovery=true
         let legacyIdentity=legacy.chatIdentity!
@@ -261,6 +376,18 @@ protocol ObservableObject: AnyObject {}
         check(legacy.resolutions==1 && legacy.submitted.isEmpty && legacyModel.pending==nil,"old pending only queried and safely unblocks")
         check(legacyModel.messages.allSatisfy { $0.role != .assistant },"receipt never manufactures assistant source")
         legacyModel.background()
+        for started in [Date().addingTimeInterval(-3601), Date().addingTimeInterval(3601)] {
+            let expired=MockChat();let identity=expired.chatIdentity!
+            expired.durable[identity.owner]=ChatPendingRecord(owner:identity.owner,user:identity.user,family:identity.family,
+                id:UUID(),text:"synthetic",upgraded:true,decision:nil,startedAt:started,automaticAttempts:3)
+            let expiredPending=ChatModel(gateway:expired)
+            expiredPending.synchronize()
+            check(expiredPending.retry(),"expired or future pending can resolve even after exhaustion")
+            await expiredPending.waitForOperation()
+            check(expired.resolutions==1 && expired.submitted.isEmpty,"expiry remains lookup only")
+            check(expiredPending.pending==nil,"closure receipt safely clears expired pending")
+            expiredPending.background()
+        }
         print("Chat checks passed: \(count). Synthetic only; no network or device requests.")
     }
 }

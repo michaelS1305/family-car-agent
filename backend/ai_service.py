@@ -4,10 +4,19 @@ import json
 from agent_inputs import INSTRUCTION, declarations, MODELS
 from environment import resolve_environment
 from agent_diagnostics import event
+from agent_result import AgentResponse
+from ai_request_encoding import MAX_REQUEST_BYTES, request_bytes
 
 AI_MODEL = 'gpt-6.1-sol'
-MAX_REQUEST_BYTES = 24000
 THINKING_LEVEL = 'low'
+
+class AgentInputLimit(ValueError):
+    chat_stage = 'generation'
+    chat_failure_reason = 'AGENT_INPUT_LIMIT'
+
+    def __init__(self, size):
+        self.request_bytes = size
+        super().__init__('AGENT_INPUT_LIMIT')
 
 class ProviderResponseInvalid(Exception):
     def __init__(self, reason):
@@ -28,10 +37,11 @@ def build_request(text, context, history, environment):
                 'prompt_cache_breakpoint': {'mode': 'explicit'}}]}, {'role': 'user', 'content': []}])
     while True:
         request['input'][1]['content'] = [{'type': 'input_text', 'text': json.dumps(context, ensure_ascii=False, default=str) + '\n' + text}]
-        if len(json.dumps(request, ensure_ascii=True, separators=(',', ':')).encode()) <= MAX_REQUEST_BYTES:
+        size = len(request_bytes(request))
+        if size <= MAX_REQUEST_BYTES:
             return request
         if not context['recent_conversation']:
-            raise ValueError('AGENT_INPUT_LIMIT')
+            raise AgentInputLimit(size)
         context['recent_conversation'].pop(0)
 
 def parse_call(response):
@@ -68,7 +78,12 @@ def generate_agent_response(text, current_user, history, mutation_dispatcher=Non
     if agent_tools is None:
         return 'פעולות הסוכן דורשות אפליקציה תומכת וכרטיס אישור. לא בוצעה פעולה.'
     environment = resolve_environment()
-    request = build_request(text, agent_tools.prompt_context(), history, environment)
+    try:
+        request = build_request(text, agent_tools.prompt_context(), history, environment)
+    except AgentInputLimit as error:
+        event('generation', 'failed', request_id=getattr(agent_tools, 'request_id', None),
+              reason='AGENT_INPUT_LIMIT', count=error.request_bytes)
+        raise
     if check_attempt:
         check_attempt()
     if provider_call is None:
@@ -92,4 +107,4 @@ def generate_agent_response(text, current_user, history, mutation_dispatcher=Non
         event('schema','failed',request_id=getattr(agent_tools,'request_id',None),reason=error.reason)
         raise
     event('schema','validated',count=1,tool=name,request_id=getattr(agent_tools,'request_id',None))
-    return agent_tools.dispatch(name, arguments)['text']
+    return AgentResponse(agent_tools.dispatch(name, arguments))
