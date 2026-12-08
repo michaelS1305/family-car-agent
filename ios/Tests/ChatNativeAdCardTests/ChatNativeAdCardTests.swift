@@ -5,10 +5,19 @@ import SwiftUI
 
 @MainActor
 final class ChatNativeAdCardTests: XCTestCase {
+    private func advertiserIcon() -> UIImage {
+        // Ad creatives supply raster images, not SF Symbols with typographic
+        // alignment metadata. Keep this fixture independent of system fonts.
+        UIGraphicsImageRenderer(size: CGSize(width: 56, height: 40)).image { context in
+            UIColor.systemBlue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 56, height: 40))
+        }
+    }
+
     private func card(longText: Bool = false, icon: Bool = true) -> FCANativeAdView {
         let view = FCANativeAdView()
         view.setTextAssets(headline: "נסיעה טובה", body: longText ? String(repeating: "תיאור ארוך בעברית לשמירה על קריאות. ", count: 12) : "לגלות משהו חדש",
-                           advertiserName: "מפרסם", action: "למידע נוסף", iconImage: UIImage(systemName: "car"), hasIcon: icon)
+                           advertiserName: "מפרסם", action: "למידע נוסף", iconImage: advertiserIcon(), hasIcon: icon)
         return view
     }
 
@@ -104,6 +113,11 @@ final class ChatNativeAdCardTests: XCTestCase {
         let view = card()
         place(view, width: 358)
         let icon = try XCTUnwrap(view.iconView)
+        let imageView = try XCTUnwrap(icon as? UIImageView)
+        let image = try XCTUnwrap(imageView.image)
+        XCTAssertFalse(image.isSymbolImage)
+        XCTAssertEqual(image.alignmentRectInsets, .zero)
+        XCTAssertEqual(imageView.contentMode, .scaleAspectFit)
         XCTAssertFalse(icon.isHidden)
         XCTAssertEqual(icon.bounds.width, 28, accuracy: 0.5)
         XCTAssertEqual(icon.bounds.height, 28, accuracy: 0.5)
@@ -111,6 +125,22 @@ final class ChatNativeAdCardTests: XCTestCase {
             XCTAssertTrue(try XCTUnwrap(asset).isDescendant(of: view))
         }
         XCTAssertFalse(try XCTUnwrap(view.callToActionView).isUserInteractionEnabled)
+        // Retain the original symbol case as an explicit diagnosis: Auto Layout
+        // constrains its alignment rectangle, which need not equal its bounds.
+        let symbolCard = FCANativeAdView()
+        let symbol = try XCTUnwrap(UIImage(systemName: "car"))
+        symbolCard.setTextAssets(headline: "נסיעה טובה", body: "לגלות משהו חדש", advertiserName: "מפרסם",
+                                 action: "למידע נוסף", iconImage: symbol, hasIcon: true)
+        place(symbolCard, width: 358)
+        let symbolView = try XCTUnwrap(symbolCard.iconView)
+        let alignment = symbolView.alignmentRect(forFrame: symbolView.frame)
+        XCTAssertEqual(alignment.width, 28, accuracy: 0.5)
+        XCTAssertEqual(alignment.height, 28, accuracy: 0.5)
+        XCTAssertEqual(symbolView.bounds.height - alignment.height,
+                       symbolView.alignmentRectInsets.top + symbolView.alignmentRectInsets.bottom, accuracy: 0.5)
+        let diagnostic = XCTAttachment(string: "SF Symbol bounds=\(symbolView.bounds) alignment=\(alignment) insets=\(symbolView.alignmentRectInsets); raster bounds=\(icon.bounds) insets=\(icon.alignmentRectInsets)")
+        diagnostic.lifetime = .keepAlways
+        add(diagnostic)
         view.setTextAssets(headline: "נסיעה טובה", body: nil, advertiserName: nil, action: "למידע נוסף", iconImage: nil, hasIcon: false)
         place(view, width: 358)
         XCTAssertTrue(icon.isHidden)

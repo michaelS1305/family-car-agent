@@ -5,6 +5,7 @@ name: iOS Development Intel Experiment
 # Build request: validate horizontal native ad layout and debug dimensions.
 # Build request: validate stable native ad sizing with UIKit runtime tests.
 # Build request: verify window-backed traits and fixed advertiser icon width.
+# Build request: verify raster advertiser icon and SF Symbol alignment geometry.
 # Separate, opt-in experiment. Never a required check or a Production build.
 on:
   push:
