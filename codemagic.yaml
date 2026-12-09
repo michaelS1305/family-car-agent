@@ -28,6 +28,7 @@ workflows:
           printf 'RUNNER_TEMP=%s\n' "$scratch" >> "$CM_ENV"
           cd "$CM_BUILD_DIR"
           git rev-parse HEAD > "$scratch/source-sha.txt"
+          python3 ios/Checks/codemagic-preflight.py
       - name: Run existing iOS regression and resource checks
         script: |
           set -euo pipefail
