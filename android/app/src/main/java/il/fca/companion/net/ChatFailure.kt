@@ -55,7 +55,7 @@ class ChatFailure(
                 SafeChatRetry(attempt,start,expiry)
             } } catch (_:Exception) { null }
             return ChatFailure(kind, status, code, message, delay,
-                kind in setOf(Kind.IN_PROGRESS, Kind.RATE_LIMITED, Kind.UNCERTAIN) || status >= 500 && kind == Kind.UNKNOWN, safe)
+                code == "AI_CONSENT_REQUIRED" || kind in setOf(Kind.IN_PROGRESS, Kind.RATE_LIMITED, Kind.UNCERTAIN) || status >= 500 && kind == Kind.UNKNOWN, safe)
         }
         fun uncertain() = ChatFailure(Kind.UNCERTAIN, code = "RESPONSE_UNCERTAIN", retryable = true)
     }

@@ -19,6 +19,7 @@ class ChatAdsEventsTest {
         val calls=mutableListOf<String>()
         var fail=true
         val api=object:ChatGateway {
+            override suspend fun aiConsent(owner:String,decision:String?,previous:AIConsent?)=AIConsent("granted","openai-1",1,true)
             override suspend fun history(owner:String)=listOf(ChatMessage("historical","assistant","old",Instant.now().toString(),"completed"))
             override suspend fun send(owner:String,requestId:String,message:String):ChatReply {
                 if(fail) throw ChatFailure.uncertain()
@@ -26,6 +27,7 @@ class ChatAdsEventsTest {
             }
         }
         val vm=ChatViewModel(api,{"synthetic"},{id},testScope=this)
+        vm.refreshConsent();yield()
         vm.adEvents=object:ChatAdEvents {
             override fun requestStarted(requestId:String) { calls+="started:$requestId" }
             override fun answerReady(requestId:String) { calls+="ready:$requestId" }
@@ -41,6 +43,7 @@ class ChatAdsEventsTest {
             val now=Instant.now().toString()
             val card=ChatProposal("123e4567-e89b-42d3-a456-426614174001",1,"pending","synthetic",listOf("synthetic"),id,Instant.now().plusSeconds(600).toString(),"done")
             val api=object:ChatGateway {
+            override suspend fun aiConsent(owner:String,decision:String?,previous:AIConsent?)=AIConsent("granted","openai-1",1,true)
                 override suspend fun agentEnabled(owner:String)=true
                 override suspend fun proposals(owner:String)=listOf(card)
                 override suspend fun history(owner:String)=listOf(ChatMessage(id,"assistant","synthetic",now,"completed"))
@@ -60,10 +63,12 @@ class ChatAdsEventsTest {
     }
     @Test fun brokenAdListenerCannotBreakSuccessfulChat()=runBlocking {
         val api=object:ChatGateway {
+            override suspend fun aiConsent(owner:String,decision:String?,previous:AIConsent?)=AIConsent("granted","openai-1",1,true)
             override suspend fun history(owner:String)=emptyList<ChatMessage>()
             override suspend fun send(owner:String,requestId:String,message:String)=ChatReply(id,ChatMessage(id,"assistant","answer",Instant.now().toString(),"completed"))
         }
         val vm=ChatViewModel(api,{"synthetic"},{id},testScope=this)
+        vm.refreshConsent();yield()
         vm.adEvents=object:ChatAdEvents {
             override fun requestStarted(requestId:String) { error("ad failed") }
             override fun answerReady(requestId:String) { error("ad failed") }

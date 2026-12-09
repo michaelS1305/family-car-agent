@@ -17,6 +17,9 @@ data class ChatDisplayMessage(val message: ChatMessage, val delivery: Delivery) 
     enum class Delivery { PENDING, COMPLETED, FAILED }
 }
 data class ChatState(
+    val aiConsent: AIConsent? = null,
+    val consentBusy: Boolean = false,
+    val consentError: Boolean = false,
     val networkAvailable: Boolean = true,
     val quota:ChatQuota?=null,
     val quotaLoading:Boolean=false,
@@ -90,10 +93,25 @@ class ChatViewModel(
             }
         }
     }
-    fun enter() { foreground=true;refreshQuota(); activateOwner(); expireVisible(); loadHistory() }
+    fun refreshConsent(decision:String?=null) {
+        activateOwner();val current=owner ?: return
+        if(state.consentBusy) return
+        val previous=state.aiConsent
+        if(decision!=null && previous==null) return
+        val version=generation
+        state=state.copy(consentBusy=true,consentError=false)
+        scope.launch {
+            try {
+                val result=gateway.aiConsent(current,decision,previous)
+                if(valid(current,version)) state=state.copy(aiConsent=result,consentBusy=false,consentError=false)
+            } catch(e:CancellationException) { throw e }
+            catch(_:Exception) { if(valid(current,version)) state=state.copy(aiConsent=null,consentBusy=false,consentError=true) }
+        }
+    }
+    fun enter() { foreground=true;refreshQuota(); activateOwner();refreshConsent(); expireVisible(); loadHistory() }
     fun background() { quotaReset?.cancel();foreground=false;autoJob?.cancel();autoJob=null;expiryJob?.cancel() }
     fun networkChanged(available: Boolean) { state = state.copy(networkAvailable = available) }
-    fun connected() { foreground=true; activateOwner();refreshQuota(); if(state.historyLoaded) resumeAutomatic(true) }
+    fun connected() { foreground=true; activateOwner();refreshQuota();refreshConsent(); if(state.historyLoaded) resumeAutomatic(true) }
     private fun lookupRequired(request:PendingChatRequest):Boolean = request.lookupOnly || request.startedAt?.let {
         val age=now()+serverOffset-Instant.parse(it).toEpochMilli();age>=3600000 || age<0
     } ?: true
@@ -101,7 +119,7 @@ class ChatViewModel(
         val request = state.pendingRequest ?: return
         val query=lookupRequired(request)
         // Exhausted transport retries do not authorize closing an absent server request.
-        if (!query && request.automaticAttempts>=3) return
+        if (!query && (request.automaticAttempts>=3 || state.error?.code=="AI_CONSENT_REQUIRED")) return
         if (!foreground || !state.recoveryEnabled || state.sending || (query && !allowLookup) || autoJob?.isActive == true) return
         autoJob = timers.launch {
             kotlinx.coroutines.delay((maxOf(request.retryAt, now()+2000)-now()).coerceAtLeast(0))
@@ -186,7 +204,7 @@ class ChatViewModel(
     fun sendMessage(text: String): Boolean {
         activateOwner()
         val current = owner ?: return false
-        if (!state.networkAvailable || state.quota?.blocked==true || family == null || state.historyError != null || state.sending || state.historyLoading || state.pendingRequest != null) return false
+        if (state.aiConsent?.allowed!=true || state.consentBusy || !state.networkAvailable || state.quota?.blocked==true || family == null || state.historyError != null || state.sending || state.historyLoading || state.pendingRequest != null) return false
         val message = text.trim()
         // Backend counts Unicode code points, not UTF-16 code units.
         if (message.codePointCount(0, message.length) !in 1..4000) {
@@ -276,6 +294,7 @@ class ChatViewModel(
                 var failure = e as? ChatFailure ?: ChatFailure.uncertain()
                 refreshQuota(true)
                 if (failure.kind == ChatFailure.Kind.AUTH) failure = ChatFailure.uncertain()
+                if(failure.code=="AI_CONSENT_REQUIRED") { state=state.copy(aiConsent=null);refreshConsent() }
                 if (!failure.retryable) {
                     try { pendingStore?.complete(request) }
                     catch (_: Exception) { failure = ChatFailure.uncertain() }

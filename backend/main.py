@@ -143,6 +143,8 @@ app.include_router(native_push_router)
 app.include_router(contact_router)
 app.include_router(agent_router)
 app.include_router(chat_ads_router)
+from ai_consent_api import router as ai_consent_router
+app.include_router(ai_consent_router)
 from account_deletion_api import DeletionProtocolMiddleware
 app.add_middleware(DeletionProtocolMiddleware)
 

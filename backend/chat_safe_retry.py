@@ -44,6 +44,8 @@ def claim(conn, user, request_id, text, expected, lease, protocol):
         deny()
     if _active_attempts(conn,user.user_id)>=2:
         raise ChatError(429,'CHAT_CONCURRENCY_LIMITED','יש הודעות שעדיין בעיבוד. נסו שוב בעוד רגע.',5)
+    from chat_service import _consent_required
+    _consent_required(conn,user.user_id)
     metadata={**metadata,'phase':'accepted','accepted_from':expected}
     conn.execute('''UPDATE chat_requests SET status='processing',error_payload=NULL,error_http_status=NULL,
         final_response=NULL,completed_at=NULL,processing_attempts=processing_attempts+1,

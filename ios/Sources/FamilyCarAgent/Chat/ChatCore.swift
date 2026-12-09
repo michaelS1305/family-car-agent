@@ -96,6 +96,7 @@ struct ChatFailure: Error, Equatable, Sendable {
     var retryAfter: TimeInterval = 0
     var retryable = false
     var safeRetry:SafeChatRetry? = nil
+    var consentRequired = false
     static let uncertain = ChatFailure(kind: .uncertain, retryable: true)
     static func parse(status: Int, data: Data, retryHeader: String?, now: Date = Date()) -> Self {
         let json = data.count <= 16384 ? (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] : nil
@@ -135,7 +136,7 @@ struct ChatFailure: Error, Equatable, Sendable {
             return offer
         }
         return Self(kind: kind, status: status, retryAfter: max(bounded(bodyDelay), headerDelay),
-                    retryable: [.inProgress, .rateLimited, .uncertain].contains(kind) || (status >= 500 && kind == .unknown),safeRetry:safe)
+                    retryable: code == "AI_CONSENT_REQUIRED" || [.inProgress, .rateLimited, .uncertain].contains(kind) || (status >= 500 && kind == .unknown),safeRetry:safe,consentRequired:code == "AI_CONSENT_REQUIRED")
     }
 }
 
@@ -160,7 +161,11 @@ struct ChatPage: Sendable {
         if let date=f.date(from:text) { return date };f.formatOptions=[.withInternetDateTime];return f.date(from:text)
     }
 }
+struct AIConsent: Codable, Equatable, Sendable {
+    let state:String;let notice_version:String;let revision:Int64;let allowed:Bool
+}
 @MainActor protocol ChatGateway: AnyObject {
+    func aiConsent(identity:ChatIdentity,decision:String?,previous:AIConsent?) async throws -> AIConsent
     var chatIdentity: ChatIdentity? { get }
     func chatQuota(identity: ChatIdentity) async throws -> ChatQuota
     func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage
@@ -176,6 +181,7 @@ struct ChatPage: Sendable {
 }
 
 extension ChatGateway {
+    func aiConsent(identity:ChatIdentity,decision:String?,previous:AIConsent?) async throws -> AIConsent { throw ChatFailure.uncertain }
     func chatQuota(identity: ChatIdentity) async throws -> ChatQuota { throw ChatFailure.uncertain }
     func chatPage(identity:ChatIdentity,before:String?) async throws -> ChatPage {
         ChatPage(messages:try await chatHistory(identity:identity),proposals:try await chatProposals(identity:identity),cursor:nil,serverTime:nil)

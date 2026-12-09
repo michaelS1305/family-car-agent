@@ -219,8 +219,8 @@ final class AuthAPI: AuthTransport, BackendTransport, ChatTransport, AgentChatTr
         let adPolicy = path == "api/chat/ads/policy" && body == nil
         let adClaim = body != nil && path.range(of: "^api/chat/ads/opportunities/[0-9a-fA-F-]{36}/claim$", options: .regularExpression) != nil &&
             UUID(uuidString: String(path.dropFirst("api/chat/ads/opportunities/".count).dropLast("/claim".count))) != nil
-        let reads: Set<String> = ["api/chat/agent/capabilities", "api/chat/agent/proposals", "api/chat/agent/usage"]
-        let writes: Set<String> = ["api/chat", "api/chat/agent/decisions"]
+        let reads: Set<String> = ["api/chat/ai-consent", "api/chat/agent/capabilities", "api/chat/agent/proposals", "api/chat/agent/usage"]
+        let writes: Set<String> = ["api/chat/ai-consent", "api/chat", "api/chat/agent/decisions"]
         let parts=path.split(separator:"?",maxSplits:1).map(String.init)
         guard !parts.isEmpty else { throw AuthFailure.configuration }
         let page=path.range(of:"^api/chat/agent/history(?:\\?before=[A-Za-z0-9_%=-]+)?$",options:.regularExpression) != nil

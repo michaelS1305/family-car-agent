@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, MagicMock, patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -21,9 +21,11 @@ from identity import CurrentUser
 
 class CapacityUnitTests(unittest.TestCase):
     def setUp(self):
+        consent = patch.object(capacity.ai_consent, 'dispatch_guard', return_value=nullcontext())
+        consent.start(); self.addCleanup(consent.stop)
         for target, value in (('resolve_environment', 'development'),):
             p = patch.object(capacity, target, return_value=value);p.start();self.addCleanup(p.stop)
-        for target in ('reserve','dispatched','finish','cleanup'):
+        for target in ('reserve','dispatched','dispatched_on_connection','finish','cleanup'):
             p=patch.object(capacity.ai_budget,target);p.start();self.addCleanup(p.stop)
         p=patch.object(capacity.ai_budget,'reservation',return_value=100);p.start();self.addCleanup(p.stop)
         guard = patch.object(capacity, 'require_request')
@@ -31,12 +33,12 @@ class CapacityUnitTests(unittest.TestCase):
         self.addCleanup(guard.stop)
 
     def test_provider_timeout_retry_latency_and_connection_boundary(self):
-        pool = Mock()
+        pool = MagicMock()
         wrapper = capacity.ProviderCalls(pool, 1, 'attempt', 'request', time.monotonic())
         def provider(**kwargs):
             self.assertEqual(kwargs['timeout'],30.0)
             self.assertNotIn('config', kwargs)
-            pool.connection.assert_not_called()
+            self.assertEqual(pool.connection.call_count,1)  # Ledger slot committed and returned before provider.
             return 'answer'
         with patch.object(capacity, 'acquire', return_value=('permit', 75)), \
              patch.object(capacity, 'finish') as finish, self.assertLogs(capacity.logger, level='INFO') as logs:
@@ -46,7 +48,7 @@ class CapacityUnitTests(unittest.TestCase):
         self.assertNotIn('private message', repr(logs.output))
 
     def test_timeout_shrinks_and_fixed_deadline_never_slides(self):
-        wrapper = capacity.ProviderCalls(Mock(), 1, 't', 'r', 100)
+        wrapper = capacity.ProviderCalls(MagicMock(), 1, 't', 'r', 100)
         with patch.object(capacity.time, 'monotonic', return_value=160), \
              patch.object(capacity, 'acquire', return_value=('p', 50)), \
              patch.object(capacity, 'finish'):
@@ -61,7 +63,7 @@ class CapacityUnitTests(unittest.TestCase):
         self.assertEqual(wrapper.deadline, 175)
 
     def test_ambiguous_failure_retains_owned_permit(self):
-        pool = Mock()
+        pool = MagicMock()
         with patch.object(capacity, 'acquire', return_value=('p', 75)), \
              patch.object(capacity, 'finish') as finish:
             with self.assertRaises(TimeoutError):
@@ -74,7 +76,7 @@ class CapacityUnitTests(unittest.TestCase):
         import httpx2
         error=BadRequestError('PRIVATE',response=httpx2.Response(400,
             request=httpx2.Request('POST','https://synthetic.invalid')),body={})
-        pool=Mock()
+        pool=MagicMock()
         with patch.object(capacity,'acquire',return_value=('p',75)), patch.object(capacity,'finish') as release, \
              self.assertLogs('fca.agent.lifecycle',level='INFO') as logs:
             with self.assertRaises(BadRequestError) as raised:
@@ -113,7 +115,7 @@ class CapacityUnitTests(unittest.TestCase):
 
     def test_release_and_retention_are_ownership_scoped(self):
         conn = Mock()
-        pool = Mock()
+        pool = MagicMock()
         pool.connection.return_value = ConnectionContext(conn)
         capacity.finish(pool, 'p', 't')
         sql, args = conn.execute.call_args.args
@@ -230,7 +232,7 @@ class PostgresConcurrencyTests(unittest.TestCase):
         with self.psycopg.connect(self.dsn) as conn:
             conn.execute(self.sql.SQL('CREATE SCHEMA {}').format(self.sql.Identifier(self.schema)))
         self.addCleanup(self.drop_schema)
-        self.pool = Mock()
+        self.pool = MagicMock()
         self.pool.connection = self.connection
         self.chat = load_chat_service()
         self.chat.pool = self.pool
@@ -392,7 +394,7 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 cleanup_pid.put(conn.info.backend_pid)
                 yield conn
 
-        cleanup_pool = Mock()
+        cleanup_pool = MagicMock()
         cleanup_pool.connection = cleanup_connection
         with ThreadPoolExecutor(max_workers=1) as executor:
             # Retention writes the extension but holds its transaction open.
@@ -402,7 +404,7 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 def retention_connection():
                     yield retaining
 
-                retention_pool = Mock()
+                retention_pool = MagicMock()
                 retention_pool.connection = retention_connection
                 capacity.finish(retention_pool, permit, tokens[original], uncertain=True)
                 future = executor.submit(capacity.acquire, cleanup_pool, other, tokens[other], 'development', 100)

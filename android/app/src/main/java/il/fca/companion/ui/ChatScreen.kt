@@ -59,6 +59,7 @@ internal data class ChatMessagePresentation(
 @Composable
 internal fun ChatScreen(
     state: ChatState,
+    consentControls: @Composable () -> Unit = {},
     ads: il.fca.companion.ads.ChatAdsController? = null,
     send: (String) -> Boolean,
     retry: () -> Boolean,
@@ -232,6 +233,7 @@ internal fun ChatScreen(
                         Arrangement.spacedBy(12.dp)
                     }
             ) {
+                consentControls()
                 if (
                     state.historyLoading ||
                     !state.historyLoaded &&
@@ -801,3 +803,33 @@ internal fun safeChatAnswer(text: String): AnnotatedString = buildAnnotatedStrin
     }
     append(clean(text.substring(offset)))
 }
+
+@Composable
+internal fun AIConsentControls(state:ChatState,refresh:()->Unit,decide:(String)->Unit,firstEntry:Boolean=false) {
+    val consentContext=androidx.compose.ui.platform.LocalContext.current
+    var opened by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+    val value=state.aiConsent
+    val show=opened || (firstEntry && value?.state=="undecided" && !dismissed)
+    Column {
+        if(state.consentError) Text("לא התקבל אישור מהשרת לשינוי ההסכמה. יש לבדוק שוב את המצב לפני המשך.")
+        if(state.consentBusy) CircularProgressIndicator(Modifier.size(24.dp))
+        TextButton(onClick={ if(value==null) refresh() else opened=true },enabled=!state.consentBusy) {
+            Text(if(value==null) "בדיקת הסכמה לשימוש בסוכן" else if(value.allowed) "הסכמה לשימוש בסוכן: פעילה" else "הפעלת הסוכן החכם")
+        }
+    }
+    if(show) AlertDialog(
+        containerColor=LocalFcaColors.current.surface,
+        titleContentColor=LocalFcaColors.current.text,
+        textContentColor=LocalFcaColors.current.secondaryText,
+        onDismissRequest={ if(!state.consentBusy) { opened=false;dismissed=true } },
+        title={ Text("שימוש בסוכן החכם") },
+        text={ Column(Modifier.verticalScroll(rememberScrollState())) { Text(AI_CONSENT_NOTICE)
+            TextButton(onClick={openPublicLink(consentContext, PRIVACY.url)}) { Text("מדיניות הפרטיות") }
+            if(state.consentError) Text("השינוי לא אושר בשרת. סגור את החלונית ובדוק שוב את המצב.") } },
+        confirmButton={ TextButton(enabled=value!=null && !state.consentBusy,onClick={decide(if(value?.allowed==true) "revoked" else "granted")}) {
+            Text(if(value?.allowed==true) "ביטול ההסכמה" else "אני מסכים/ה") } },
+        dismissButton={ TextButton(enabled=value!=null && !state.consentBusy,onClick={decide("declined")}) { Text("לא עכשיו") } })
+    LaunchedEffect(value?.revision) { if(value!=null && value.state!="undecided") { opened=false;dismissed=true } }
+}
+private const val AI_CONSENT_NOTICE = "הסוכן החכם נעזר בשירותי OpenAI כדי להבין את הבקשות שלך ולספק תשובות. לצורך כך מועברים תוכן השיחה ופרטי משפחה ורכבים הרלוונטיים לבקשה.\n\nהשימוש בסוכן הוא לבחירתך, וניתן לבטל את ההסכמה בכל עת בהגדרות. ללא הסכמה, ניתן להמשיך להשתמש בשאר האפליקציה."

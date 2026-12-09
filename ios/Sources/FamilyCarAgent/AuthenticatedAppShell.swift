@@ -71,7 +71,7 @@ struct AuthenticatedAppShell: View {
             } else if destination == .bookingCenter {
                 BookingCenterPreview(model: bookings, back: { navigation.back() })
             } else if destination == .settings {
-                SettingsScreen(entry: entry, back: { navigation.back() },
+                SettingsScreen(chat:chat, entry: entry, back: { navigation.back() },
                                openFamily: { navigation.openFromSettings(.family) },
                                openVehicles: { navigation.openFromSettings(.vehicles) }, logout: entry.logout)
             } else {
@@ -93,7 +93,7 @@ struct AuthenticatedAppShell: View {
         .onChange(of: chat.historyError) { _, _ in presentHistoryError() }
         .onChange(of: adsActive) { _, _ in synchronizeAds() }
         .onChange(of: adConsent.revision) { _, _ in ads.consentChanged(); synchronizeAds() }
-        .onChange(of: chat.mode) { _, _ in errors.reset();chat.refreshQuota() }
+        .onChange(of: chat.mode) { _, _ in errors.reset();chat.refreshQuota();if chat.mode == .chat { chat.refreshConsent() } }
         .task {
             chat.adRequestStarted = { [weak ads] id in ads?.requestStarted(id) }
             chat.adAnswerReady = { [weak ads] id in ads?.answerReady(id) }

@@ -71,3 +71,16 @@ loading = content.split('private struct BootstrapLoadingView: View {', 1)[1]
 assert 'model.me' not in loading and 'SessionManager' not in loading
 
 print('PASS: Chat assets, approved mode bar icon geometry, accessibility, keyboard visibility and OS fallback (not a UI runtime test)')
+
+# Consent copy is shared verbatim across platforms; privacy uses the canonical link.
+import re
+android_chat = (root.parent / 'android/app/src/main/java/il/fca/companion/ui/ChatScreen.kt').read_text(encoding='utf-8')
+ios_notice = re.search(r'static let notice="(.*)"', chat).group(1)
+android_notice = re.search(r'private const val AI_CONSENT_NOTICE = "(.*)"', android_chat).group(1)
+assert ios_notice == android_notice
+assert 'הסוכן החכם נעזר בשירותי OpenAI' in ios_notice
+assert 'Text("שימוש בסוכן החכם")' in chat
+assert 'Button("לא עכשיו") { model.refreshConsent(decision:"declined") }' in chat
+assert 'Link("מדיניות הפרטיות", destination:PublicWebsiteDestination.privacy.url)' in chat
+assert '.frame(minHeight:44).publicWebsiteLinks()' in chat
+print('PASS: identical consent notice, decline action and canonical privacy link')

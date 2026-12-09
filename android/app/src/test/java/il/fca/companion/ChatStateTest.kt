@@ -16,6 +16,7 @@ class ChatStateTest {
     private val id = "123e4567-e89b-42d3-a456-426614174000"
     private fun reply(id: String) = ChatReply(id, ChatMessage(id, "assistant", "answer", java.time.Instant.now().toString(), "completed"))
     private class Gateway : ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
         val submitted = mutableListOf<PendingChatRequest>()
         override suspend fun submit(request:PendingChatRequest):ChatReply {
             submitted += request
@@ -36,7 +37,7 @@ class ChatStateTest {
         val gate=CompletableDeferred<Unit>()
         val api=Gateway().apply { rows=listOf(original);action={gate.await();rows=listOf(original.copy(requestStatus="completed",safeRetry=null),reply(it).assistant);reply(it)} }
         val vm=ChatViewModel(api,{"A"},testScope=this)
-        vm.loadHistory();yield()
+        vm.refreshConsent();vm.loadHistory();yield()
         assertTrue(vm.state.offersRetry(vm.state.messages.single()))
         assertTrue(vm.retryMessage(id));assertFalse(vm.retryMessage(id));yield()
         assertEquals(1,vm.state.messages.size)
@@ -47,7 +48,7 @@ class ChatStateTest {
         assertNull(vm.state.pendingRequest)
         assertFalse(vm.state.offersRetry(vm.state.messages.first {it.message.role=="user"}))
         val restarted=ChatViewModel(api,{"A"},testScope=this)
-        restarted.loadHistory();yield()
+        restarted.refreshConsent();restarted.loadHistory();yield()
         assertEquals(2,restarted.state.messages.size)
     }
     @Test fun duplicateAndRetryUseOneSnapshot() = runBlocking {
@@ -55,6 +56,7 @@ class ChatStateTest {
         val api = Gateway().apply { action = { gate.await(); throw ChatFailure.parse(502, null, null) } }
         var ids = 0
         val vm = ChatViewModel(api, { "A" }, { ids++; id }, testScope = this)
+        vm.refreshConsent();yield()
         assertTrue(vm.sendMessage(" hello ")); assertFalse(vm.sendMessage("again"))
         yield(); gate.complete(Unit); yield()
         assertEquals(1, ids); assertEquals("hello", vm.state.pendingRequest!!.message)
@@ -74,6 +76,7 @@ class ChatStateTest {
         var owner = "A"
         val api = Gateway().apply { action = { response.await() } }
         val vm = ChatViewModel(api, { owner }, { id }, testScope = this)
+        vm.refreshConsent();yield()
         vm.sendMessage("hello"); yield()
         owner = "B"; vm.activateOwner()
         response.complete(reply(id)); yield()
@@ -82,6 +85,7 @@ class ChatStateTest {
     @Test fun terminalAndValidation() = runBlocking {
         val api = Gateway().apply { action = { throw ChatFailure(ChatFailure.Kind.TERMINAL, code = "AI_UNAVAILABLE") } }
         val vm = ChatViewModel(api, { "A" }, { id }, testScope = this)
+        vm.refreshConsent();yield()
         assertFalse(vm.sendMessage("  ")); assertFalse(vm.sendMessage("x".repeat(4001)))
         assertTrue(api.calls.isEmpty())
         vm.sendMessage("hello"); yield()
@@ -91,6 +95,7 @@ class ChatStateTest {
     @Test fun mismatchedReplyIsUncertainAndKeepsSnapshot() = runBlocking {
         val api = Gateway().apply { action = { reply("123e4567-e89b-42d3-a456-426614174001") } }
         val vm = ChatViewModel(api, { "A" }, { id }, testScope = this)
+        vm.refreshConsent();yield()
         vm.sendMessage("hello"); yield()
         assertEquals(id, vm.state.pendingRequest!!.requestId)
         assertEquals(1, vm.state.messages.size); assertTrue(vm.state.error!!.retryable)
@@ -100,11 +105,13 @@ class ChatStateTest {
         val gate = CompletableDeferred<List<ChatMessage>>()
         var owner = "A"
         val api = object : ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
             override suspend fun history(owner: String) = gate.await()
             override suspend fun send(owner: String, requestId: String, message: String) = error("Unexpected send")
         }
         val vm = ChatViewModel(api, { owner }, testScope = this)
-        vm.loadHistory(); yield(); owner = "B"; vm.activateOwner()
+        vm.refreshConsent();yield()
+        vm.refreshConsent();vm.loadHistory(); yield(); owner = "B"; vm.activateOwner()
         gate.complete(listOf(reply(id).assistant)); yield()
         assertTrue(vm.state.messages.isEmpty()); assertFalse(vm.state.historyLoading)
     }
@@ -112,6 +119,7 @@ class ChatStateTest {
         var time = 1000L
         val api = Gateway().apply { action = { throw ChatFailure(ChatFailure.Kind.RATE_LIMITED, retryAfterSeconds = 5, retryable = true) } }
         val vm = ChatViewModel(api, { "A" }, { id }, { time }, this)
+        vm.refreshConsent();yield()
         vm.sendMessage("hello"); yield()
         assertFalse(vm.retryPendingRequest()); time = 6000
         api.action = { reply(it) }; assertTrue(vm.retryPendingRequest()); yield()
@@ -120,18 +128,21 @@ class ChatStateTest {
     @Test fun historyReplacesInsteadOfDuplicating() = runBlocking {
         val api = Gateway().apply { rows = listOf(ChatMessage(id, "user", "hello", java.time.Instant.now().toString(), "completed"), reply(id).assistant) }
         val vm = ChatViewModel(api, { "A" }, testScope = this)
-        vm.loadHistory(); yield(); vm.loadHistory(); yield()
+        vm.refreshConsent();yield()
+        vm.refreshConsent();vm.loadHistory(); yield(); vm.refreshConsent();vm.loadHistory(); yield()
         assertEquals(listOf("user", "assistant"), vm.state.messages.map { it.message.role })
-        api.rows = emptyList(); vm.loadHistory(); yield(); assertEquals(2,vm.state.messages.size) // Refresh retains already loaded weekly pages.
+        api.rows = emptyList(); vm.refreshConsent();vm.loadHistory(); yield(); assertEquals(2,vm.state.messages.size) // Refresh retains already loaded weekly pages.
     }
     @Test fun entryLoadsHistoryOncePerOwner() = runBlocking {
         var owner = "A"
         var loads = 0
         val api = object : ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
             override suspend fun history(owner: String): List<ChatMessage> { loads++; return emptyList() }
             override suspend fun send(owner: String, requestId: String, message: String) = error("Unexpected send")
         }
         val vm = ChatViewModel(api, { owner }, testScope = this)
+        vm.refreshConsent();yield()
         vm.enter(); yield(); vm.enter(); yield()
         assertEquals(2, loads); assertTrue(vm.state.historyLoaded)
         owner = "B"; vm.activateOwner(); assertFalse(vm.state.historyLoaded)

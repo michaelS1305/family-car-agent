@@ -54,6 +54,7 @@ internal enum class SettingsSheet {
 @Composable
 internal fun SettingsScreen(
     authenticatedName: String,
+    consentControls: @Composable () -> Unit = {},
     openFamily: () -> Unit,
     openCompanion: () -> Unit,
     account: AccountSettingsModel? = null,
@@ -105,6 +106,7 @@ internal fun SettingsScreen(
                     , colorFilter = fcaControlIconFilter())
                 }
 
+                SettingsSection("הסוכן החכם") { consentControls() }
                 SettingsSection("חשבון") {
                     SettingsRow(
                         label = "שם",

@@ -5,6 +5,13 @@ protocol ObservableObject: AnyObject {}
 #endif
 
 @MainActor final class MockChat: ChatGateway {
+    var consent=AIConsent(state:"granted",notice_version:"openai-1",revision:1,allowed:true)
+    var consentFailure=false
+    func aiConsent(identity:ChatIdentity,decision:String?,previous:AIConsent?) async throws -> AIConsent {
+        if consentFailure { throw ChatFailure.uncertain }
+        if let decision { consent=AIConsent(state:decision,notice_version:"openai-1",revision:consent.revision+1,allowed:decision == "granted") }
+        return consent
+    }
     var chatIdentity: ChatIdentity? = ChatIdentity(owner: UUID(), user: 1, family: 2, generation: 0, version: 0)
     var history: [ChatMessage] = []
     var calls: [(UUID, String)] = []
@@ -94,11 +101,34 @@ protocol ObservableObject: AnyObject {}
         do { try action(); preconditionFailure(label) } catch { check(error is ChatFailure, label) }
     }
     @MainActor static func main() async throws {
+        let consentGateway=MockChat()
+        consentGateway.consent=AIConsent(state:"undecided",notice_version:"openai-1",revision:0,allowed:false)
+        let consentModel=ChatModel(gateway:consentGateway)
+        consentModel.enter();await consentModel.waitForOperation();consentModel.draft="בדיקה"
+        check(!consentModel.canSend && !consentModel.send(),"absence blocks new AI")
+        check(consentGateway.calls.isEmpty && consentModel.pending == nil && consentModel.draft=="בדיקה","no consent preserves draft, no request")
+        check(consentModel.historyLoaded,"history readable without consent")
+        consentModel.refreshConsent(decision:"declined");await consentModel.waitForConsent()
+        check(consentModel.aiConsent?.state=="declined" && !consentModel.canSend,"decline remembered")
+        let otherDevice=ChatModel(gateway:consentGateway);otherDevice.enter();await otherDevice.waitForOperation()
+        check(otherDevice.aiConsent?.state=="declined","decline restored from account")
+        consentModel.refreshConsent(decision:"granted");await consentModel.waitForConsent()
+        check(consentModel.canSend,"grant acknowledged")
+        consentGateway.consentFailure=true;consentModel.refreshConsent(decision:"revoked");await consentModel.waitForConsent()
+        check(consentModel.consentError && consentModel.aiConsent == nil && !consentModel.canSend,"lost write reply never shows successful revoke")
+        consentGateway.consentFailure=false;consentModel.refreshConsent();await consentModel.waitForConsent()
+        consentModel.refreshConsent(decision:"revoked");await consentModel.waitForConsent()
+        otherDevice.refreshConsent();await otherDevice.waitForConsent()
+        check(consentModel.aiConsent?.state=="revoked" && otherDevice.aiConsent?.state=="revoked","account revocation synchronized")
+        let blocked=ChatFailure.parse(status:409,data:Data("{\"detail\":{\"code\":\"AI_CONSENT_REQUIRED\"}}".utf8),retryHeader:nil)
+        check(blocked.retryable && blocked.consentRequired,"consent pause preserves recovery")
+        consentModel.background();otherDevice.background()
+
         func quota(_ day:Bool=false,_ month:Bool=false)->ChatQuota {
             ChatQuota(daily:.init(remaining_percentage:day ? 0 : 75,exhausted:day,reset_at:"2027-01-02T00:00:00Z"),monthly:.init(remaining_percentage:month ? 0 : 92,exhausted:month,reset_at:"2027-02-01T00:00:00Z"),server_time:"2027-01-01T12:00:00Z")
         }
         let quotaGateway=MockChat();let quotaModel=ChatModel(gateway:quotaGateway)
-        quotaModel.synchronize();quotaModel.loadHistory()
+        quotaModel.synchronize();quotaModel.refreshConsent();await quotaModel.waitForConsent();quotaModel.loadHistory()
         for _ in 0..<20 { await Task.yield() }
         for day in [false,true] { for month in [false,true] {
             quotaGateway.quotaValue=quota(day,month);quotaModel.refreshQuota()

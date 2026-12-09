@@ -330,6 +330,16 @@ import Combine
             return try await attempt(force: true)
         }
     }
+    func aiConsent(identity:ChatIdentity,decision:String?,previous:AIConsent?) async throws -> AIConsent {
+        var body:Data?
+        if let decision,let previous {
+            body=try JSONSerialization.data(withJSONObject:["state":decision,"notice_version":previous.notice_version,
+                "expected_revision":previous.revision,"operation_id":UUID().uuidString])
+        }
+        let value=try JSONDecoder().decode(AIConsent.self,from:await agentRequest(identity:identity,path:"api/chat/ai-consent",body:body))
+        guard value.notice_version == "openai-1" else { throw ChatFailure.uncertain }
+        return value
+    }
     func chatQuota(identity: ChatIdentity) async throws -> ChatQuota {
         let result=try JSONDecoder().decode(ChatQuota.self,from:await agentRequest(identity:identity,path:"api/chat/agent/usage"))
         guard result.resetDelay != nil else { throw ChatFailure.uncertain }

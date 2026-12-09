@@ -29,6 +29,7 @@ struct ChatScreen: View {
                             // Keep the first message below the unchanged wordmark at rest,
                             // while the viewport itself extends behind the top safe area.
                             Color.clear.frame(height: 100 + viewport.safeAreaInsets.top)
+                            if model.mode == .chat { AIConsentControls(model:model,firstEntry:true) }
                             if model.historyLoading { ProgressView().accessibilityLabel("טוען שיחה") }
                             if model.historyError != nil {
                                 Text("לא ניתן לטעון את השיחה כרגע").font(.footnote)
@@ -254,4 +255,48 @@ struct ChatScreen: View {
         }
         return value
     }
+}
+
+struct AIConsentControls: View {
+    @ObservedObject var model:ChatModel
+    var firstEntry=false
+    @State private var presented=false
+    @State private var dismissed=false
+    var body: some View {
+        VStack {
+            if model.consentError { Text("לא התקבל אישור מהשרת לשינוי ההסכמה. יש לבדוק שוב את המצב לפני המשך.").font(.footnote) }
+            if model.consentBusy { ProgressView() }
+            Button(model.aiConsent == nil ? "בדיקת הסכמה לשימוש בסוכן" : model.aiConsent?.allowed == true ? "הסכמה לשימוש בסוכן: פעילה" : "הפעלת הסוכן החכם") {
+                if model.aiConsent == nil { model.refreshConsent() } else { presented=true }
+            }.disabled(model.consentBusy).frame(minHeight:44)
+        }
+        .foregroundStyle(ChatStyle.ink)
+        .onAppear { offer() }
+        .onChange(of:model.aiConsent) { _,_ in offer() }
+        .sheet(isPresented:$presented) {
+            ScrollView {
+                VStack(alignment:.leading,spacing:20) {
+                    Text("שימוש בסוכן החכם").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    Text(Self.notice).fixedSize(horizontal:false,vertical:true)
+                    Link("מדיניות הפרטיות", destination:PublicWebsiteDestination.privacy.url)
+                        .frame(minHeight:44).publicWebsiteLinks()
+                    if model.consentError { Text("השינוי לא אושר בשרת. סגור את החלונית ובדוק שוב את המצב.") }
+                    if model.consentBusy { ProgressView() }
+                    Button(model.aiConsent?.allowed == true ? "ביטול ההסכמה" : "אני מסכים/ה") {
+                        model.refreshConsent(decision:model.aiConsent?.allowed == true ? "revoked" : "granted")
+                    }.frame(minHeight:44).disabled(model.consentBusy || model.aiConsent == nil)
+                    Button("לא עכשיו") { model.refreshConsent(decision:"declined") }
+                        .frame(minHeight:44).disabled(model.consentBusy || model.aiConsent == nil)
+                    Button("סגירה") { dismissed=true;presented=false }.frame(minHeight:44).disabled(model.consentBusy)
+                }.padding(24)
+            }.background(ChatStyle.background).foregroundStyle(ChatStyle.ink)
+                .environment(\.layoutDirection,.rightToLeft)
+                .interactiveDismissDisabled(model.consentBusy)
+        }
+    }
+    private func offer() {
+        if let value=model.aiConsent,value.state != "undecided" { presented=false;dismissed=true }
+        else if firstEntry && model.aiConsent?.state == "undecided" && !dismissed { presented=true }
+    }
+    static let notice="הסוכן החכם נעזר בשירותי OpenAI כדי להבין את הבקשות שלך ולספק תשובות. לצורך כך מועברים תוכן השיחה ופרטי משפחה ורכבים הרלוונטיים לבקשה.\n\nהשימוש בסוכן הוא לבחירתך, וניתן לבטל את ההסכמה בכל עת בהגדרות. ללא הסכמה, ניתן להמשיך להשתמש בשאר האפליקציה."
 }
