@@ -164,6 +164,40 @@ struct ChatPage: Sendable {
 struct AIConsent: Codable, Equatable, Sendable {
     let state:String;let notice_version:String;let revision:Int64;let allowed:Bool
 }
+
+/// Presentation only. Refreshes never dismiss an open notice or imply consent.
+struct AIConsentPresentation {
+    private(set) var isPresented = false
+    private var offered = false
+    private var submitted: (state: String, revision: Int64)?
+
+    mutating func open() {
+        isPresented = true
+        offered = true
+        submitted = nil
+    }
+
+    mutating func leave() {
+        isPresented = false
+        submitted = nil
+    }
+
+    mutating func submit(_ state: String, revision: Int64) {
+        submitted = (state, revision)
+    }
+
+    mutating func update(_ consent: AIConsent?, busy: Bool, failed: Bool, offerAutomatically: Bool) {
+        if let submitted, !busy {
+            if !failed, let consent, consent.revision > submitted.revision, consent.state == submitted.state {
+                leave()
+            }
+            self.submitted = nil
+        }
+        if !isPresented, !offered, offerAutomatically, consent?.state == "undecided" {
+            open()
+        }
+    }
+}
 @MainActor protocol ChatGateway: AnyObject {
     func aiConsent(identity:ChatIdentity,decision:String?,previous:AIConsent?) async throws -> AIConsent
     var chatIdentity: ChatIdentity? { get }

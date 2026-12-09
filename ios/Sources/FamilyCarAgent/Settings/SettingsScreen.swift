@@ -4,6 +4,7 @@ import UserNotifications
 /// Account, system permission indicators and shared logout; public legal and support destinations.
 struct SettingsScreen: View {
     @ObservedObject var chat: ChatModel
+    let openAIConsent: () -> Void
     @ObservedObject var entry: EntryModel
     @ObservedObject private var adConsent = AdConsent.shared
     let back: () -> Void
@@ -54,7 +55,7 @@ struct SettingsScreen: View {
                     AppAssetImage(path: "icons/archive/settings_icon.png", monochromeControl: true)
                         .frame(width: 200, height: 200).offset(y: -15).frame(height: 108)
                         .accessibilityLabel("הגדרות").accessibilityAddTraits(.isHeader)
-                    SettingsCard(title: "הסוכן החכם") { AIConsentControls(model:chat).onAppear { chat.refreshConsent() } }
+                    SettingsCard(title: "הסוכן החכם") { AIConsentControls(model:chat, open:openAIConsent).onAppear { chat.refreshConsent() } }
                     SettingsCard(title: "חשבון") {
                         row("שם", icon: "user", value: entry.chatIdentity == nil ? "—" : entry.me?.name.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? "—")
                         Divider().overlay(colorScheme == .dark ? FCAColors.color(.divider).opacity(0.65) : .clear)

@@ -101,6 +101,48 @@ protocol ObservableObject: AnyObject {}
         do { try action(); preconditionFailure(label) } catch { check(error is ChatFailure, label) }
     }
     @MainActor static func main() async throws {
+        // The modal owner survives lazy-row disposal, history reloads and scrolling.
+        let undecided = AIConsent(state:"undecided",notice_version:"openai-1",revision:0,allowed:false)
+        let granted = AIConsent(state:"granted",notice_version:"openai-1",revision:1,allowed:true)
+        let declined = AIConsent(state:"declined",notice_version:"openai-1",revision:1,allowed:false)
+        var notice = AIConsentPresentation()
+        notice.update(undecided,busy:false,failed:false,offerAutomatically:false)
+        check(!notice.isPresented,"dashboard never automatically opens consent")
+        notice.update(undecided,busy:false,failed:false,offerAutomatically:true)
+        check(notice.isPresented,"first chat entry opens consent")
+        for value in [undecided,granted,declined] {
+            notice.update(value,busy:false,failed:false,offerAutomatically:true)
+            check(notice.isPresented,"remote consent refresh cannot dismiss an open notice")
+        }
+        notice.update(nil,busy:true,failed:false,offerAutomatically:true)
+        check(notice.isPresented,"refresh loading preserves modal")
+        notice.update(nil,busy:false,failed:true,offerAutomatically:true)
+        check(notice.isPresented,"refresh failure preserves modal")
+        notice.leave()
+        notice.update(undecided,busy:false,failed:false,offerAutomatically:true)
+        check(!notice.isPresented,"explicit exit is not a decision and does not force reopening")
+        for decision in ["granted","declined","revoked"] {
+            notice.open();notice.submit(decision,revision:1)
+            notice.update(granted,busy:true,failed:false,offerAutomatically:true)
+            check(notice.isPresented,"decision waits for acknowledgement")
+            notice.update(AIConsent(state:decision,notice_version:"openai-1",revision:2,allowed:decision == "granted"),busy:false,failed:false,offerAutomatically:true)
+            check(!notice.isPresented,"acknowledged local decision dismisses notice")
+        }
+        notice.open();notice.submit("granted",revision:1)
+        notice.update(granted,busy:false,failed:false,offerAutomatically:true)
+        check(notice.isPresented,"same revision is not a decision acknowledgement")
+        notice.submit("granted",revision:1)
+        notice.update(nil,busy:false,failed:true,offerAutomatically:true)
+        check(notice.isPresented,"lost decision reply keeps modal and recovery visible")
+        notice.update(AIConsent(state:"granted",notice_version:"openai-1",revision:2,allowed:true),busy:false,failed:false,offerAutomatically:true)
+        check(notice.isPresented,"later read after failed mutation is not implicit dismissal")
+        notice = AIConsentPresentation()
+        notice.update(declined,busy:false,failed:false,offerAutomatically:true)
+        check(!notice.isPresented,"persisted decline does not force a dialog")
+        notice.open()
+        check(notice.isPresented,"declined user can explicitly manage consent")
+        notice = AIConsentPresentation()
+        check(!notice.isPresented,"account change removes previous account presentation")
         let consentGateway=MockChat()
         consentGateway.consent=AIConsent(state:"undecided",notice_version:"openai-1",revision:0,allowed:false)
         let consentModel=ChatModel(gateway:consentGateway)
@@ -108,6 +150,22 @@ protocol ObservableObject: AnyObject {}
         check(!consentModel.canSend && !consentModel.send(),"absence blocks new AI")
         check(consentGateway.calls.isEmpty && consentModel.pending == nil && consentModel.draft=="בדיקה","no consent preserves draft, no request")
         check(consentModel.historyLoaded,"history readable without consent")
+        var historyNotice = AIConsentPresentation()
+        historyNotice.update(consentModel.aiConsent,busy:consentModel.consentBusy,failed:consentModel.consentError,offerAutomatically:true)
+        consentGateway.history = (0..<40).map { index in
+            ChatMessage(requestID:UUID(),role:.assistant,content:"היסטוריה סינתטית \(index)",timestamp:Date(),delivery:.completed)
+        }
+        for _ in 0..<3 {
+            consentModel.loadHistory();consentModel.refreshConsent()
+            historyNotice.update(consentModel.aiConsent,busy:consentModel.consentBusy,failed:consentModel.consentError,offerAutomatically:true)
+            check(historyNotice.isPresented,"history loading leaves consent visible")
+            await consentModel.waitForOperation()
+            historyNotice.update(consentModel.aiConsent,busy:consentModel.consentBusy,failed:consentModel.consentError,offerAutomatically:true)
+            check(historyNotice.isPresented && consentModel.historyLoaded,"loaded history and refreshed consent leave modal visible")
+        }
+        check(consentModel.messages.count == 40,"long history loaded while consent remains visible")
+        check(consentGateway.consent.state == "undecided" && consentGateway.calls.isEmpty,"presentation refresh never submits consent or AI")
+
         consentModel.refreshConsent(decision:"declined");await consentModel.waitForConsent()
         check(consentModel.aiConsent?.state=="declined" && !consentModel.canSend,"decline remembered")
         let otherDevice=ChatModel(gateway:consentGateway);otherDevice.enter();await otherDevice.waitForOperation()

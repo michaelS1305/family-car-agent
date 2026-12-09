@@ -80,7 +80,18 @@ android_notice = re.search(r'private const val AI_CONSENT_NOTICE = "(.*)"', andr
 assert ios_notice == android_notice
 assert 'הסוכן החכם נעזר בשירותי OpenAI' in ios_notice
 assert 'Text("שימוש בסוכן החכם")' in chat
-assert 'Button("לא עכשיו") { model.refreshConsent(decision:"declined") }' in chat
+assert 'Button("לא עכשיו") { decide("declined") }' in chat
 assert 'Link("מדיניות הפרטיות", destination:PublicWebsiteDestination.privacy.url)' in chat
 assert '.frame(minHeight:44).publicWebsiteLinks()' in chat
 print('PASS: identical consent notice, decline action and canonical privacy link')
+
+# The lazy timeline can discard rows after scrollTo; it must not own the modal.
+controls = chat.split('struct AIConsentControls: View {', 1)[1].split('struct AIConsentDialog: View {', 1)[0]
+assert '.sheet(' not in controls and '@State' not in controls
+assert 'AIConsentDialog(' not in chat.split('struct AIConsentControls: View {', 1)[0]
+assert '@State private var aiConsentPresentation = AIConsentPresentation()' in shell
+assert 'AIConsentDialog(model: chat, decide: decideAIConsent' in shell
+assert 'FCAColors.color(.dialog)' in chat and '.buttonStyle(ErrorPrimaryButtonStyle())' in chat
+assert '.accessibilityAddTraits(.isModal)' in chat and '.accessibilityAction(.escape, leave)' in chat
+assert 'Task.sleep' not in chat.split('struct AIConsentDialog: View {', 1)[1]
+print('PASS: consent presentation owned by stable shell, outside lazy history; FCA dialog styling (structural check)')
