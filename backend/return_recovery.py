@@ -65,7 +65,8 @@ def record_rejection(conn, user, event, evidence, device, vehicle, error):
     """Called INSIDE normal RETURN scope, only after authorized home rejection.
 
     An invalid cause still gets the original HTTP error, but is not eligible.
-    ON CONFLICT never rewrites the first rejection's immutable evidence.
+    ON CONFLICT never rewrites the first rejection's immutable fingerprint.
+    Raw evidence is used transiently for hashing, never retained in the candidate.
     """
     if error.code not in HOME_CODES:
         raise error
@@ -78,7 +79,7 @@ def record_rejection(conn, user, event, evidence, device, vehicle, error):
             'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING',
             (event.event_id, user.family_id, user.user_id, device[0], vehicle[0],
              event.device_sequence, event.take_event_id, event.occurred_at,
-             error.code, fingerprint(payload), Jsonb(payload)))
+             error.code, fingerprint(payload), Jsonb({})))
     return Refusal(error.code, error.message, error.status_code)
 
 
