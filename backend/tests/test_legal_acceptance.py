@@ -8,7 +8,7 @@ from models import CreateFamilyRequest, JoinFamilyCompleteRequest
 from tests.test_database_atomic_creation import load_database_module_without_real_connection, RecordingContext
 
 
-ACCEPTANCE = dict(legal_accepted=True, terms_version="1.2", privacy_version="1.2")
+ACCEPTANCE = dict(legal_accepted=True, terms_version="2.0", privacy_version="2.0")
 
 
 class LegalAcceptanceTests(unittest.TestCase):
@@ -23,7 +23,7 @@ class LegalAcceptanceTests(unittest.TestCase):
                 invalid.append({k: v for k, v in ACCEPTANCE.items() if k != key})
             invalid += [dict(ACCEPTANCE, legal_accepted=value) for value in (False, None, 1, 0, "true", "false", [], {})]
             for key in ("terms_version", "privacy_version"):
-                invalid += [dict(ACCEPTANCE, **{key: value}) for value in ("1.1", "1.2 ", 1.2, None)]
+                invalid += [dict(ACCEPTANCE, **{key: value}) for value in ("1.1", "1.2", "2.0 ", 2.0, None)]
             for key in ("auth_user_id", "accepted_at"):
                 invalid.append(dict(ACCEPTANCE, **{key: "forged"}))
             for payload in invalid:
@@ -35,7 +35,7 @@ class LegalAcceptanceTests(unittest.TestCase):
         for _ in range(2):
             record_legal_acceptance(conn, "jwt-user", ACCEPTANCE)
         sql, args = conn.execute.call_args.args
-        self.assertEqual(args, ("jwt-user", "1.2", "1.2"))
+        self.assertEqual(args, ("jwt-user", "2.0", "2.0"))
         self.assertIn("ON CONFLICT (auth_user_id, terms_version, privacy_version) DO NOTHING", sql)
         self.assertNotIn("accepted_at", sql)
         self.assertNotIn("UPDATE", sql)

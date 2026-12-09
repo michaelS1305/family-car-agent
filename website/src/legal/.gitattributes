@@ -1,0 +1,2 @@
+# Publication source hashes are calculated from exact UTF-8 bytes.
+*.txt text eol=lf

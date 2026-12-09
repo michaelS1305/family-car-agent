@@ -8,8 +8,8 @@ class LegalAcceptance(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     legal_accepted: StrictBool
-    terms_version: Literal["1.2"]
-    privacy_version: Literal["1.2"]
+    terms_version: Literal["2.0"]
+    privacy_version: Literal["2.0"]
 
     @field_validator("legal_accepted")
     @classmethod

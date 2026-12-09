@@ -130,8 +130,8 @@ class OnboardingModelTest {
     }
     private fun assertLegalAcceptance(payload: JSONObject) {
         assertEquals(true, payload.get("legal_accepted"))
-        assertEquals("1.2", payload.getString("terms_version"))
-        assertEquals("1.2", payload.getString("privacy_version"))
+        assertEquals("2.0", payload.getString("terms_version"))
+        assertEquals("2.0", payload.getString("privacy_version"))
         assertFalse(payload.has("auth_user_id"))
         assertFalse(payload.has("accepted_at"))
     }

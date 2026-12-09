@@ -366,6 +366,6 @@ actor TestBackend: BackendTransport {
     let index = paths.lastIndex(of: path)!
     let fields = try JSONSerialization.jsonObject(with: bodies[index]!) as! [String: Any]
     AuthCheck.check(fields["legal_accepted"] as? Bool == true, "explicit acceptance sent")
-    AuthCheck.check(fields["terms_version"] as? String == "1.2" && fields["privacy_version"] as? String == "1.2", "approved legal versions")
+    AuthCheck.check(fields["terms_version"] as? String == "2.0" && fields["privacy_version"] as? String == "2.0", "approved legal versions")
     AuthCheck.check(fields["accepted_at"] == nil && fields["auth_user_id"] == nil, "server controls identity and time")
 }
