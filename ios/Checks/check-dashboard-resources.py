@@ -57,8 +57,8 @@ assert 'wordmark' not in dialog and 'logo' not in dialog.lower()
 for token in ['ScrollView', 'isModal', 'accessibilityLabel', 'leftToRight', 'rightToLeft', 'ErrorPrimaryButtonStyle']:
     assert token in dialog
 assert shell.count('VehiclesModel(gateway: entry)') == 1
-assert '.allowsHitTesting(!errors.isPresented && !invitationVisible)' in shell
-assert '.accessibilityHidden(errors.isPresented || invitationVisible)' in shell
+assert '.allowsHitTesting(!errors.isPresented && !invitationVisible && !aiConsentPresentation.isPresented)' in shell
+assert '.accessibilityHidden(errors.isPresented || invitationVisible || aiConsentPresentation.isPresented)' in shell
 cta = shell.split('private func configureFirstVehicle()')[1].split('// Only')[0]
 assert 'guard invitationVisible' in cta and 'firstVehicleSetup.handle' in cta
 assert 'chat.mode = .dashboard' in cta and 'navigation.open(.vehicles)' in cta

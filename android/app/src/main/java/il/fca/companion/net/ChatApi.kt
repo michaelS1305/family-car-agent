@@ -20,7 +20,9 @@ data class ChatQuota(val daily:ChatQuotaPeriod,val monthly:ChatQuotaPeriod,val s
     val blocked get()=daily.exhausted || monthly.exhausted
     val hint get()=if(monthly.exhausted) "המכסה החודשית מוצתה" else if(daily.exhausted) "המכסה היומית מוצתה" else null
 }
+data class AIConsent(val state:String,val version:String,val revision:Long,val allowed:Boolean)
 interface ChatGateway {
+    suspend fun aiConsent(owner:String,decision:String?=null,previous:AIConsent?=null):AIConsent = throw ChatFailure.uncertain()
     suspend fun quota(owner:String):ChatQuota = throw ChatFailure.uncertain()
     suspend fun page(owner:String,before:String?):ChatPage = ChatPage(history(owner),proposals(owner),null,null)
     suspend fun resolve(request:il.fca.companion.ui.PendingChatRequest):ChatReply = throw ChatFailure.uncertain()
@@ -42,6 +44,13 @@ class ChatApi(private val api: FcaApi) : ChatGateway {
         catch (e: HttpFailure) { throw ChatFailure.parse(e.status, null, null) }
         catch (_: IOException) { throw ChatFailure.uncertain() }
         catch (_: Exception) { throw ChatFailure.uncertain() }
+    }
+    override suspend fun aiConsent(owner:String,decision:String?,previous:AIConsent?)=request {
+        val body=decision?.let { JSONObject().put("state",it).put("notice_version",requireNotNull(previous).version)
+            .put("expected_revision",previous.revision).put("operation_id",UUID.randomUUID().toString()) }
+        val value=JSONObject(api.chat(owner,"/api/chat/ai-consent",if(body==null) "GET" else "POST",body))
+        require(value.getString("notice_version")=="openai-1") // Never approve an explanation this build cannot display.
+        AIConsent(value.getString("state"),value.getString("notice_version"),value.getLong("revision"),value.getBoolean("allowed"))
     }
     override suspend fun quota(owner:String)=request {
         val obj=JSONObject(api.chat(owner,"/api/chat/agent/usage","GET",null))

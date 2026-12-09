@@ -8,7 +8,7 @@ import threading
 from unittest.mock import Mock, patch
 
 
-LEGAL_ACCEPTANCE = {"legal_accepted": True, "terms_version": "1.2", "privacy_version": "1.2"}
+LEGAL_ACCEPTANCE = {"legal_accepted": True, "terms_version": "2.0", "privacy_version": "2.0"}
 
 
 class RecordingContext:

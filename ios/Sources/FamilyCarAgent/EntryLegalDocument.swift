@@ -1,6 +1,6 @@
 import Foundation
 
-// Intended canonical destinations for v1.2; website publication is a separate task.
+// Intended canonical destinations for v2.0; website publication is a separate task.
 enum PublicWebsiteDestination: String, CaseIterable {
     case terms, privacy, support, contact
     var url: URL { URL(string: "https://familycaragent.com/" + rawValue)! }

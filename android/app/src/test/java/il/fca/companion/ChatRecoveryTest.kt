@@ -18,6 +18,7 @@ import javax.crypto.KeyGenerator
 @Config(sdk=[36], application=Application::class)
 class ChatRecoveryTest {
     private open class Gateway:ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
         val calls=mutableListOf<PendingChatRequest>()
         var queries=0
         var offline=true

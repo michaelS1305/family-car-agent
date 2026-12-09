@@ -9,7 +9,7 @@ class ChatUiStateTest {
     @Test fun eligibilityAndInitialHistory() {
         assertFalse(ChatState().canSend("hello"))
         assertFalse(ChatState().showSuggestions())
-        val ready = ChatState(historyLoaded = true)
+        val ready = ChatState(historyLoaded = true,aiConsent=il.fca.companion.net.AIConsent("granted","openai-1",1,true))
         assertTrue(ready.canSend(" hello "))
         assertFalse(ready.canSend(" \n "))
         assertFalse(ready.canSend("a".repeat(4001)))

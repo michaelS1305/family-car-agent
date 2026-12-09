@@ -3,6 +3,8 @@ import UserNotifications
 
 /// Account, system permission indicators and shared logout; public legal and support destinations.
 struct SettingsScreen: View {
+    @ObservedObject var chat: ChatModel
+    let openAIConsent: () -> Void
     @ObservedObject var entry: EntryModel
     @ObservedObject private var adConsent = AdConsent.shared
     let back: () -> Void
@@ -70,6 +72,19 @@ struct SettingsScreen: View {
                             icon("envelope")
                         }.padding(.vertical, 16).accessibilityLabel("אימייל: \(emailIdentity == entry.chatIdentity ? email ?? "לא זמין" : "לא זמין")")
                     }
+                    SettingsCard(title: "הסוכן החכם") {
+                        Toggle("הסכמה לשימוש בסוכן", isOn: Binding(
+                            get: { chat.aiConsent?.allowed == true },
+                            set: { _ in openAIConsent() }
+                        ))
+                        .tint(.green)
+                        .disabled(chat.consentBusy || chat.aiConsent == nil)
+                        .padding(.vertical, 16)
+                        if chat.consentError {
+                            Button("בדיקת מצב ההסכמה") { chat.refreshConsent() }
+                                .disabled(chat.consentBusy).frame(minHeight:44)
+                        }
+                    }.onAppear { chat.refreshConsent() }
                     SettingsCard(title: "תצוגה") {
                         HStack(spacing: 12) {
                             HStack(spacing: 0) {

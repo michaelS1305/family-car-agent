@@ -4,10 +4,11 @@ import './LegalPage.css'
 
 // Source paragraphs are preserved verbatim; only link markup is added.
 function LegalText({ text }: { text: string }) {
-  return text.split(/(https:\/\/familycaragent\.com(?:\/contact)?|support@familycaragent\.com|מדיניות הפרטיות)/g).map((part, index) => {
+  return text.split(/(https:\/\/[A-Za-z0-9./_-]*[A-Za-z0-9/_-]|support@familycaragent\.com|מדיניות הפרטיות)/g).map((part, index) => {
     const href = part === 'מדיניות הפרטיות' ? '/privacy'
       : part === 'support@familycaragent.com' ? `mailto:${part}`
-      : part.startsWith('https://familycaragent.com') ? part.replace('https://familycaragent.com', '') || '/' : null
+      : part.startsWith('https://familycaragent.com') ? part.replace('https://familycaragent.com', '') || '/'
+      : part.startsWith('https://') ? part : null
     return href ? <a key={index} href={href}>{part}</a> : part
   })
 }

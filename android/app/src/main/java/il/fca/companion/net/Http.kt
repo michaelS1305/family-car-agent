@@ -37,7 +37,7 @@ object Http {
     internal fun chatRequest(base: String, path: String, method: String, body: JSONObject?, bearer: String): String {
         val page = Regex("/api/chat/agent/history(?:\\?before=[A-Za-z0-9_%=-]+)?").matches(path)
         val status = Regex("/api/chat/agent/requests/[0-9a-fA-F-]{36}/status").matches(path)
-        require((page && method=="GET") || (status && method=="POST") || (path in setOf("/api/chat", "/api/chat/agent/decisions") && method == "POST") ||
+        require((path=="/api/chat/ai-consent" && method in setOf("GET","POST")) || (page && method=="GET") || (status && method=="POST") || (path in setOf("/api/chat", "/api/chat/agent/decisions") && method == "POST") ||
             (path in setOf("/api/chat/history?limit=30", "/api/chat/agent/capabilities", "/api/chat/agent/usage", "/api/chat/agent/proposals") && method == "GET"))
         return execute(base, path, method, body, bearer, null,
             readTimeoutMillis = if (method == "POST") 90000 else 15000, error = ChatFailure::read)

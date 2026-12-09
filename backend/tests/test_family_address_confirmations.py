@@ -16,7 +16,7 @@ from tests.test_database_atomic_creation import load_database_module_without_rea
 database = load_database_module_without_real_connection()
 
 
-LEGAL_ACCEPTANCE = {"legal_accepted": True, "terms_version": "1.2", "privacy_version": "1.2"}
+LEGAL_ACCEPTANCE = {"legal_accepted": True, "terms_version": "2.0", "privacy_version": "2.0"}
 
 
 @unittest.skipUnless(os.environ.get("GEMINI_TEST_DATABASE_URL"), "Isolated PostgreSQL not configured")

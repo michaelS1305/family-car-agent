@@ -71,9 +71,13 @@ def reserve(conn, environment, request_id, token, call_id, amount):
 
 def dispatched(pool, call_id):
     with pool.connection() as conn:
-        row = conn.execute("UPDATE ai_provider_calls SET state='dispatched' WHERE call_id=%s AND state='reserved' RETURNING call_id", (call_id,)).fetchone()
-        if not row:
-            raise BudgetUnavailable('AI_LEDGER_INVALID')
+        dispatched_on_connection(conn, call_id)
+
+
+def dispatched_on_connection(conn, call_id):
+    row = conn.execute("UPDATE ai_provider_calls SET state='dispatched' WHERE call_id=%s AND state='reserved' RETURNING call_id", (call_id,)).fetchone()
+    if not row:
+        raise BudgetUnavailable('AI_LEDGER_INVALID')
 
 
 def finish(pool, call_id, response=None, *, not_sent=False):

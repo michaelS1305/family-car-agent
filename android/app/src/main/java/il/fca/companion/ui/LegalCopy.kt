@@ -1,6 +1,6 @@
 package il.fca.companion.ui
 
-// Canonical destinations for the finalized v1.2 documents. Website deployment is separate.
+// Canonical destinations for the finalized v2.0 documents. Website deployment is separate.
 internal class LegalCopy(val title: String, val url: String)
 internal val TERMS = LegalCopy("תנאי שימוש", "https://familycaragent.com/terms")
 internal val PRIVACY = LegalCopy("מדיניות פרטיות", "https://familycaragent.com/privacy")

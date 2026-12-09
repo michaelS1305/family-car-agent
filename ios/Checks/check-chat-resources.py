@@ -71,3 +71,39 @@ loading = content.split('private struct BootstrapLoadingView: View {', 1)[1]
 assert 'model.me' not in loading and 'SessionManager' not in loading
 
 print('PASS: Chat assets, approved mode bar icon geometry, accessibility, keyboard visibility and OS fallback (not a UI runtime test)')
+
+# Consent copy is shared verbatim across platforms; privacy uses the canonical link.
+import re
+android_chat = (root.parent / 'android/app/src/main/java/il/fca/companion/ui/ChatScreen.kt').read_text(encoding='utf-8')
+ios_notice = re.search(r'static let notice="(.*)"', chat).group(1)
+android_notice = re.search(r'private const val AI_CONSENT_NOTICE = "(.*)"', android_chat).group(1)
+assert ios_notice == android_notice
+assert 'הסוכן החכם נעזר בשירותי OpenAI' in ios_notice
+assert 'Text("שימוש בסוכן החכם")' in chat
+assert 'Button("לא עכשיו") { decide("declined") }' in chat
+assert 'Link("מדיניות הפרטיות", destination:PublicWebsiteDestination.privacy.url)' in chat
+assert '.frame(minHeight:44).publicWebsiteLinks()' in chat
+print('PASS: identical consent notice, decline action and canonical privacy link')
+
+# The lazy timeline can discard rows after scrollTo; it must not own the modal.
+controls = chat.split('struct AIConsentControls: View {', 1)[1].split('struct AIConsentDialog: View {', 1)[0]
+assert '.sheet(' not in controls and '@State' not in controls
+assert 'AIConsentDialog(' not in chat.split('struct AIConsentControls: View {', 1)[0]
+assert '@State private var aiConsentPresentation = AIConsentPresentation()' in shell
+assert 'AIConsentDialog(model: chat, decide: decideAIConsent' in shell
+assert 'FCAColors.color(.dialog)' in chat and '.buttonStyle(ErrorPrimaryButtonStyle())' in chat
+assert '.accessibilityAddTraits(.isModal)' in chat and '.accessibilityAction(.escape, leave)' in chat
+assert 'Task.sleep' not in chat.split('struct AIConsentDialog: View {', 1)[1]
+print('PASS: consent presentation owned by stable shell, outside lazy history; FCA dialog styling (structural check)')
+
+assert 'בדיקת הסכמה לשימוש בסוכן' not in chat and 'בדיקת הסכמה לשימוש בסוכן' not in android_chat
+assert 'ProgressView()' not in controls
+assert 'if model.aiConsent?.allowed != true {' in chat
+assert 'if(value?.allowed != true)' in android_chat
+assert '"ביטול הסכמה"' in chat and '"ביטול הסכמה"' in android_chat
+assert 'checked = value?.allowed == true' in android_chat
+assert 'onCheckedChange = { opened = true }' in android_chat
+android_settings = (root.parent / 'android/app/src/main/java/il/fca/companion/ui/SettingsScreen.kt').read_text(encoding='utf-8')
+positions = [android_settings.index('SettingsSection("' + title + '")') for title in ['חשבון','הסוכן החכם','תצוגה']]
+assert positions == sorted(positions)
+print('PASS: server-backed consent controls, revoke-only active dialog, no duplicate consent loading UI')

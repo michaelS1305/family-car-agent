@@ -1,0 +1,101 @@
+# Independent, manual-only Development build. No triggering/events or publishing.
+# Configure the four existing Development secrets in this app's
+# fca_ios_development environment group; never put their values here.
+workflows:
+  ios-development:
+    name: FCA iOS Development
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: "26.6"
+      groups:
+        - fca_ios_development
+    scripts:
+      - name: Validate Development branch, secrets and Apple Silicon toolchain
+        script: |
+          set -euo pipefail
+          test "${CM_BRANCH:-}" = develop
+          test "${CM_PULL_REQUEST:-false}" != true
+          test -z "${CM_TAG:-}"
+          : "${FCA_IOS_DEV_CERT_P12_BASE64:?Missing Development certificate}"
+          : "${FCA_IOS_DEV_CERT_P12_PASSWORD:?Missing Development certificate password}"
+          : "${FCA_DEV_PROFILE_BASE64:?Missing Development profile}"
+          : "${FCA_IOS_DEV_GOOGLE_SERVICE_INFO_BASE64:?Missing Firebase Development configuration}"
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcodebuild -version | grep -Fx 'Xcode 26.6'
+          scratch=$(mktemp -d "${TMPDIR:-/tmp}/fca-codemagic.XXXXXX")
+          printf 'RUNNER_TEMP=%s\n' "$scratch" >> "$CM_ENV"
+          cd "$CM_BUILD_DIR"
+          git rev-parse HEAD > "$scratch/source-sha.txt"
+          python3 ios/Checks/codemagic-preflight.py
+      - name: Run existing iOS regression and resource checks
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR/ios"
+          swift package resolve
+          # Scope the macOS SDK to these checks, never to the iPhone build.
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          export SWIFT_BIN="$(xcrun --find swiftc)"
+          bash Checks/run-ci-checks.sh
+          bash Checks/run-native-push-checks.sh
+          bash Checks/run-vehicle-queue-checks.sh
+          bash Checks/run-return-location-checks.sh
+          bash Checks/run-native-return-location-checks.sh
+          bash Checks/run-vehicle-sync-checks.sh
+          bash Checks/run-native-device-setup-checks.sh
+      - name: Execute all UIKit tests on iPhone Simulator
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          # Preserve the result bundle on failures as well; retain test exit status.
+          preserve_results() {
+            status=$?
+            trap - EXIT
+            if [ -d "$RUNNER_TEMP/fca-native-ad-ui.xcresult" ]; then
+              ditto -c -k --keepParent "$RUNNER_TEMP/fca-native-ad-ui.xcresult" \
+                "$RUNNER_TEMP/fca-native-ad-ui.xcresult.zip" || exit 1
+            fi
+            exit "$status"
+          }
+          trap preserve_results EXIT
+          bash ios/Checks/run-native-ad-ui-checks.sh
+      - name: Build, verify and sign Development iPhone IPA
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          test "${CM_BRANCH:-}" = develop
+          test "${CM_PULL_REQUEST:-false}" != true
+          test -z "${CM_TAG:-}"
+          trap 'rm -f -- "$RUNNER_TEMP/GoogleService-Info.plist"' EXIT
+          python3 ios/Checks/firebase_dev_config.py "$RUNNER_TEMP/GoogleService-Info.plist"
+          python3 ios/Checks/app-intents-poc.py generate \
+            "$CM_BUILD_DIR/ios" "$RUNNER_TEMP/fca-dev-wrapper" \
+            --firebase-config "$RUNNER_TEMP/GoogleService-Info.plist"
+          plutil -lint "$RUNNER_TEMP/fca-dev-wrapper/FCAIntentPoC.xcodeproj/project.pbxproj"
+          xcodebuild \
+            -project "$RUNNER_TEMP/fca-dev-wrapper/FCAIntentPoC.xcodeproj" \
+            -target FamilyCarAgent -configuration Debug -sdk iphoneos \
+            SYMROOT="$RUNNER_TEMP/fca-dev-products" \
+            OBJROOT="$RUNNER_TEMP/fca-dev-intermediates" \
+            SWIFT_COMPILATION_MODE=singlefile SWIFT_ENABLE_BATCH_MODE=NO \
+            OTHER_SWIFT_FLAGS="-disable-batch-mode" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          app="$RUNNER_TEMP/fca-dev-products/Debug-iphoneos/FamilyCarAgent.app"
+          xcrun lipo -info "$app/FamilyCarAgent"
+          test "$(xcrun lipo -archs "$app/FamilyCarAgent")" = arm64
+          python3 ios/Checks/app-intents-poc.py verify "$app" "$RUNNER_TEMP/metadata-report.json"
+          mkdir -p "$RUNNER_TEMP/fca-dev-signed"
+          # Compatibility inputs for the unchanged signing script, scoped only
+          # to this invocation AFTER checking Codemagic's actual source branch.
+          GITHUB_REF=refs/heads/develop GITHUB_EVENT_NAME=workflow_dispatch \
+            FCA_PROBE_P12_BASE64="$FCA_IOS_DEV_CERT_P12_BASE64" \
+            FCA_PROBE_P12_PASSWORD="$FCA_IOS_DEV_CERT_P12_PASSWORD" \
+            python3 ios/Checks/sign-fca-dev.py "$app" "$RUNNER_TEMP/fca-dev-signed"
+    artifacts:
+      - $RUNNER_TEMP/source-sha.txt
+      - $RUNNER_TEMP/fca-native-ad-ui.xcresult.zip
+      - $RUNNER_TEMP/fca-native-ad-ui-summary.json
+      - $RUNNER_TEMP/metadata-report.json
+      - $RUNNER_TEMP/fca-dev-signed/FCA-Dev-AppIntents-Development.ipa
+      - $RUNNER_TEMP/fca-dev-signed/fca-dev-signing-report.json

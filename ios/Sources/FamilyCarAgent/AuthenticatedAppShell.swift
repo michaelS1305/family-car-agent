@@ -23,6 +23,7 @@ struct AuthenticatedAppShell: View {
     @State private var keyboardVisible = false
     @State private var navigation = DashboardNavigation()
     @State private var firstVehicleSetup = FirstVehicleSetupState()
+    @State private var aiConsentPresentation = AIConsentPresentation()
     init(entry: EntryModel) {
         self.entry = entry
         _chat = StateObject(wrappedValue: ChatModel(gateway: entry))
@@ -40,7 +41,8 @@ struct AuthenticatedAppShell: View {
         NavigationStack(path: $navigation.path) {
         ZStack(alignment: .bottom) {
             ZStack {
-                ChatScreen(model: chat, ads: ads, userName: entry.me?.name ?? "", retryHistory: retryHistory)
+                ChatScreen(model: chat, ads: ads, userName: entry.me?.name ?? "", retryHistory: retryHistory,
+                           openAIConsent: { aiConsentPresentation.open() })
                     .opacity(chat.mode == .chat ? 1 : 0)
                     .allowsHitTesting(chat.mode == .chat)
                     .accessibilityHidden(chat.mode != .chat)
@@ -71,7 +73,7 @@ struct AuthenticatedAppShell: View {
             } else if destination == .bookingCenter {
                 BookingCenterPreview(model: bookings, back: { navigation.back() })
             } else if destination == .settings {
-                SettingsScreen(entry: entry, back: { navigation.back() },
+                SettingsScreen(chat:chat, openAIConsent: { aiConsentPresentation.open() }, entry: entry, back: { navigation.back() },
                                openFamily: { navigation.openFromSettings(.family) },
                                openVehicles: { navigation.openFromSettings(.vehicles) }, logout: entry.logout)
             } else {
@@ -82,28 +84,46 @@ struct AuthenticatedAppShell: View {
         }
         .background(ChatStyle.background.ignoresSafeArea())
         .foregroundStyle(ChatStyle.ink)
-        .allowsHitTesting(!errors.isPresented && !invitationVisible)
-        .accessibilityHidden(errors.isPresented || invitationVisible)
+        .allowsHitTesting(!errors.isPresented && !invitationVisible && !aiConsentPresentation.isPresented)
+        .accessibilityHidden(errors.isPresented || invitationVisible || aiConsentPresentation.isPresented)
         .overlay {
             if invitationVisible {
                 FirstVehicleSetupDialog(dismiss: dismissInvitation, configure: configureFirstVehicle)
             }
         }
         .overlay { if errors.isPresented { AppErrorDialog(presentation: errors) } }
+        // Stable owner outside the lazy history and all automatic scroll updates.
+        .overlay {
+            if aiConsentPresentation.isPresented {
+                AIConsentDialog(model: chat, decide: decideAIConsent, exit: {
+                    aiConsentPresentation.leave()
+                    if navigation.isRoot { chat.mode = .dashboard }
+                })
+            }
+        }
+        .onChange(of: chat.aiConsent) { _, _ in updateAIConsentPresentation() }
+        .onChange(of: chat.consentBusy) { _, _ in updateAIConsentPresentation() }
+        .onChange(of: chat.consentError) { _, _ in updateAIConsentPresentation() }
         .onChange(of: chat.historyError) { _, _ in presentHistoryError() }
         .onChange(of: adsActive) { _, _ in synchronizeAds() }
         .onChange(of: adConsent.revision) { _, _ in ads.consentChanged(); synchronizeAds() }
-        .onChange(of: chat.mode) { _, _ in errors.reset();chat.refreshQuota() }
+        .onChange(of: chat.mode) { _, _ in
+            aiConsentPresentation.leave()
+            errors.reset();chat.refreshQuota();if chat.mode == .chat { chat.refreshConsent() }
+            updateAIConsentPresentation()
+        }
         .task {
             chat.adRequestStarted = { [weak ads] id in ads?.requestStarted(id) }
             chat.adAnswerReady = { [weak ads] id in ads?.answerReady(id) }
             synchronizeAds()
             navigation.synchronize(entry.chatIdentity); chat.enter()
+            updateAIConsentPresentation()
             firstVehicleSetup.activate(entry.chatIdentity)
             if firstVehicleSetup.needsCheck(entry.chatIdentity) { vehicles.start() }
         }
         .onChange(of: invitationSnapshot) { _, value in firstVehicleSetup.observe(value) }
         .onChange(of: entry.chatIdentity) { _, identity in
+            aiConsentPresentation = AIConsentPresentation()
             ads.leave()
             errors.reset()
             vehicles.stop(); navigation.synchronize(identity); chat.enter()
@@ -113,6 +133,7 @@ struct AuthenticatedAppShell: View {
             synchronizeAds()
         }
         .onChange(of: navigation.path) { previous, path in
+            aiConsentPresentation.leave()
             errors.reset()
             if previous.contains(.vehicles) && !path.contains(.vehicles) { vehicles.stop() }
             if !path.contains(.vehicles) { navigation.vehicleHelpPresented = false }
@@ -125,6 +146,17 @@ struct AuthenticatedAppShell: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .onDisappear { ads.leave(); errors.reset(); vehicles.stop(); chat.synchronize() }
+    }
+
+    private func updateAIConsentPresentation() {
+        aiConsentPresentation.update(chat.aiConsent, busy: chat.consentBusy, failed: chat.consentError,
+                                     offerAutomatically: navigation.isRoot && chat.mode == .chat)
+    }
+
+    private func decideAIConsent(_ decision: String) {
+        guard !chat.consentBusy, let consent = chat.aiConsent else { return }
+        aiConsentPresentation.submit(decision, revision: consent.revision)
+        chat.refreshConsent(decision: decision)
     }
 
     private var adsActive: Bool { chat.mode == .chat && navigation.isRoot && adScenePhase == .active }

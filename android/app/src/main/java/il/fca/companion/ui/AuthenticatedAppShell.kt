@@ -140,7 +140,7 @@ internal fun AuthenticatedAppShell(
             ads?.leave()
         }
     }
-    LaunchedEffect(state.mode, state.category, chat.ownerGeneration) { if(state.category==null) chat.refreshQuota() }
+    LaunchedEffect(state.mode, state.category, chat.ownerGeneration) { if(state.category==null) { chat.refreshQuota(); if(state.mode != AppMode.DASHBOARD) chat.refreshConsent() } }
     LaunchedEffect(firstVehicleSetup, setupIdentity) {
         if (firstVehicleSetup != null && setupIdentity != null) {
             firstVehicleSetup.activate(setupIdentity)
@@ -207,6 +207,7 @@ internal fun AuthenticatedAppShell(
 
                 ChatScreen(
                     state = chat.state,
+                    consentControls = { if(state.mode != AppMode.DASHBOARD) AIConsentControls(chat.state,{chat.refreshConsent()},{chat.refreshConsent(it)},true) },
                     ads = ads,
                     send = chat::sendMessage,
                     retry = chat::retryPendingRequest,
@@ -323,7 +324,8 @@ internal fun AuthenticatedAppShell(
                             category == DashboardCategory.SETTINGS
                         ) {
                             SettingsScreen(
-                                authenticatedName,
+                                consentControls = { LaunchedEffect(Unit) { chat.refreshConsent() };AIConsentControls(chat.state,{chat.refreshConsent()},{chat.refreshConsent(it)}) },
+                                authenticatedName = authenticatedName,
                                 logout = logout,
                                 logoutBusy = logoutBusy,
                                 account = account,

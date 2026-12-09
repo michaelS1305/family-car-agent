@@ -6,11 +6,11 @@ root = Path(__file__).resolve().parents[1]
 screen = (root / 'Sources/FamilyCarAgent/Settings/SettingsScreen.swift').read_text(encoding='utf-8')
 shell = (root / 'Sources/FamilyCarAgent/AuthenticatedAppShell.swift').read_text(encoding='utf-8')
 assert 'destination == .settings' in shell
-assert 'SettingsScreen(entry: entry' in shell
+assert 'SettingsScreen(chat:chat, openAIConsent:' in shell
 assert 'navigation.openFromSettings(.family)' in shell
 assert 'navigation.openFromSettings(.vehicles)' in shell
 assert 'isPresented: $navigation.vehicleHelpPresented' in shell
-sections = ['חשבון', 'תצוגה', 'הרשאות', 'תנאי שימוש ופרטיות', 'אודות']
+sections = ['חשבון', 'הסוכן החכם', 'תצוגה', 'הרשאות', 'תנאי שימוש ופרטיות', 'אודות']
 positions = [screen.index(f'SettingsCard(title: "{title}")') for title in sections]
 assert positions == sorted(positions)
 assert 'ScrollView {' in screen and '.rightToLeft' in screen
@@ -31,7 +31,11 @@ assert 'permissionRow("מיקום", icon: "location", enabled: locationPermissio
 assert 'enabled: Bool?' in screen and 'permission: enabled' in screen
 assert 'if let permission {' in screen
 assert 'permissionRow("התראות", icon: "bell", enabled: notificationsEnabled)' in screen
-assert 'Color.green' in screen and 'Toggle(' not in screen
+assert 'Color.green' in screen
+assert 'Toggle("הסכמה לשימוש בסוכן", isOn: Binding(' in screen
+assert 'get: { chat.aiConsent?.allowed == true }' in screen
+assert 'set: { _ in openAIConsent() }' in screen
+assert '.disabled(chat.consentBusy || chat.aiConsent == nil)' in screen
 assert '.accessibilityValue(enabled.map { $0 ? "פעיל" : "לא פעיל" } ?? "")' in screen
 for forbidden in ['SessionManager', 'AuthAPI', 'requestAuthorization',
                   'requestAlwaysAuthorization', 'requestWhenInUseAuthorization', 'startUpdatingLocation',

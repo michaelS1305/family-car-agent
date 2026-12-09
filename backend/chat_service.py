@@ -1,3 +1,4 @@
+from ai_consent import ConsentRequired
 import json
 import os
 import logging
@@ -133,7 +134,14 @@ def _valid_completed_action(row):
     )
 
 
-def _claim_request(current_user, request_id, message, lease_token, *, display_message=None, started_at=None, recovery_protocol=None, retry_failed_attempt=None):
+def _consent_required(conn, user_id):
+    from ai_consent import require
+    try: require(conn,user_id)
+    except ConsentRequired:
+        raise ChatError(409,'AI_CONSENT_REQUIRED','נדרשת הסכמה להעברת מידע ל־OpenAI לצורך שימוש בסוכן.') from None
+
+
+def _claim_request(current_user, request_id, message, lease_token, *, display_message=None, started_at=None, recovery_protocol=None, retry_failed_attempt=None, requires_ai=False):
     with pool.connection() as conn:
         require_user(conn, current_user.user_id)
         with conn.transaction():
@@ -210,6 +218,8 @@ def _claim_request(current_user, request_id, message, lease_token, *, display_me
                     raise ChatError(503, "AI_CAPACITY_UNAVAILABLE", "הבקשה עדיין מתאוששת. נסו שוב בעוד רגע.", 5)
                 if _active_attempts(conn, current_user.user_id) >= 2:
                     raise ChatError(429, "CHAT_CONCURRENCY_LIMITED", "יש הודעות שעדיין בעיבוד. נסו שוב בעוד רגע.", 5)
+                if requires_ai and not conn.execute('SELECT 1 FROM chat_action_proposals WHERE origin_request_id=%s',(database_id,)).fetchone():
+                    _consent_required(conn,current_user.user_id)
                 conn.execute(
                     """UPDATE chat_requests SET lease_token = %s,
                        lease_expires_at = clock_timestamp() + INTERVAL '120 seconds',
@@ -217,6 +227,8 @@ def _claim_request(current_user, request_id, message, lease_token, *, display_me
                        WHERE id = %s""", (lease_token, database_id),
                 )
                 return {"outcome": "recovered", "id": database_id}
+            if requires_ai:
+                _consent_required(conn,current_user.user_id)
             count = conn.execute(
                 """SELECT count(*) FROM chat_requests WHERE user_id = %s
                    AND created_at > clock_timestamp() - INTERVAL '60 seconds'""",
@@ -562,7 +574,7 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
     started = time.monotonic()
     lease_token = str(uuid4())
     try:
-        claim = _claim_request(current_user, request_id, message, lease_token, started_at=started_at, recovery_protocol=recovery_protocol,
+        claim = _claim_request(current_user, request_id, message, lease_token, requires_ai=True, started_at=started_at, recovery_protocol=recovery_protocol,
                                **({'retry_failed_attempt':retry_failed_attempt} if retry_failed_attempt is not None else {}))
     except Exception as error:
         _log_chat_processing_failure(error, "claim", request_id)
@@ -671,6 +683,10 @@ def process_chat_message(request_id, message, current_user: CurrentUser, *, agen
             return _finalize_request(chat_request_id, lease_token, current_user, response,
                                      ad_eligible=isinstance(reply, AgentResponse) and reply.ad_eligible)
         return _finalize_request(chat_request_id, lease_token, current_user, response)
+    except ConsentRequired:
+        with pool.connection() as conn:
+            conn.execute("UPDATE chat_requests SET lease_expires_at=clock_timestamp() WHERE id=%s AND lease_token=%s AND status='processing'",(chat_request_id,lease_token))
+        raise ChatError(409,'AI_CONSENT_REQUIRED','נדרשת הסכמה להעברת מידע ל־OpenAI לצורך שימוש בסוכן.') from None
     except IdentityUnavailable:
         raise
     except (CapacityUnavailable, AttemptExpired, EnvironmentUnavailable, BudgetUnavailable) as error:

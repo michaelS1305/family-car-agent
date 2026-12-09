@@ -1,3 +1,4 @@
+import SiteAd from './SiteAd'
 import SharedFAQ from './SharedFAQ'
 import './SupportPage.css'
 
@@ -16,6 +17,7 @@ export default function SupportPage() {
  <section className="support-topics section-inner" aria-labelledby="topics-heading"><h2 id="topics-heading" className="ruled-title">בחרו נושא שתרצו לקבל עליו הסבר</h2><div className="support-topics-grid">{categories.map(([kind,title,description])=><article key={kind} className={`support-topic topic-${kind}`}><span className="topic-icon"><SupportIcon kind={kind}/></span><h3>{kind === 'family' ? <a href="/support/family">{title}</a> : kind === 'bell' ? <a href="/support/settings">{title}</a> : kind === 'calendar' ? <a href="/support/bookings">{title}</a> : kind === 'car' ? <a href="/support/vehicles">{title}</a> : title}</h3><p>{description}</p></article>)}</div></section>
  <aside className="support-tip section-inner"><span className="tip-icon"><SupportIcon kind="bulb"/></span><h2>טיפ חשוב</h2><p>כדאי לוודא שחיבור והזיהוי מוגדרים כמו שצריך, לקבלת עדכונים לייב והיסטוריית שימושים.</p></aside>
  <section className="faq support-faq section-inner" aria-labelledby="support-faq-title"><h2 id="support-faq-title">שאלות ותשובות</h2><SharedFAQ/></section>
+ <SiteAd placement="support-after-faq" />
  <section className="support-contact section-inner" aria-labelledby="contact-heading"><div><h2 id="contact-heading">לא מצאתם מענה?</h2><p>אנחנו כאן לעזור. פנו אלינו ונחזור אליכם בהקדם.</p></div><div className="contact-action"><a className="button button-primary" href="/contact"><SupportIcon kind="send"/>יצירת קשר</a></div><Envelope/></section>
  </div>
 }

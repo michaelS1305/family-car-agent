@@ -218,6 +218,15 @@ class RecoveryTests(unittest.TestCase):
         sql, params = next(q for q in self.conn.queries if q[0].startswith('INSERT INTO return_recovery_attempts'))
         self.assertNotIn('latitude', sql)
         self.assertNotIn(self.verification.latitude, params)
+
+    def test_candidate_keeps_original_fingerprint_without_raw_evidence(self):
+        self.conn.candidate = None
+        recovery.record_rejection(self.conn, self.user, self.event, self.evidence,
+            self.device, self.vehicle, VehicleIdentityError('RETURN_OUTSIDE_HOME', 'Home unavailable', 409))
+        _, params = next(q for q in self.conn.queries if q[0].startswith('INSERT INTO return_recovery_candidates'))
+        self.assertEqual(params[9], recovery.fingerprint(recovery.original(self.event, self.evidence)))
+        self.assertEqual(params[10].obj, {})
+        self.assertEqual(self.call()['recovery_outcome'], 'recovered')
         self.assertNotIn('latitude', str(params[-1].obj))
 
     def test_normal_return_records_home_error_inside_transaction(self):

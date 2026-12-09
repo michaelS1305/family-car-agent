@@ -330,6 +330,16 @@ import Combine
             return try await attempt(force: true)
         }
     }
+    func aiConsent(identity:ChatIdentity,decision:String?,previous:AIConsent?) async throws -> AIConsent {
+        var body:Data?
+        if let decision,let previous {
+            body=try JSONSerialization.data(withJSONObject:["state":decision,"notice_version":previous.notice_version,
+                "expected_revision":previous.revision,"operation_id":UUID().uuidString])
+        }
+        let value=try JSONDecoder().decode(AIConsent.self,from:await agentRequest(identity:identity,path:"api/chat/ai-consent",body:body))
+        guard value.notice_version == "openai-1" else { throw ChatFailure.uncertain }
+        return value
+    }
     func chatQuota(identity: ChatIdentity) async throws -> ChatQuota {
         let result=try JSONDecoder().decode(ChatQuota.self,from:await agentRequest(identity:identity,path:"api/chat/agent/usage"))
         guard result.resetDelay != nil else { throw ChatFailure.uncertain }
@@ -698,7 +708,7 @@ import Combine
                     guard let token = resolutionToken else { throw AuthFailure.rejected(409, "ADDRESS_RESOLUTION_EXPIRED") }
                     let result = try await request(CreatedResult.self, "/api/onboarding/create-family",
                         ["family_name": .text(familyName), "user_name": .text(userName), "address_resolution_token": .text(token),
-                         "legal_accepted": .flag(consent), "terms_version": .text("1.2"), "privacy_version": .text("1.2")])
+                         "legal_accepted": .flag(consent), "terms_version": .text("2.0"), "privacy_version": .text("2.0")])
                     guard result.created else { throw AuthFailure.invalidResponse }
                     completed = true; try await finish(existing: false)
                 default: throw AuthFailure.invalidResponse
@@ -712,7 +722,7 @@ import Combine
                 case 3: suffix = "address-confirmation"; fields = ["confirmed": .flag(true)]
                 case 4: suffix = "code"; fields = ["family_code": .text(familyCode)]
                 default: suffix = "complete"; fields = ["user_name": .text(userName),
-                    "legal_accepted": .flag(consent), "terms_version": .text("1.2"), "privacy_version": .text("1.2")]
+                    "legal_accepted": .flag(consent), "terms_version": .text("2.0"), "privacy_version": .text("2.0")]
                 }
                 do {
                     if step == 5 {

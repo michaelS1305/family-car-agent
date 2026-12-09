@@ -22,6 +22,7 @@ class AgentChatTest {
         val rows=listOf(ChatMessage(origin,"assistant","בדקו את הכרטיס","2031-01-01T10:00:00Z","completed"),
             ChatMessage("123e4567-e89b-42d3-a456-426614174012","user","שאלה חדשה","2031-01-01T10:01:00Z","completed"))
         val gateway=object:ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
             override suspend fun agentEnabled(owner:String)=true
             override suspend fun proposals(owner:String):List<ChatProposal> { reads++;return listOf(card) }
             override suspend fun history(owner:String)=rows
@@ -97,6 +98,7 @@ class AgentChatTest {
         val store=disk();store.save(pending)
         val received=mutableListOf<PendingChatRequest>()
         val gateway=object: ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
             override suspend fun history(owner:String)=emptyList<ChatMessage>()
             override suspend fun send(owner:String,requestId:String,message:String):ChatReply=error("Legacy path forbidden")
             override suspend fun submit(request:PendingChatRequest):ChatReply {
@@ -139,6 +141,7 @@ class AgentChatTest {
     @Test fun unreadablePendingStorePreventsNewSubmission() = runBlocking {
         var calls=0
         val gateway=object:ChatGateway {
+        override suspend fun aiConsent(owner:String,decision:String?,previous:il.fca.companion.net.AIConsent?)=il.fca.companion.net.AIConsent("granted","openai-1",1,true)
             override suspend fun history(owner:String)=emptyList<ChatMessage>()
             override suspend fun send(owner:String,requestId:String,message:String):ChatReply { calls++;error("must not send") }
         }

@@ -7,6 +7,27 @@ import Combine
     // Ephemeral presentation events only; history and decisions never emit starts.
     var adRequestStarted: ((UUID) -> Void)?
     var adAnswerReady: ((UUID) -> Void)?
+    @Published private(set) var aiConsent:AIConsent?
+    @Published private(set) var consentBusy=false
+    @Published private(set) var consentError=false
+    private var consentTask:Task<Void,Never>?
+    func waitForConsent() async { await consentTask?.value }
+    func refreshConsent(decision:String?=nil) {
+        synchronize()
+        guard let identity,!consentBusy,decision == nil || aiConsent != nil else { return }
+        let previous=aiConsent,revision=contextRevision
+        consentBusy=true;consentError=false
+        consentTask=Task {
+            do {
+                let value=try await gateway.aiConsent(identity:identity,decision:decision,previous:previous)
+                guard valid(identity,revision) else { return }
+                aiConsent=value;consentBusy=false;consentError=false
+            } catch {
+                guard valid(identity,revision) else { return }
+                aiConsent=nil;consentBusy=false;consentError=true
+            }
+        }
+    }
     @Published private(set) var quota: ChatQuota?
     @Published private(set) var quotaLoading=false
     @Published private(set) var quotaStale=false
@@ -56,7 +77,7 @@ import Combine
     func waitForQuotaRefresh() async { await quotaTask?.value }
     func waitForQuotaReset() async { await quotaReset?.value; await quotaTask?.value }
     var canSend: Bool {
-        quota?.blocked != true && identity != nil && identity == gateway.chatIdentity && historyLoaded && !historyLoading && historyError == nil && !sending && pending == nil &&
+        aiConsent?.allowed == true && !consentBusy && quota?.blocked != true && identity != nil && identity == gateway.chatIdentity && historyLoaded && !historyLoading && historyError == nil && !sending && pending == nil &&
         ChatCodec.validInput(draft.trimmingCharacters(in: .whitespacesAndNewlines))
     }
     var showSuggestions: Bool { historyLoaded && !historyLoading && messages.isEmpty }
@@ -71,6 +92,7 @@ import Combine
     }
     func synchronize() {
         guard identity != gateway.chatIdentity else { return }
+        consentTask?.cancel();aiConsent=nil;consentBusy=false;consentError=false
         autoTask?.cancel();expiryTask?.cancel();historyTask?.cancel();nextCursor=nil;recoveryEnabled=false;serverOffset=0;responseRevision=0
         quotaTask?.cancel();quotaReset?.cancel();quota=nil;quotaLoading=false;quotaStale=false;quotaDirty=false
         operation?.cancel(); operation = nil; identity = gateway.chatIdentity; contextRevision += 1
@@ -88,13 +110,13 @@ import Combine
             } catch { self.error = .uncertain; historyError = .uncertain }
         }
     }
-    func enter() { foreground=true;synchronize();refreshQuota();expireVisible();loadHistory() }
+    func enter() { foreground=true;synchronize();refreshQuota();refreshConsent();expireVisible();loadHistory() }
     func background() { quotaReset?.cancel();foreground=false;autoTask?.cancel();autoTask=nil;expiryTask?.cancel() }
     func connected(allowLookup:Bool=true) {
         guard foreground,recoveryEnabled,let request=pending, !sending,autoTask==nil else { return }
         let query=lookupRequired(request.record)
         // Exhausted transport retries do not authorize closing an absent server request.
-        guard query || (request.record.automaticAttempts ?? 0)<3 else { return }
+        guard query || ((request.record.automaticAttempts ?? 0)<3 && error?.consentRequired != true) else { return }
         guard !query || allowLookup else { return }
         autoTask=Task {
             let wait=max(2,(request.record.retryAt ?? now()).timeIntervalSince(now()))
@@ -258,6 +280,7 @@ import Combine
                 guard valid(request.identity, revision) else { return }
                 refreshQuota(afterRequest:true)
                 var failure = Self.failure(error)
+                if failure.consentRequired { aiConsent=nil;refreshConsent() }
                 if !failure.retryable && failure.kind != .auth {
                     do { try gateway.chatComplete(identity: request.identity, pending: request.record) }
                     catch { failure = .uncertain }
@@ -300,5 +323,5 @@ import Combine
         return .uncertain
     }
     /// Used by standalone checks; does not initiate any additional operation.
-    func waitForOperation() async { await operation?.value;await historyTask?.value }
+    func waitForOperation() async { await consentTask?.value;await operation?.value;await historyTask?.value }
 }

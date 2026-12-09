@@ -1,10 +1,14 @@
-"""Backend-only PostgreSQL permits. No connection spans a provider invocation."""
+"""PostgreSQL permits; a consent transaction lock fences each bounded provider call."""
+from contextlib import ExitStack
+from psycopg_pool import PoolTimeout
+from psycopg import Error as DatabaseError
 import logging
 import time
 from uuid import uuid4
 from deletion_gate import require_request
 from environment import resolve_environment
 import ai_budget
+import ai_consent
 from agent_diagnostics import event, operational_logger
 
 
@@ -28,6 +32,8 @@ def acquire(pool, request_id, token, environment, amount):
         require_request(conn, request_id)
         with conn.transaction():
             # Consistent order: identity fence, budget policy/request, capacity policy.
+            user=conn.execute('SELECT user_id FROM chat_requests WHERE id=%s',(request_id,)).fetchone()
+            ai_consent.require(conn,user[0])
             ai_budget.reserve(conn, environment, request_id, token, permit_id, amount)
             ai_budget.cleanup(conn)
             policy = conn.execute(
@@ -111,10 +117,34 @@ class ProviderCalls:
         outcome = 'uncertain'
         status = None
         response = None
+        dispatch_attempted = False
+        def mark_dispatched(conn):
+            nonlocal dispatch_attempted
+            dispatch_attempted = True
+            ai_budget.dispatched_on_connection(conn, permit_id)
         try:
-            ai_budget.dispatched(self.pool, permit_id)
-            event('provider','started',request_id=self.public_request_id)
-            response = generate(**kwargs)
+            try:
+                # Borrow ledger capacity before the fence, with bounded waits.
+                # Commit and RETURN the ledger slot before provider I/O. This
+                # avoids every provider holder waiting for another pool slot.
+                with ExitStack() as ledger_scope:
+                    ledger=ledger_scope.enter_context(self.pool.connection(timeout=1))
+                    with ai_consent.dispatch_guard(self.pool,self.request_id):
+                        remaining = self.deadline - time.monotonic()
+                        if remaining <= FINALIZATION_RESERVE_SECONDS:
+                            raise AttemptExpired()
+                        kwargs['timeout'] = min(kwargs['timeout'], remaining - FINALIZATION_RESERVE_SECONDS)
+                        mark_dispatched(ledger)
+                        ledger_scope.close()
+                        event('provider','started',request_id=self.public_request_id)
+                        response = generate(**kwargs)
+            except Exception as error:
+                if not dispatch_attempted:
+                    ai_budget.finish(self.pool,permit_id,not_sent=True)
+                    outcome='not_sent'
+                    if isinstance(error,(PoolTimeout,DatabaseError)):
+                        raise CapacityUnavailable() from error
+                raise
             outcome = 'completed'
             status = 200
             return response
@@ -126,7 +156,7 @@ class ProviderCalls:
                 status=value if 100<=value<=599 else None
             raise
         finally:
-            event('provider','completed' if outcome=='completed' else 'failed' if outcome=='provider_error' else 'unknown',request_id=self.public_request_id,
+            event('provider','completed' if outcome=='completed' else 'failed' if outcome=='provider_error' else 'blocked' if outcome=='not_sent' else 'unknown',request_id=self.public_request_id,
                   elapsed_ms=int((time.monotonic()-started)*1000))
             logger.info(
                 'operation=ai_call request_id=%s latency_ms=%d outcome=%s http_status=%s provider=openai model=gpt-6.1-sol reasoning=low service_tier=default',
