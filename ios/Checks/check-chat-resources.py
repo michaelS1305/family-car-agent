@@ -95,3 +95,15 @@ assert 'FCAColors.color(.dialog)' in chat and '.buttonStyle(ErrorPrimaryButtonSt
 assert '.accessibilityAddTraits(.isModal)' in chat and '.accessibilityAction(.escape, leave)' in chat
 assert 'Task.sleep' not in chat.split('struct AIConsentDialog: View {', 1)[1]
 print('PASS: consent presentation owned by stable shell, outside lazy history; FCA dialog styling (structural check)')
+
+assert 'בדיקת הסכמה לשימוש בסוכן' not in chat and 'בדיקת הסכמה לשימוש בסוכן' not in android_chat
+assert 'ProgressView()' not in controls
+assert 'if model.aiConsent?.allowed != true {' in chat
+assert 'if(value?.allowed != true)' in android_chat
+assert '"ביטול הסכמה"' in chat and '"ביטול הסכמה"' in android_chat
+assert 'checked = value?.allowed == true' in android_chat
+assert 'onCheckedChange = { opened = true }' in android_chat
+android_settings = (root.parent / 'android/app/src/main/java/il/fca/companion/ui/SettingsScreen.kt').read_text(encoding='utf-8')
+positions = [android_settings.index('SettingsSection("' + title + '")') for title in ['חשבון','הסוכן החכם','תצוגה']]
+assert positions == sorted(positions)
+print('PASS: server-backed consent controls, revoke-only active dialog, no duplicate consent loading UI')

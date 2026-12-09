@@ -35,6 +35,41 @@ import org.json.JSONObject
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class, qualifiers = "w360dp-h640dp-mdpi")
 class SettingsScreenTest {
+    @Test fun consentToggleOpensManagementWithoutOptimisticChange() {
+        for (allowed in listOf(false, true)) {
+            val decisions = mutableListOf<String>()
+            val serverConsent = androidx.compose.runtime.mutableStateOf(il.fca.companion.net.AIConsent(
+                if (allowed) "granted" else "declined", "openai-1", 1, allowed))
+            render({ AIConsentControls(ChatState(aiConsent=serverConsent.value), {}, { decisions += it }) }) { nodes ->
+                val toggle = nodes.single { it.config.contains(SemanticsProperties.ToggleableState) }
+                val initial = toggle.config[SemanticsProperties.ToggleableState]
+                toggle.config[SemanticsActions.OnClick].action!!.invoke()
+                advanceComposition()
+                val all = mutableListOf<SemanticsNode>()
+                fun collect(view: View) {
+                    if (view is ViewRootForTest) all += view.semanticsOwner.getAllSemanticsNodes(false)
+                    if (view is ViewGroup) repeat(view.childCount) { collect(view.getChildAt(it)) }
+                }
+                android.view.inspector.WindowInspector.getGlobalWindowViews().filter { it.isShown }.forEach(::collect)
+                all.withText("שימוש בסוכן החכם")
+                assertEquals(!allowed, all.any { it.config.getOrNull(SemanticsProperties.Text)?.any { text -> text.text == "לא עכשיו" } == true })
+                val action = generateSequence(all.withText(if (allowed) "ביטול הסכמה" else "אני מסכים/ה")) { it.parent }
+                    .first { it.config.contains(SemanticsActions.OnClick) }
+                action.config[SemanticsActions.OnClick].action!!.invoke()
+                advanceComposition()
+                assertEquals(listOf(if (allowed) "revoked" else "granted"), decisions)
+                all.clear()
+                android.view.inspector.WindowInspector.getGlobalWindowViews().filter { it.isShown }.forEach(::collect)
+                assertEquals(initial, all.single { it.config.contains(SemanticsProperties.ToggleableState) }.config[SemanticsProperties.ToggleableState])
+                serverConsent.value = il.fca.companion.net.AIConsent(if (allowed) "revoked" else "granted", "openai-1", 2, !allowed)
+                advanceComposition()
+                all.clear()
+                android.view.inspector.WindowInspector.getGlobalWindowViews().filter { it.isShown }.forEach(::collect)
+                assertNotEquals(initial, all.single { it.config.contains(SemanticsProperties.ToggleableState) }.config[SemanticsProperties.ToggleableState])
+            }
+        }
+    }
+
     @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
     @Test fun explicitAIConsentRendersBothDecisionsInBothThemes() {
         for(dark in listOf(false,true)) for(fontScale in listOf(1f,1.8f)) {

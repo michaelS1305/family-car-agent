@@ -264,10 +264,13 @@ struct AIConsentControls: View {
     var body: some View {
         VStack {
             if model.consentError { Text("לא התקבל אישור מהשרת לשינוי ההסכמה. יש לבדוק שוב את המצב לפני המשך.").font(.footnote) }
-            if model.consentBusy { ProgressView() }
-            Button(model.aiConsent == nil ? "בדיקת הסכמה לשימוש בסוכן" : model.aiConsent?.allowed == true ? "הסכמה לשימוש בסוכן: פעילה" : "הפעלת הסוכן החכם") {
-                if model.aiConsent == nil { model.refreshConsent() } else { open() }
-            }.disabled(model.consentBusy).frame(minHeight:44)
+            if model.consentError {
+                Button("בדיקת מצב ההסכמה") { model.refreshConsent() }
+                    .disabled(model.consentBusy).frame(minHeight:44)
+            } else if let consent = model.aiConsent, !consent.allowed {
+                Button("הפעלת הסוכן החכם", action: open)
+                    .disabled(model.consentBusy).frame(minHeight:44)
+            }
         }
         .foregroundStyle(ChatStyle.ink)
     }
@@ -308,18 +311,20 @@ struct AIConsentDialog: View {
                     Button { decide(model.aiConsent?.allowed == true ? "revoked" : "granted") } label: {
                         HStack(spacing: 8) {
                             if model.consentBusy { ProgressView().tint(FCAColors.color(.onPrimaryAction)) }
-                            Text(model.aiConsent?.allowed == true ? "ביטול ההסכמה" : "אני מסכים/ה")
+                            Text(model.aiConsent?.allowed == true ? "ביטול הסכמה" : "אני מסכים/ה")
                         }
                     }
                     .buttonStyle(ErrorPrimaryButtonStyle())
                     .disabled(model.consentBusy || model.aiConsent == nil)
-                    Button("לא עכשיו") { decide("declined") }
-                        .font(.body.weight(.semibold))
-                        .frame(maxWidth:.infinity,minHeight:52)
-                        .foregroundStyle(FCAColors.color(.secondaryAction))
-                        .background(FCAColors.color(.selection), in: Capsule())
-                        .buttonStyle(.plain)
-                        .disabled(model.consentBusy || model.aiConsent == nil)
+                    if model.aiConsent?.allowed != true {
+                        Button("לא עכשיו") { decide("declined") }
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth:.infinity,minHeight:52)
+                            .foregroundStyle(FCAColors.color(.secondaryAction))
+                            .background(FCAColors.color(.selection), in: Capsule())
+                            .buttonStyle(.plain)
+                            .disabled(model.consentBusy || model.aiConsent == nil)
+                    }
                 }
                 .multilineTextAlignment(.center).padding(24)
                 .frame(maxWidth:420)

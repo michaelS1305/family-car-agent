@@ -106,7 +106,6 @@ internal fun SettingsScreen(
                     , colorFilter = fcaControlIconFilter())
                 }
 
-                SettingsSection("הסוכן החכם") { consentControls() }
                 SettingsSection("חשבון") {
                     SettingsRow(
                         label = "שם",
@@ -141,6 +140,7 @@ internal fun SettingsScreen(
                         }) { Text("ניהול העדפות פרטיות", color = SettingsInk) }
                     }
                 }
+                SettingsSection("הסוכן החכם") { consentControls() }
                 SettingsSection("תצוגה") {
                     ThemePreview()
                 }

@@ -55,7 +55,6 @@ struct SettingsScreen: View {
                     AppAssetImage(path: "icons/archive/settings_icon.png", monochromeControl: true)
                         .frame(width: 200, height: 200).offset(y: -15).frame(height: 108)
                         .accessibilityLabel("הגדרות").accessibilityAddTraits(.isHeader)
-                    SettingsCard(title: "הסוכן החכם") { AIConsentControls(model:chat, open:openAIConsent).onAppear { chat.refreshConsent() } }
                     SettingsCard(title: "חשבון") {
                         row("שם", icon: "user", value: entry.chatIdentity == nil ? "—" : entry.me?.name.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? "—")
                         Divider().overlay(colorScheme == .dark ? FCAColors.color(.divider).opacity(0.65) : .clear)
@@ -73,6 +72,19 @@ struct SettingsScreen: View {
                             icon("envelope")
                         }.padding(.vertical, 16).accessibilityLabel("אימייל: \(emailIdentity == entry.chatIdentity ? email ?? "לא זמין" : "לא זמין")")
                     }
+                    SettingsCard(title: "הסוכן החכם") {
+                        Toggle("הסכמה לשימוש בסוכן", isOn: Binding(
+                            get: { chat.aiConsent?.allowed == true },
+                            set: { _ in openAIConsent() }
+                        ))
+                        .tint(.green)
+                        .disabled(chat.consentBusy || chat.aiConsent == nil)
+                        .padding(.vertical, 16)
+                        if chat.consentError {
+                            Button("בדיקת מצב ההסכמה") { chat.refreshConsent() }
+                                .disabled(chat.consentBusy).frame(minHeight:44)
+                        }
+                    }.onAppear { chat.refreshConsent() }
                     SettingsCard(title: "תצוגה") {
                         HStack(spacing: 12) {
                             HStack(spacing: 0) {

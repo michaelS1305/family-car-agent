@@ -11,6 +11,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -813,9 +815,25 @@ internal fun AIConsentControls(state:ChatState,refresh:()->Unit,decide:(String)-
     val show=opened || (firstEntry && value?.state=="undecided" && !dismissed)
     Column {
         if(state.consentError) Text("לא התקבל אישור מהשרת לשינוי ההסכמה. יש לבדוק שוב את המצב לפני המשך.")
-        if(state.consentBusy) CircularProgressIndicator(Modifier.size(24.dp))
-        TextButton(onClick={ if(value==null) refresh() else opened=true },enabled=!state.consentBusy) {
-            Text(if(value==null) "בדיקת הסכמה לשימוש בסוכן" else if(value.allowed) "הסכמה לשימוש בסוכן: פעילה" else "הפעלת הסוכן החכם")
+        if (!firstEntry) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("הסכמה לשימוש בסוכן", Modifier.weight(1f), color = LocalFcaColors.current.text)
+                Switch(
+                    checked = value?.allowed == true,
+                    onCheckedChange = { opened = true },
+                    enabled = value != null && !state.consentBusy,
+                    modifier = Modifier.semantics { contentDescription = "הסכמה לשימוש בסוכן" },
+                    colors = SwitchDefaults.colors(
+                        checkedTrackColor = fcaColor(Color(0xFF326CB6), FcaColorRole.ACTION),
+                        uncheckedTrackColor = fcaColor(Color(0xFFE4E9EF), FcaColorRole.BORDER)
+                    )
+                )
+            }
+        }
+        if (state.consentError) {
+            TextButton(onClick = refresh, enabled = !state.consentBusy) { Text("בדיקת מצב ההסכמה") }
+        } else if (firstEntry && value != null && !value.allowed) {
+            TextButton(onClick = { opened = true }, enabled = !state.consentBusy) { Text("הפעלת הסוכן החכם") }
         }
     }
     if(show) AlertDialog(
@@ -828,8 +846,8 @@ internal fun AIConsentControls(state:ChatState,refresh:()->Unit,decide:(String)-
             TextButton(onClick={openPublicLink(consentContext, PRIVACY.url)}) { Text("מדיניות הפרטיות") }
             if(state.consentError) Text("השינוי לא אושר בשרת. סגור את החלונית ובדוק שוב את המצב.") } },
         confirmButton={ TextButton(enabled=value!=null && !state.consentBusy,onClick={decide(if(value?.allowed==true) "revoked" else "granted")}) {
-            Text(if(value?.allowed==true) "ביטול ההסכמה" else "אני מסכים/ה") } },
-        dismissButton={ TextButton(enabled=value!=null && !state.consentBusy,onClick={decide("declined")}) { Text("לא עכשיו") } })
+            Text(if(value?.allowed==true) "ביטול הסכמה" else "אני מסכים/ה") } },
+        dismissButton={ if(value?.allowed != true) { TextButton(enabled=value!=null && !state.consentBusy,onClick={decide("declined")}) { Text("לא עכשיו") } } })
     LaunchedEffect(value?.revision) { if(value!=null && value.state!="undecided") { opened=false;dismissed=true } }
 }
 private const val AI_CONSENT_NOTICE = "הסוכן החכם נעזר בשירותי OpenAI כדי להבין את הבקשות שלך ולספק תשובות. לצורך כך מועברים תוכן השיחה ופרטי משפחה ורכבים הרלוונטיים לבקשה.\n\nהשימוש בסוכן הוא לבחירתך, וניתן לבטל את ההסכמה בכל עת בהגדרות. ללא הסכמה, ניתן להמשיך להשתמש בשאר האפליקציה."
