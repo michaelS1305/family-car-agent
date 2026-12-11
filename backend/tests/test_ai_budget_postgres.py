@@ -4,6 +4,8 @@ from pathlib import Path
 import unittest
 from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+import ai_consent
 import ai_budget
 import ai_capacity
 from test_ai_usage import response
@@ -51,6 +53,7 @@ class BudgetPostgresTests(unittest.TestCase):
             raise AssertionError('Migration did not roll back')
         cls.conn.execute('DROP TABLE ai_budget_policies')
         cls.conn.execute(migration)
+        cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026120901_ai_consent.sql').read_text(encoding='utf-8'))
         cls.pool=ConnectionPool(DSN,min_size=1,max_size=8)
 
     @classmethod
@@ -62,6 +65,9 @@ class BudgetPostgresTests(unittest.TestCase):
         self.conn.execute("INSERT INTO ai_budget_policies VALUES('development',true,3000000000,200,3000,now())")
         identity=uuid4();self.conn.execute('INSERT INTO auth.users VALUES(%s)',(identity,))
         self.user=self.conn.execute('INSERT INTO users(auth_user_id) VALUES(%s) RETURNING id',(identity,)).fetchone()[0]
+        self.auth=identity
+        ai_consent.change(self.pool,identity,SimpleNamespace(state='granted',notice_version=ai_consent.VERSION,
+            expected_revision=0,operation_id=uuid4()))
 
     def request(self):
         token=uuid4()
@@ -72,6 +78,13 @@ class BudgetPostgresTests(unittest.TestCase):
         rid,token=req or self.request()
         permit,_=ai_capacity.acquire(self.pool,rid,token,'development',amount)
         return permit,token,rid
+
+    def test_revoked_consent_prevents_reservation(self):
+        ai_consent.change(self.pool,self.auth,SimpleNamespace(state='revoked',notice_version=ai_consent.VERSION,
+            expected_revision=1,operation_id=uuid4()))
+        with self.assertRaises(ai_consent.ConsentRequired):self.admit()
+        for table in ('ai_provider_calls','ai_call_permits','ai_budget_periods'):
+            self.assertEqual(self.conn.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
 
     def test_migration_permissions_and_rename(self):
         self.assertIsNone(self.conn.execute("SELECT to_regclass('public.gemini_call_permits')").fetchone()[0])
