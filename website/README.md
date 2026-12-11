@@ -1,63 +1,24 @@
-# FCA public website — visual Phase 1
+# Family Car Agent public website
 
-Independent React/TypeScript/Vite site. No changes or dependency on the existing web/PWA, authentication or Backend.
+React/TypeScript/Vite website for the product, support, guides, contact and legal documents. It is separate from the native apps; it is not the retired authenticated PWA.
 
-## Local review
+## Development and delivery
 
-```powershell
-cd C:\Projects\family-bot-agent\website
-pnpm install --frozen-lockfile
-pnpm dev
-```
+Use [DEVELOPMENT](../docs/DEVELOPMENT.md#website) for installation, local preview and tests. CI uses the pinned pnpm version and frozen lockfile. Keep both `pnpm-lock.yaml` and `package-lock.json`: the external hosting command must be verified before retiring either.
 
-Open the localhost address printed by Vite. Validation: `pnpm test`, `pnpm typecheck`, `pnpm build`. Production preview: `pnpm preview` (local only).
+Vite copies `public/` to `dist/`. Static files, including `ads.txt`, `app-ads.txt` and the retirement `sw.js`, must be served before the SPA fallback. Hosting settings are not established by a successful local build. See [RELEASE](../docs/RELEASE.md#backend-and-website-deployment).
 
-## Assets and fidelity
+## Pages and shared components
 
-- `fca-road-logo.png`: unchanged supplied road wordmark.
-- `fca-app-icon.png`: unchanged supplied app icon, also used inside the phone illustration.
-- `family-road.png`: unchanged supplied `משפחה בנסיעה על כביש מתפתל.png` (1672×941); not the companion illustration.
-- `fca-road-logo-white.svg`: existing approved repository dark/white wordmark, unchanged.
-- Waves, phone/leaves, decorative marks and small line icons are SVG/CSS reconstructions, not screenshot crops. Store badges are visual reconstructions, not downloaded official badge files.
-- No exact Hebrew font was supplied. System font rendering varies by device; this is not a claim of pixel-perfect typography.
+`src/App.tsx` selects the current routes; `src/` contains the shared header/footer, FAQ, guide components and page content. Product/features, support categories and guides, contact, privacy, terms and not-found views are implemented. Use the route definitions and generated metadata/sitemap as the authoritative page inventory rather than copying it into a second list.
 
-## Phase 1 interactions
+- [Contact](CONTACT.md): configured Turnstile and Backend submission, not the initial local-only prototype. Server validation remains authoritative.
+- [Site advertising](SITE_ADS.md): shared responsive placements only in approved support/guide locations; local mock artwork, Production disabled, no real ad loader in this implementation.
+- Legal version 2.0 is synchronized with native resources and Backend acceptance constants. The website displays the documents; it does not record app onboarding acceptance. See [legal acceptance](../backend/LEGAL_ACCEPTANCE.md).
+- Shared branding lives under `public/assets/`; existing guide media was approved by the owner. Asset provenance and third-party notices must be retained.
 
-Four header anchors, mobile menu (including Escape), hero section links and native keyboard-accessible FAQ disclosures work locally. Store, support and legal actions are disabled and explicitly marked as unavailable. FAQ answers are placeholders, not invented product guidance. No external destinations, network API calls, analytics, service workers or authentication are implemented.
+## Historical implementation records
 
-The hero illustration intentionally differs from the mockup as requested. Responsive layouts use four/two feature columns and a mobile navigation menu. Real store URLs, support/contact destinations, legal documents and FAQ copy remain required before publication.
+[Phase 5B](PHASE5B.md) records routing/SEO/media work; [Phase 5C](PHASE5C.md) records retirement of the former PWA and its ongoing compatibility obligations. Their historical test results are not current deployment evidence. [Guide media review](VEHICLE_GUIDE_MEDIA_REVIEW.md) retains the approval record; it does not authorize new media publication.
 
-## Application capabilities
-
-`/features` renders the capabilities page using the same Header/Footer and ordinary browser links (no routing dependency). Vite supports direct access and refresh locally. Any future static hosting must serve index.html for /features; no hosting configuration is changed here.
-
-Phone/checklist, cars, leaves, road, section icons and illustrations are SVG reconstructions from the approved capabilities mockup. Existing branding and the original family-road image are reused unchanged. These reconstructions and system typography are not pixel-identical to the supplied raster mockup. The homepage stylesheet is unchanged by this page; all new styles are page-scoped.
-
-## Support Center and shared FAQ
-
-`/support` reuses the Header/Footer. All fourteen approved FAQ entries live in `src/faqData.ts`; both homepage and Support use `SharedFAQ`. Four questions appear initially, with keyboard-accessible Show More/Less and native disclosure controls. Categories intentionally have no links or click affordances. Contact remains unavailable. The hero uses the original family-road asset; the envelope and small decorative icons are SVG reconstructions, not exact raster matches. No new dependencies or backend integration.
-
-## Contact prototype
-
-`/contact` provides local-only validation for name, email, three approved subjects, a 1,000-character description and up to five image/PDF files (10 MiB each). Selection checks extension plus MIME when supplied; this is not content/security validation. A future Backend must independently inspect uploads. Files remain in browser memory only; reload/navigation clears the form. Pressing Submit never sends data, clears attachments or claims delivery. The official mailto link opens the user's mail client without automatically sending a message. No support hours are asserted.
-
-Contact visuals reuse the original road artwork and the existing SVG envelope; added name/email fields and prototype disclosure intentionally increase the form height relative to the mockup.
-
-## Family guides
-
-- `/support/family`: implemented family guides only.
-- `/support/family/create`: six-step Create Family guide, shared layout and separate content.
-- Screenshots: `public/assets/guides/create-family/step-1.jpg` through `step-5.jpg` are unchanged copies of the five supplied Photo JPEGs, corresponding in order to the brief's IMG_3047–IMG_3051 labels. Original dimensions: 591 × 1280. Total: 296,218 bytes. No PNG conversion or UI alteration. Images load lazily and open at original size in a new tab.
-- Guide navigation uses the site's existing ordinary links. Vite supports local direct routes and refresh; eventual hosting must retain SPA fallback for these routes, as for `/features` and `/contact`.
-- Validation: `pnpm --dir website test`, `pnpm --dir website typecheck`, `pnpm --dir website build`. Local preview: `pnpm --dir website dev`.
-- Browser review covered Support → Family → Create, Back/Forward, direct navigation and refresh, desktop and 390px mobile viewport. No horizontal overflow observed. Physical mobile Safari/VoiceOver remains a separate manual check.
-
-## Management guide — publication hold
-
-`/support/family/manage` uses the supplied original Photo 1 JPEG (brief label IMG_3052.png), unchanged. Its visible family code and family information have NOT been verified as demonstration data. Owner confirmation is required before publishing this image or deploying a build containing it. Local integration/build only; no live publication authorized.
-
-## Phase 5B update
-
-The owner has explicitly approved the existing guide screenshots and video for
-public use. Earlier publication holds in this document are superseded. See
-PHASE5B.md for current routing, SEO, media optimization and validation results.
+Review RTL, light/dark, keyboard navigation, mobile overflow and direct-route refresh when changing pages. No store download link should be invented before availability is confirmed.

@@ -1,6 +1,8 @@
+> Component contract with historical implementation/verification sections. Phase names and old test totals below are not live deployment status. Current build/release instructions: [DEVELOPMENT](../docs/DEVELOPMENT.md) and [RELEASE](../docs/RELEASE.md).
+
 # Native iOS device setup (Dev, Phase 6)
 
-Only an explicit activation in Vehicle Details ׳’ג€ ג€™ Connection registers/binds a device.
+Only an explicit activation in Vehicle Details → Connection registers/binds a device.
 The app uses POST /api/devices (`platform: ios`, durable `request_id`), GET
 /api/devices?platform=ios and PUT/GET device vehicle bindings. It never adopts an
 arbitrary device from the list or binds all family vehicles. Authentication and

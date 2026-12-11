@@ -9,7 +9,7 @@ provisioning profile, backend, schema, Android or Web was changed.
 Before physical Dev testing, the operator must:
 
 1. Set `FCASupabasePublishableKey` in `Config/Info.Dev.plist` to the **public**
-   `sb_publishable_...` key for `jouhqvbxhsvkluwkqmdg`. It is intentionally empty.
+   `sb_publishable_...` key for `<development-project>`. The checked-in configuration includes a public value; verify the intended environment rather than assuming it is empty.
    Never use `sb_secret_...`, service-role credentials, an Apple private key or
    an App Store Connect API key. Legacy anon JWTs are deliberately not accepted
    by this small iOS configuration validator. A publishable key is public client
@@ -36,11 +36,11 @@ Android sources: `auth/SessionStore.kt`, `ui/LoginRoute.kt`, `ui/EntryActivity.k
 `ui/OnboardingModel.kt`, `net/FcaApi.kt`, `net/OnboardingFailure.kt` under
 `android/app/src/main/java/il/fca/companion/`.
 
-Web sources: `web/src/auth/{authService,AuthContext,onboardingDraft}.ts[x]`,
-`web/src/lib/supabase.ts`, onboarding submitters and `web/src/App.tsx`.
-Web uses Supabase JS PKCE/persistence/auto-refresh; native Android uses a direct
-REST store with Keystore and owner checks. iOS follows the latter architecture
-with Foundation, AuthenticationServices, CryptoKit and Security; no added SDK.
+The retired web/PWA implementation is available in Git history only. Its
+Supabase JS PKCE flow is historical context, not a current dependency.
+Native Android uses a direct REST store with Keystore and owner checks.
+iOS follows the native architecture with Foundation, AuthenticationServices,
+CryptoKit and Security.
 
 Backend authority: `backend/auth_service.py`, `deletion_gate.py`, `main.py`,
 `family_creation_service.py`, `join_family_service.py`, `database.py`.
@@ -50,7 +50,7 @@ gate remain server-owned. No client-supplied family or email establishes identit
 The native state transitions are:
 
 - Intro chooses existing/create/join BEFORE provider login.
-- Google PKCE or native Apple -> Supabase session (not yet activated for FCA).
+- Google PKCE or native Apple -> Supabase session (configured separately per environment).
 - Existing -> GET `/api/me` -> activate -> Ready.
 - Create -> family name -> POST `/api/onboarding/create-family/address`
   (`home_address`) -> explicit address confirmation -> name + driving consent ->
@@ -119,29 +119,22 @@ via fixed Dev URLs, with redirects disabled and bounded timeouts.
 
 ## Environment/release boundaries
 
-One shared codebase; only Dev is selectable. `xtool.yml`, Info.Dev.plist and
-Dev.entitlements are the Dev build configuration. `AppEnvironment.current()`
-rejects other bundle IDs; `FCA_PRODUCTION` explicitly produces a compile error.
-Debug versus Release does not choose services. There is no Production build
-configuration or runtime switch and no Production deployment is authorized.
+One shared codebase supports separate Development and Production identities.
+Compilation selection, bundle ID and plist environment must agree; Debug/Release
+alone does not choose services and there is no runtime environment switch.
+The existing wrapper generates the chosen app configuration. Keep callbacks,
+Apple audience, keychain namespace, Firebase and signing profile environment-specific.
 
-A future Production release requires separately reviewed bundle/App ID,
-backend/Supabase project + public key, callback allowlist/URL scheme, Apple token
-audience, entitlement file, provisioning identity/profile, Keychain namespace,
-and device/security QA. Do not reuse Dev signing profiles or shared Keychain
-access groups. No Production identifier/provider was registered or enabled.
+See [ENVIRONMENTS](../docs/ENVIRONMENTS.md) and [RELEASE](../docs/RELEASE.md) for
+current input names and build routes. Do not reuse Development profiles for
+Production or infer provider activation from successful local validation.
 
 ## Local validation and limits
 
-From PowerShell: `wsl -d Ubuntu-24.04`, then:
-
-```bash
-cd /mnt/c/Projects/family-bot-agent/ios
-bash Checks/run-auth-checks.sh
-xtool dev build
-python3 Checks/check-built-config.py
-git diff --check
-```
+Use the scoped host-check and Xcode instructions in [DEVELOPMENT](../docs/DEVELOPMENT.md).
+`Checks/run-auth-checks.sh` is the focused authentication suite; signing and device
+installation follow [RELEASE](../docs/RELEASE.md). Historical xtool instructions
+are not the current signed-build pipeline.
 
 The script compiles the actual session/API/EntryModel logic with Swift 6 and
 warnings-as-errors and runs deterministic mock transports/vaults. Linux uses
@@ -149,8 +142,7 @@ minimal ObservableObject/Published test shims, not a substitute for UI testing.
 It checks callbacks/replay/expiry, owner isolation, concurrent refresh, late
 responses after logout, vault failures, safe errors, response contracts, same-ID
 and private-relay/different-ID cases, and existing/create/join bootstrap rules.
-It makes no FCA/Supabase/Apple requests. The unsigned xtool build compiles the real
-Apple frameworks and applies the entitlement; it does not validate provisioning.
+These mocked checks make no FCA/Supabase/Apple requests and do not validate provisioning.
 
 CryptoKit/Security runtime tests (`Checks/CryptoCheck.swift`, RFC 7636 known vector,
 nonce hash and random encoding) require macOS/iPhone and are explicitly NOT RUN
@@ -158,7 +150,7 @@ on Linux. On macOS run `SWIFT_BIN=$(command -v swiftc) bash Checks/run-auth-chec
 Actual Keychain read/write/lock/relaunch, native sheets, URL routing and OS
 cancellation need device verification; fake-vault tests do not prove those APIs.
 
-Physical Dev matrix, not yet executed:
+Physical acceptance matrix (execution status must be recorded per tested release):
 
 - Google success/cancel/timeout/interrupted app, forged/replayed callback rejection.
 - Apple success/cancel, missing-token failure, credential revocation and relaunch.

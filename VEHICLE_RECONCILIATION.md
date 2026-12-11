@@ -1,5 +1,7 @@
 # Internal bounded Vehicle Identity admission (MC-SEC-001)
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 No native HTTP adapter is enabled. MC-SEC-003 now routes the Shortcut edge through
 this same engine; see `CARPLAY_VEHICLE_AUTHORITY.md` for its separately prepared
 activation and causal acquisition contract. Native sequencing is unchanged.

@@ -1,3 +1,5 @@
+> Historical schema snapshot, not the current application schema or an upgrade script. See the [migration index](../manual_migrations/README.md) for later dependencies. Never apply this snapshot over an existing database. Captured metadata below describes the snapshot only.
+
 # FCA current production schema baseline
 
 **Historical checkpoint, superseded for fresh environments:** use

@@ -1,7 +1,7 @@
 # Android chat native ads — Phase 2
 
-Local implementation; commercial activation is not approved. Both backend policies
-remain off. No migration, quota, environment setting or backend change is needed
+Local implementation; commercial activation is not approved. Server policy is environment-specific and must be checked by the operator;
+the local commercial gate remains false. No migration, quota, environment setting or backend change is needed
 for this Android code. The already-applied chat ads migration must not be rerun.
 
 ## Boundaries
@@ -13,8 +13,8 @@ tracks request IDs begun and answered in the current visible, foreground chat
 session. It has no frequency counter and no persistence. History, pagination,
 re-entry, decisions and old pending recovery do not create local candidates.
 The backend remains authoritative about model errors and completed logical AI
-messages. A new request whose first policy response has not arrived is deliberately
-missed rather than reconstructed later.
+messages. Current-session starts/completions are retained in memory while policy work is
+active, subject to the original deadline; history is never used to reconstruct them.
 
 The UI signals that an assistant answer and all of its proposal cards are composed
 before claiming. The answer is never delayed for ads. One ad is anchored after
@@ -24,8 +24,10 @@ change, policy disable/version change or policy failure removes the ad. Returnin
 to the screen starts a new session, not a replay of missed opportunities.
 
 Policy refresh occurs on chat entry/foreground, connectivity restoration and new
-eligible answer presentation. Concurrent refresh/claim work is coalesced; busy or
-failed opportunities are skipped, never queued or retried. No polling is used.
+eligible answer presentation. Concurrent refresh/claim work is coalesced. A displayed-answer event waits in
+current-session memory while policy/load work is busy and is consumed once it can
+be processed safely. Deadline/session checks run again; failed claims or loads are
+not retried and no backlog survives exit. No polling is used.
 Server time establishes the session boundary. A monotonic deadline is calculated
 from expires_at minus server_time, subtracting the entire claim round trip and
 capped by both policy permit_seconds and 300 seconds. Changing the device wall
@@ -38,8 +40,11 @@ The SDK loader has a process-wide single-flight guard, including across Activity
 recreation. It retains Application context only; late results are destroyed.
 NativeAdView and MediaView handle clicks, impressions, video and official AdChoices.
 FCA does not call performClick/recordImpression or add click handlers to the card.
-Media uses FIT_CENTER and minimum SDK dimensions; small widths/large text use a
-vertical layout without truncating text. Test coverage exercises native Android
+Media uses FIT_CENTER, fixed dimensions of max(120dp, 256 physical pixels divided
+by density), and does not stretch to text-column height. The optional advertiser
+icon is 28×28dp and its space disappears when absent. Horizontal is the default
+when reading width permits; narrow widths/large text use a vertical layout without
+truncating text. Ordinary-content height targets 166–190dp, not a hard clipping cap. Test coverage exercises native Android
 view measurement in RTL/LTR and both color palettes. Real creative rendering still
 requires device acceptance.
 
@@ -82,13 +87,13 @@ review before commercial activation.
 ## Identifiers and release gate
 
 Dev App ID: ca-app-pub-3940256099942544~3347511713 (Google test).
-Prod App ID: ca-app-pub-4255505944686587~7388881216 (owner-supplied, also used by UMP).
+Prod App ID: (configured Production identifier; see app configuration) (owner-supplied, also used by UMP).
 Test mode always initializes Ads with Google's test App ID and requests Google's
 Native test unit ca-app-pub-3940256099942544/2247696110 in both flavors.
 The official video test unit constant is available for a separately approved
 physical test harness: ca-app-pub-3940256099942544/1044960115. There is no in-app
 switch or automatic fallback to that unit.
-Prod commercial unit: ca-app-pub-4255505944686587/9866211603.
+Prod commercial unit: (configured Production identifier; see app configuration).
 `ADS_COMMERCIAL_ENABLED=false` in both flavors. Even an accidental server
 commercial policy cannot request a commercial ad with this build. Dev can never
 select commercial IDs. Commercial release needs separate explicit owner approval

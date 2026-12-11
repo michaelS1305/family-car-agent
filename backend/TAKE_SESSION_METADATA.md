@@ -53,7 +53,7 @@ local eligibility uses the last verified snapshot; the server remains authoritat
 when queued events are admitted. This is not a guarantee of real-time availability.
 A known newer revision is never ignored. No synthetic RETURN or queue reset is used.
 
-Deployment (separate owner approval): apply additive
+Initial deployment only (separate owner approval; never rerun an applied migration): apply additive
 2026112401_take_session_metadata.sql after the reconciliation migration, then deploy
 the compatible Backend endpoint, then iOS. No live changes were made. Older clients
 ignore the endpoint and keep existing behavior. Unavailable endpoint/cache safely
@@ -61,7 +61,7 @@ retains the old conservative TAKE behavior. Do not remove the revision column wh
 new Backend readers are deployed. Physical-device suspension/connectivity verification
 and Xcode CI remain required before release; local Linux Swift is not an iOS build.
 
-Focused review corrections verified locally (2026-11-24): 216 Backend checks passed,
+Historical review verification (2026-11-24), not a current run: 216 Backend checks passed,
 including real PostgreSQL 17 metadata, availability revision, concurrency and existing
 admission/Recovery/Reconciliation/account-deletion regressions. Seven Python iOS
 contract checks passed. Swift synchronization checks cover 24 groups, including

@@ -13,7 +13,6 @@ venv/
 .env
 .env.*
 !.env.example
-!web/.env.example
 
 # Native Push: server credentials and local per-flavor Firebase configuration
 **/*service-account*.json
@@ -23,3 +22,39 @@ android/app/src/*/google-services.json
 
 # OS / editor noise
 .DS_Store
+
+# Local signing material (never commit credentials or provisioning profiles)
+*.p8
+*.p12
+*.pfx
+*.key
+*.pem
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+
+# Local database files and diagnostic logs; SQL migrations remain tracked
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+
+# Owner-local legal working drafts
+/legal-drafts/
+
+# Preserve ignored local artifacts after retirement of tracked web/ files
+/web/node_modules/
+/web/dist/
+
+# Local work continuity; never stage or publish
+/WORK_STATUS.md

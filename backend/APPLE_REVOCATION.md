@@ -1,5 +1,7 @@
 # Stage 2 — Development account deletion
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](../supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 This extends `account_deletion_jobs`; it does not add a worker. Public phases
 remain `draining` / `auth_pending`, with the existing absence-based `completed`
 response only after the job is removed. Do not deploy this Development-only

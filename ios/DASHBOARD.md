@@ -1,4 +1,4 @@
-# Native Dashboard (Dev)
+# Native iOS dashboard
 
 DashboardScreen uses the authenticated name supplied by EntryModel. Greeting takes
 the first whitespace-separated word, falling back to “היי”. It does not fetch or
@@ -26,14 +26,14 @@ Layout uses the shell's available safe-area size, after the floating mode bar's
 reserved space. Compact mode below 540 points uses a 64-point wordmark/24-point
 greeting, otherwise 85/28. Diameter is the smaller of available width minus 16 and
 remaining height after header, greeting, 6-point gap, 8-point outer padding and
-70-point logout reserve. Exceptionally short screens scroll at a 176-point minimum
+70-point logout reserve and 132-point quota reserve. Exceptionally short screens scroll at a 176-point minimum
 diameter rather than overlap controls. Long names scale within one greeting line;
 Android permits two lines. Native NavigationStack supplies destination back navigation.
 
 The shell retains Chat and its model while switching modes. DashboardNavigation
 holds value-based destinations, ignores duplicate opens and clears its path when
-authenticated owner, user, family or session generation changes. The five destinations
-are explicitly temporary placeholders. The shared mode bar is hidden within them.
+authenticated owner, user, family or session generation changes. The five destinations open the current Family, Vehicles, Settings, History and
+Booking Center screens through `AuthenticatedAppShell`. The shared mode bar is hidden within them.
 
 Checks: `Checks/run-dashboard-checks.sh`, `Checks/check-dashboard-resources.py`,
 and the existing `Checks/run-ci-checks.sh`. Pass an unsigned .app directory to the

@@ -1,3 +1,5 @@
+> Historical implementation record. Route counts, tool availability and test totals below describe that phase, not the current site. Current instructions: [README](README.md).
+
 # Phase 5B — local implementation
 
 ## Routing and SEO
@@ -9,9 +11,8 @@ no canonical/og:url and noindex,follow.
 
 The Vite build generates route-specific HTML heads for all 21 known paths,
 404.html, sitemap.xml and robots.txt in dist. Body content is still client-rendered;
-this is not full SSR. The sitemap includes 19 indexable routes. The two coming-soon
-iPhone guides remain accessible but use noindex,follow and are excluded until
-published. Canonicals and sitemap use https://familycaragent.com; no lastmod dates
+this is not full SSR. The sitemap includes 19 indexable routes. At that stage two iPhone guides were excluded. They are now implemented and
+indexable; `src/pageMetadata.ts` is the current registry (23 routes). Canonicals and sitemap use https://familycaragent.com; no lastmod dates
 are invented. Open Graph uses the retained original PNG logo for compatibility.
 
 A React 404 is not an HTTP status. A host rewriting every URL to index.html may

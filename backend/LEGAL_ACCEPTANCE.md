@@ -1,7 +1,7 @@
 # Onboarding legal acceptance
 
 Both completion endpoints require `legal_accepted: true` (a JSON boolean),
-`terms_version: "1.2"` and `privacy_version: "1.2"`. Missing/invalid values or
+`terms_version: "2.0"` and `privacy_version: "2.0"`. Missing/invalid values or
 extra fields, including client identity/time, are rejected by request validation.
 The identity comes from the authenticated JWT; PostgreSQL supplies the time.
 
@@ -18,12 +18,15 @@ worker's hard Auth deletion; application-user deletion alone does not remove the
 
 ## Manual rollout (separate owner authorization required)
 
-1. Apply `supabase/manual_migrations/2026111901_legal_acceptances.sql` to
-   Development, then deploy the updated Development Backend and native clients.
-2. Verify registration and failure recovery in Development.
-3. Apply the same migration separately to Production, verify schema/permissions,
-   then deploy the updated Backend before distributing updated native clients.
-4. Verify the real authenticated create/join flows after rollout.
+Verify the applied schema against `2026111901_legal_acceptances.sql` using the
+[migration index](../supabase/manual_migrations/README.md). Do not replay this
+one-time migration on an existing environment. For a new environment only,
+coordinate schema, Backend version and native onboarding clients before access.
+Verify registration and failure recovery after an authorized deployment.
+
+Legal acceptance versions are distinct from [AI consent](AI_CONSENT.md).
+Existing accounts are not automatically recorded as having accepted version 2.0;
+a future mandatory reacceptance flow is not implemented by changing constants.
 
 Old clients cannot complete onboarding against the updated Backend because they
 do not send acknowledgment. Updated clients must not use the old Backend (create

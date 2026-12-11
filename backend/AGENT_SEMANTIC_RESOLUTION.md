@@ -1,10 +1,9 @@
-> Current local provider migration (2026-12-03): see [OPENAI_MIGRATION.md](OPENAI_MIGRATION.md). Active inference uses OpenAI Responses; earlier provider descriptions and research results below are historical and have not been rewritten. No live deployment is implied.
+> Current provider contract: see [OPENAI_MIGRATION.md](OPENAI_MIGRATION.md). Active inference uses OpenAI Responses; earlier provider descriptions and research results below are historical and have not been rewritten. No live deployment is implied.
 
 > Historical, retired Architecture C specification. The active implementation is documented in SMART_AGENT_UPGRADE.md. This file is retained only as design history; its contracts and tests are not active.
 
 # Semantic preparation contract (Architecture C)
 
-Approved baseline: `2af6a177977dc3119293b24645706a4a2a557f1c`.
 This specification precedes implementation. AGENT-66–71 tests are synthetic
 product requirements, not reconstructed Round 5 provider responses.
 
@@ -116,17 +115,3 @@ Use real disposable PostgreSQL for proposals, ownership and state. Synthetic
 provider outputs must be labeled. Preserve all historical product assertions.
 Independent owner/reviewer held-out scenarios remain the final acceptance gate.
 No real-provider acceptance or physical readiness is claimed by deterministic tests.
-
-## Recorded tests-first baseline
-
-On the unchanged application baseline, 10 real PostgreSQL product tests executed:
-9 failed and the legacy 17:00–19:00 creation control passed. Six new-contract tests
-failed shape/grounding before their intended product assertions. Three legacy
-probes independently reproduced: contextual-noon INVALID_MODEL_ARGUMENTS;
-AMBIGUOUS_TARGET without actual 17:00/20:00 candidate details; typo
-TARGET_UNAVAILABLE without the actual maintenance suggestion. No product state
-was mutated by preparation. These failures are expected tests-first evidence.
-
-Frozen SHA-256:
-- A–H: `e166fa5d1b38a105ee0d3485094892cd3490cd79d16e07ad9eb68eeb4e8a7225`
-- Calendar capture: `f286aee69253ee5086dfcfc0b13c20d218a43c016c12af9ba938b942befadf65`

@@ -1,7 +1,7 @@
 # Shared vehicle usage History
 
 `GET /api/car/history` uses the existing Bearer authentication and authenticated
-family scope. It is shared by Web/PWA, Android and future clients.
+family scope. It is consumed by native clients; it is separate from chat-history pagination.
 
 ## Optional query parameters
 

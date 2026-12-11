@@ -1,20 +1,14 @@
+# Native Push foundation migration reference
 
-# Native Push P2 — APPLIED AND VERIFIED IN DEV
-
-The migration was successfully applied to Supabase Dev on 2026-10-18.
-Live postflight checks passed: four tables created with RLS enabled,
-no effective table or column privileges for anon/authenticated/service_role,
-no RLS policies or publication exposure, 60 valid constraints and
-22 valid indexes.
-
-Supabase Prod has NOT been migrated.
-Native Push backend and Android integration are NOT implemented yet.
-
+Historical schema-design and initial rollout record. Native Push Backend and both
+mobile integrations are now implemented. Earlier Development-only verification
+is not a statement about present live schemas or settings. Consult the [migration
+index](README.md) before any operation; do not rerun an applied migration.
 
 ## Authority and scope
 
-Operator verified Render **Dev** uses postgres (superuser false, BYPASSRLS true).
-This does not verify Production or the executor selected in SQL Editor.
+The intended executor must have the schema privileges required by the SQL. Verify
+the actual role separately; no live role inventory is maintained here.
 Repository FK reference: bootstrap/2026-09-30/current_schema.sql:
 users integer PK; vehicle_events unique(event_id,user_id,vehicle_id,family_id).
 The migration checks actual live column types/non-nullability and non-deferrable
@@ -66,7 +60,8 @@ publishing confidential token material or changing existing publications.
   rotation must cancel stale work rather than block rotation or rewrite history.
 - Recipient family membership and driver exclusion must be rechecked before send.
 - Retention, retry limits, clock-skew policy, ambiguous acceptance, event producer,
-  worker, FCM and registration API are intentionally not implemented.
+  worker, FCM and registration API were outside this original schema-only phase;
+   current implementation is documented in [Backend Native Push](../../backend/NATIVE_PUSH.md).
 
 ## Operator checklist — separate execution approval required
 

@@ -1,4 +1,4 @@
-# Remaining security hardening
+# Implemented legacy Web Push and authentication boundaries
 
 No database schema/migration change. Existing JWT identity, deletion gates,
 family isolation and Chat request replay remain authoritative.
@@ -54,7 +54,9 @@ Chat exception logging never stringifies provider exceptions. Only allowlisted
 stage/class, integer HTTP-range code, configured model and existing request
 correlation fields remain. Metadata/logging errors cannot mask processing errors.
 
-## Logout and local Push generation
+## Historical browser-client generation contract
+
+The browser application described below is retired. The public website uses the compatibility retirement worker documented in [PHASE5C](website/PHASE5C.md); this section is design history for existing installed clients, not instructions to re-enable Web Push. Native Push uses its separate [protocol](backend/NATIVE_PUSH.md).
 
 IndexedDB stores one installation record: revision, enabled flag, subscription
 digest and hashed account discriminator. No subscription keys or bearer tokens

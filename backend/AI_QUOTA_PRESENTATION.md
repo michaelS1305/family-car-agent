@@ -17,8 +17,8 @@ One owner-scoped ChatModel/ChatViewModel quota state feeds both dashboard and co
 Unknown state displays an em dash, never fake 0/100. A failed refresh retains the same owner's last value and marks it stale. Account changes clear state and cancel previous work. New-send UI and model entry points gate exhausted quotas and preserve draft. Monthly hint takes precedence. Existing pending recovery, approval/cancellation, history and copying remain independent. Personal exhaustion is shown only from quota endpoint booleans; generic 429/provider/budget errors do not invent an exhaustion hint. If a quota rejection's refresh also fails, the existing pending request remains recoverable and the last quota value is marked stale; no unknown daily/monthly reason is fabricated.
 
 ## Assets and layout
-The supplied Android monthly_usage.xml is renamed monthly_usage_icon.xml without changing its bytes. Both supplied vectors are rendered without color filters.
-iOS reuses the existing AppAssets PNG loader and SwiftPM resources (not the unused legacy catalog). Original RGBA PNGs are copied byte-for-byte with all transparent margins, colors and proportions. They remain 1254x1254. The old temporary export script referenced in README_ASSETS.md is no longer present; no replacement conversion process is introduced. Source/bundle integrity is tested.
+The supplied Android monthly_usage.xml is renamed monthly_usage_icon.xml without changing its bytes. The current controls use the existing theme-aware icon filter.
+iOS reuses the existing AppAssets PNG loader and SwiftPM resources (not the unused legacy catalog). Original RGBA PNGs are copied byte-for-byte with all transparent margins, colors and proportions. The images retain their source dimensions; the quota controls use theme-aware monochrome rendering. There is no checked-in automatic export pipeline; use the current iOS asset guide. Source/bundle integrity is tested.
 
 The quota card sits below logout, above the existing bottom navigation. Two equal progress tracks; native RTL/accessibility labels. Existing wheel anchors and navigation are unchanged. Short Android viewports scroll; regular viewports do not. iOS uses its existing adaptive scroll layout with reserved quota height. Full Xcode compilation, device rendering, Dynamic Type/font scaling, dark mode and foreground reset on physical devices remain release acceptance checks.
 
@@ -29,9 +29,11 @@ iOS: Chat/ChatCore.swift, ChatModel.swift, ChatScreen.swift; Auth/EntryModel.swi
 Owner-provided assets/icons/archive PNGs and assets/icons/master SVGs remain preserved.
 
 ## Deployment preparation (not executed)
-No new DB migration or environment setting. The license-plate and chat-recovery migrations are already applied in both live environments and must not be rerun. FCA_CHAT_RECOVERY_V2 is already enabled; eventual deployment must drain old Backend workers before serving with the new protocol. Coordinate Backend availability with matching mobile versions. Do not infer physical-device/Xcode readiness from offline checks. No commit, push or deployment authorized in this task.
+No new DB migration or environment setting. The license-plate and chat-recovery migrations are already applied in both live environments and must not be rerun. Live FCA_CHAT_RECOVERY_V2 enablement must be verified by the operator; eventual deployment must drain old Backend workers before serving with the new protocol. Coordinate Backend availability with matching mobile versions. Do not infer physical-device/Xcode readiness from offline checks. No commit, push or deployment authorized in this task.
 
-## Actual verification
+## Historical implementation verification
+
+The following totals/log references are from the original implementation, not a current CI run.
 - Backend CI discovery: 1467 total, 860 passed, 607 opt-in database/environment skips; no failures. `.venv/quota-backend-ci.log`.
 - Dedicated synthetic PostgreSQL 17 + quota unit run: 4/4 passed, session-local tables rolled back. Both temporary test containers stopped afterwards.
 - Android full testDevDebugUnitTest: BUILD SUCCESSFUL. Final focused quota suite: 5/5 passed, zero skips/failures (includes the additional approve/cancel test). `.venv/quota-android.log`, `.venv/quota-android-focused.log`.

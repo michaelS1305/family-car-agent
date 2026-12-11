@@ -1,44 +1,18 @@
-# Native Chat (Dev)
+# Native iOS chat
 
-`ContentView.ready` opens `AuthenticatedAppShell`. The shell owns one memory-only
-`ChatModel`; Chat remains mounted when the explicitly temporary Dashboard is shown.
-The custom mode bar is shared and hidden while the keyboard is visible. No new
-authentication manager, persistent chat cache, dependency or asset is introduced.
+`AuthenticatedAppShell` owns the chat/dashboard experience; `Chat/ChatModel.swift` and the authenticated gateway own request state. Identity/generation checks discard stale results after account changes. Chat content and ad resources have separate lifecycles.
 
-`EntryModel` implements `ChatGateway` using its existing SessionManager. The context
-includes Supabase owner, FCA user/family, session generation and Entry version.
-Results are checked after suspension; model state is cleared when context changes.
-A 401 refreshes once with the same request. This is not a membership subscription:
-remote membership changes still depend on server authorization and account refresh.
+## Current contracts
 
-`AuthAPI` uses a separate ephemeral, redirect-blocking URLSession for Chat (90-second
-request/resource budgets for POST; GET request timeout 15 seconds). Authentication
-and Onboarding timeout settings remain unchanged. History is limited to 30 as on
-Android. There is no streaming, pagination or automatic retry/polling.
+- [History/recovery](../backend/CHAT_HISTORY_RECOVERY.md): weekly keyset pagination, durable pending requests, server-time recovery window and content retention.
+- [Safe retry](../backend/CHAT_SAFE_RETRY.md): server-proven eligibility, original request/fingerprint, no duplicate bubble or action. The existing long-press menu adds Retry only when allowed.
+- [AI consent](../backend/AI_CONSENT.md): stable explicit presentation and server-confirmed decisions. History/result lookup and non-AI proposal decisions remain available without new inference consent.
+- [Quotas](../backend/AI_QUOTA_PRESENTATION.md): server-derived state and a controlled reset scheduler in tests.
+- [Ads](CHAT_ADS.md): ephemeral native card, separate UMP/privacy gates and no ad content in history.
 
-Retries preserve UUID and text; unresolved sends block history replacement and new
-sends. Cancellation/timeouts do not establish that the server stopped processing.
-HTTP/body retry delays are combined conservatively. Raw errors are not displayed or
-logged. Duplicate history identities and mismatched reply identities fail closed.
+After three automatic transport retries, automation stops; manual Retry remains eligible within the original hour. Exhaustion alone must not trigger absent-ID status closure. Lookup-only historical/expired requests retain their separate path. Retry-After, original IDs/start time, concurrency fences and the Backend's processing-attempt cap remain authoritative. Known offline state prevents new submission while preserving the draft; it must not disable recovery of an existing request.
 
-## Local checks
-
-Run `bash Checks/run-ci-checks.sh` with `SWIFT_BIN` pointing to the available Swift
-compiler. This includes Chat logic, session integration, resource checks and existing
-authentication diagnostics. `check-chat-resources.py <app-path>` checks packaged assets.
-Linux logic checks use ObservableObject shims; they do not exercise SwiftUI rendering.
-
-For a Dev build use the established xtool `dev build --configuration debug` command
-without `--sign`. Do not use `dev run` for validation. No installation is implied.
-
-## Device acceptance still required
-
-- Compare empty/active conversation with the supplied Android screenshots on iPhone 13.
-- Check RTL, Hebrew/English/emoji input, safe areas and keyboard; confirm the mode bar hides.
-- Verify initial scroll, own-send scroll, incoming replies while reading older messages,
-  keyboard resize and retained draft/scroll when returning from temporary Dashboard.
-- Check loading, history failure, uncertain send/retry, retry cooldown and account switching.
-- Verify real Dev responses and authentication refresh separately with user authorization.
+## UI and verification
 
 The header uses an alpha gradient mask on scrolling content, not a Material surface.
 This is a clean fade, NOT a variable blur; empty header pixels retain the Chat background.
@@ -46,8 +20,7 @@ The viewport extends behind the top safe area while an equal
 content inset keeps the first message below the unchanged wordmark at rest.
 The floating icon-only mode bar uses interactive native Liquid Glass on iOS 26+, with ultraThinMaterial
 on iOS 17–18. One capsule does not require GlassEffectContainer. SF Symbol
-`arrow.up.circle` replaces the Android send drawable. UI is light, per the supplied
-screenshots; this task does not introduce an application-wide dark theme.
+`arrow.up.circle` replaces the Android send drawable. The current app supports light/dark themes; validate contrast in both.
 
 Navigation PNGs under `icons/navigation` are lossless crops of the original archive
 artwork, excluding the separate Hebrew lettering band. Two transparent pixels border
@@ -57,8 +30,5 @@ At a 34-point frame, artwork widths are about 33.4 points. The control row retai
 50-point touch height and reserves 60 points below content when visible. Glass over
 a uniform light background is inherently subtle; verify selection contrast on device.
 
-Cold startup uses a branded loading view until saved-session bootstrap completes,
-with a generic retry presentation on transient failure. No saved account data is
-displayed before verification. `resume()` retains the existing verified shell;
-its credential validation and revocation behavior are unchanged. There is no
-artificial delay or additional authentication request.
+
+Use [DEVELOPMENT](../docs/DEVELOPMENT.md) for current checks and Xcode builds. Portable checks do not execute SwiftUI. Validate changed keyboard, scrolling, menu, accessibility and consent behavior on an authorized physical build; do not infer it from static resource checks.

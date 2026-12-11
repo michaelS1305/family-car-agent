@@ -1,4 +1,4 @@
-# OpenAI migration — local implementation checkpoints
+# OpenAI adapter and accounting contract
 
 No deployment, live database migration or provider calls are authorized by this document.
 
@@ -20,20 +20,9 @@ Proposal approval, rejection, deterministic execution and recovery of already
 persisted proposals do not require inference and must remain available even when
 central identity is invalid. Normal app functions remain unchanged.
 
-## Owner deployment checklist (future approval required)
+## Configuration and schema
 
-* Set `FCA_ENVIRONMENT=development` on Development Backend and its applicable
-  workers. Verify agreement with existing configured Push/Apple identities.
-* Production will require explicit `FCA_ENVIRONMENT=production` during its own
-  separately approved deployment. Do not configure or deploy Production now.
-* Configure the approved Development policy through DB: USD 3 monthly, 200 logical
-  inference messages daily, 3000 monthly; reset boundaries UTC.
-* Production policy must remain disabled/unconfigured: its monetary budget and
-  proposed quotas have not been approved for activation.
-* Add the separate environment-specific OpenAI key securely only when deployment
-  is approved. Never store it in this repository or logs.
-* Coordinate migration with draining and replacement of all old Backend and
-  deletion workers; old SQL table names cannot run after the rename.
+See [ENVIRONMENTS](../docs/ENVIRONMENTS.md) for required names and the [migration index](../supabase/manual_migrations/README.md) for schema dependencies. Live policies are operator-managed; no budget values are published here. Verify the applied schema before deployment and never rerun an already-applied migration.
 
 ## Adapter and frozen contract
 
@@ -44,11 +33,7 @@ or malformed function responses never dispatch. No fallback or repair calls.
 The authoritative runtime continues Pydantic validation and business execution.
 There is no model call for approval, cancellation or deterministic execution.
 
-The existing prompt SHA-256 is
-`ab82ec9435eb9f540e01e730821c83a6a8b63ff20063c9242d65df3b982f21a4`.
-Canonical declarations SHA-256 is
-`553ef71d72c04e83bd68ed48a5aa0f31d7a62f16bd6a746895e4fb04d02964a3`.
-The offline SDK test checks every nested schema against those declarations.
+The adapter/contract tests validate the current instruction and tool declarations directly; obtain any diagnostic hashes from the reviewed revision rather than a duplicated document value.
 
 ## Cache and pricing
 
@@ -59,18 +44,13 @@ TTL 30m is a **minimum**, not a guaranteed deletion deadline. `store=false` is n
 Zero Data Retention. Live cache behavior remains unverified until separately
 approved Development integration.
 
-Standard USD/million as checked 2026-12-03: input 2, read 0.10, 30m write 2.50,
-output 10. Reasoning is included in output, not added twice. Sources:
-https://developers.openai.com/api/docs/models/gpt-6.1-sol
-https://developers.openai.com/api/docs/guides/prompt-caching
-
 Amounts use integer nano-USD. Each reservation saves its pricing version and
-rates. Requests are bounded at 24,000 serialized bytes. The conservative input
+rates. Requests are bounded at 32,000 compact UTF-8 serialized bytes (`ai_request_encoding.py`). The conservative input
 allowance is bytes plus 4096 framing tokens; reservation doubles the worst input
 write and full output cost. This is a conservative operational bound, not a
 provider-issued tokenizer/invoice guarantee. Unexpected excess is recorded in
 full and disables the environment policy. Revalidate the bound on SDK/contract
-updates. Maximum reservation under these bounds is USD 0.18144 per call.
+updates.
 
 Usage must include consistent input/output/total, reasoning, cache reads and
 writes. Unrecognized write retention or incomplete usage leaves the whole
@@ -81,8 +61,10 @@ reservation open. Usage-derived cost is explicitly not a provider invoice.
 `ai_budget_policies` supplies mutable environment-specific limits, with no
 business-code budget defaults. `ai_budget_periods` holds settled monthly totals;
 `ai_provider_calls` holds individual reservations and usage. Identity fencing,
-budget admission and permit acquisition share the existing transaction. No DB
-connection remains open across the provider HTTP call.
+budget admission and permit acquisition share the existing transaction. The budget admission transaction finishes before provider HTTP. Separately, the
+[AI consent dispatch guard](AI_CONSENT.md) intentionally holds a shared consent lock
+in a dedicated transaction through the bounded provider call, so acknowledged
+revocation excludes later dispatches across workers.
 
 Quota counts distinct logical inference requests only. Additional attempts use
 new monetary reservations but preserve the original quota dates. Requests
@@ -96,21 +78,6 @@ history and outstanding amounts remain. Terminal financial rows expire after 12
 months; unresolved obligations are retained. Cleanup is bounded to 100 rows per
 operation, runs during admission and independently in the existing maintenance
 loop, and uses separate short DB timeouts there. No new worker service is added.
-
-Initial policy SQL for owner review, **not executed on live DB**:
-
-```sql
-BEGIN;
-INSERT INTO public.ai_budget_policies
-  (environment,enabled,monthly_budget_nano,daily_messages,monthly_messages)
-VALUES ('development',false,3000000000,200,3000);
-COMMIT;
-```
-
-This is deployment configuration, not a business-logic default. It intentionally
-does not overwrite an existing policy or activate inference. The owner may enable
-that policy after schema/configuration checks and separate integration approval.
-Do not create or enable a Production policy with guessed values.
 
 ## Cutover and rollback
 
@@ -148,21 +115,6 @@ Direct provider, true cache-hit, Apple-platform and physical-device acceptance m
 be reported separately from mocked transport, Linux Swift and synthetic PostgreSQL
 tests. No live integration, deployment or migration is authorized by local success.
 
-## Executed local verification (2026-12-03)
+## Verification
 
-- Backend discovery: 1,386 discovered; 823 passed, 563 skipped, zero failures/errors.
-  Database/opt-in suites are not counted as passed by this run.
-- Separate real PostgreSQL 17.11: 15 exact migration/budget tests, 43 agent
-  transaction tests, 27 deletion regression tests and 18 capacity tests passed
-  (the capacity suite includes six real PostgreSQL tests).
-- Swift Chat checks: 81 passed on Linux; Android devDebug ChatState: 10 passed
-  offline. These are not signed builds or physical-device acceptance.
-- Workflow policy: 22 passed; component classifier: 18 passed in WSL.
-- Official SDK request/response tests use blocked/mock transport; no provider call.
-- Existing proposal approval was tested with absent central identity and disabled
-  budget policy and remained available, without creating a provider ledger entry.
-- Git diff whitespace check passed. No commits, remote changes or live migrations.
-
-The broad database regression suites not included in the targeted runs remain
-unexecuted in this verification cycle. Direct OpenAI authentication, actual cache
-hits, invoice reconciliation and full Xcode/device validation need separate approval.
+Offline adapter tests assert serialization, request parameters, usage validation and no implicit retries. PostgreSQL accounting/consent tests require isolated local fixtures; see [DEVELOPMENT](../docs/DEVELOPMENT.md). These checks do not establish provider billing, cache behavior or live policy values.

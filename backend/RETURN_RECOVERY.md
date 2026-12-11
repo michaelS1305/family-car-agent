@@ -1,5 +1,7 @@
 # RETURN recovery — Phase 1
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](../supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 Local implementation; migration `2026112201_return_recovery.sql` is NOT applied.
 Deploy only after separately authorized migration application. No iOS behavior
 changes in this phase. Existing RETURN response/error shapes remain unchanged.
@@ -10,12 +12,12 @@ Authenticated `POST /api/devices/{device_ref}/events/return/{event_id}/recovery`
 
 ```json
 {
-  "recovery_id": "00000000-0000-4000-8000-000000000004",
+  "recovery_id": "00000000-0000-4000-8000-<configured-sender-id>",
   "original_return": {
-    "event_id": "00000000-0000-4000-8000-000000000002",
-    "vehicle_ref": "00000000-0000-4000-8000-000000000003",
+    "event_id": "00000000-0000-4000-8000-<configured-sender-id>",
+    "vehicle_ref": "00000000-0000-4000-8000-<configured-sender-id>",
     "device_sequence": 2,
-    "take_event_id": "00000000-0000-4000-8000-000000000001",
+    "take_event_id": "00000000-0000-4000-8000-<configured-sender-id>",
     "occurred_at": "2026-11-22T14:30:00Z",
     "location_at": "2026-11-22T14:30:00Z",
     "latitude": 32.0,
@@ -48,8 +50,8 @@ First successful response (HTTP 200), also returned unchanged on identical retri
   "kind": "accepted",
   "admission_outcome": "accepted",
   "recovery_outcome": "recovered",
-  "event_id": "00000000-0000-4000-8000-000000000002",
-  "recovery_id": "00000000-0000-4000-8000-000000000004",
+  "event_id": "00000000-0000-4000-8000-<configured-sender-id>",
+  "recovery_id": "00000000-0000-4000-8000-<configured-sender-id>",
   "verified_at": "2026-11-22T14:40:00.000000+00:00"
 }
 ```
@@ -77,7 +79,10 @@ The transaction returns a refusal VALUE; `device_api.run` raises the HTTP error
 only after the pool commits. Commit failure never masquerades as a saved rejection.
 
 The first candidate wins (event UUID and device/sequence uniqueness). Its original
-envelope/GPS and SHA-256 canonical fingerprint are immutable. New verification
+SHA-256 canonical fingerprint and operational identity remain immutable. The
+server stores `original_evidence` as an empty object after evidence minimization;
+it does not retain a second raw envelope/GPS copy. The original client evidence
+is still required for fingerprint validation. See [minimization](RETURN_EVIDENCE_MINIMIZATION.md). New verification
 GPS is used transiently; attempts retain only its payload fingerprint, times and
 result. Fingerprints are protocol integrity checks, not location anonymization.
 
@@ -125,10 +130,13 @@ the same payload/ID across restart; never replay old GPS as fresh evidence. Resu
 the queue only on committed `recovered`; keep rejected/uncertain work diagnosable.
 Do not increase device sequence for this operation or rewrite queued events.
 
-## Validation limits
+## Validation boundaries
 
-Unit/API tests use mocks only. Transaction interruption and concurrent calls are
-tested against a transactional mock, not PostgreSQL. Migration execution, real
-cross-connection locks/FKs/RLS, physical iPhone and Production E2E are NOT verified.
-Before activation, separately authorize a disposable PostgreSQL migration + real
-concurrency/rollback/cascade test run. No external service is needed for that test.
+`tests/test_return_recovery.py` exercises API/transaction logic with mocks.
+Real PostgreSQL coverage is in `tests/test_return_reconciliation.py` and
+`tests/test_return_evidence_minimization.py`, using guarded disposable fixtures.
+The latter applies the minimization migration and reuses recovery/reconciliation
+scenarios, including replay and unchanged fingerprints. Report executed and
+skipped suites separately; ordinary CI does not imply those opt-in tests ran.
+Physical location acquisition, App Intent lifecycle and live schemas are separate
+checks, not proved by local mocks or PostgreSQL. See [DEVELOPMENT](../docs/DEVELOPMENT.md).

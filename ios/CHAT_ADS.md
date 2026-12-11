@@ -42,9 +42,9 @@ The intent probe stays isolated and links neither advertising package.
 
 | Identifier | Development | Production bundle |
 | --- | --- | --- |
-| App ID in plist | ca-app-pub-3940256099942544~1458002511 | ca-app-pub-4255505944686587~9440329489 |
+| App ID in plist | ca-app-pub-3940256099942544~1458002511 | (configured Production identifier; see app configuration) |
 | Unit when server mode is test | ca-app-pub-3940256099942544/3986624511 | ca-app-pub-3940256099942544/3986624511 |
-| Commercial unit (blocked) | never selected | ca-app-pub-4255505944686587/8998697549 |
+| Commercial unit (blocked) | never selected | (configured Production identifier; see app configuration) |
 
 The App ID identifies the bundle/UMP configuration; test ad requests always select Google's test unit,
 including a Production/TestFlight build in server test mode. TestFlight itself is not a test-ad signal.
@@ -90,7 +90,14 @@ Official `NativeAdView` and `MediaView` own asset registration, AdChoices, click
 Only asset views are registered; no full-card tap gesture is added. The attribution header reserves the
 official top-right AdChoices corner. Media has a minimum 120-point dimension. The card uses existing
 FCA theme colors, natural text alignment, RTL semantics, Dynamic Type and semantic VoiceOver grouping.
-It switches from horizontal to vertical below 360 points or in accessibility content-size categories.
+Horizontal layout is the default when the text fits readably. Media is fixed at
+120×120pt on @3x and 128×128pt on @2x (a minimum 256-pixel media dimension),
+and is not stretched to text height. The advertiser icon is 28×28pt when supplied;
+its slot disappears when absent. Detached text measurement selects vertical layout
+only when content/accessibility requires it, without a hard 360pt breakpoint.
+Repeated measurements do not mutate the live view tree. Development Debug system
+logging is rate-limited. Ordinary-content height is a target of 166–190pt, not
+a clipping constraint or a reason to shrink fonts.
 No existing fade, keyboard/composer, message styling or dashboard layout is changed.
 
 ## Local checks and remaining acceptance
@@ -105,9 +112,7 @@ binaries are checked for absence of the diagnostic marker. Debug logs use a clos
 The existing wrapper tests cover both environment plists and exact SDK product dependencies.
 `check-chat-ads-resources.py` checks privacy/lifecycle/placement wiring; it does not claim rendered UI testing.
 
-The prior `one shot refresh confirms reset` assertion passed unchanged on the local baseline and
-regression. It uses a real 50ms reset timer and a 120ms wait plus Task.yield scheduling. Timing sensitivity
-is a plausible explanation, not a proven diagnosis of the old remote failure. No assertion was relaxed.
+Quota reset tests use an injected controlled scheduler and await completion; they do not rely on arbitrary sleeps. Real native-ad UIKit tests run separately through `Checks/run-native-ad-ui-checks.sh`; all eight must execute without skips before the Intel IPA job.
 
 Before publishing: run full Xcode simulator compilation, signed Dev/Prod builds, SDK signature/privacy
 aggregation checks, then physical test-ad acceptance (consent, regional opt-out, reentry, background,
@@ -115,52 +120,6 @@ identity switch, two live answer races, no-fill, replacement, expiry, RTL, Light
 VoiceOver, muted video and click/AdChoices behavior). No commercial ad request is needed for these tests.
 SDK archive download sizes are not installed-app size: local inspected archives were 11,755,183 bytes
 (GMA) and 188,674 bytes (UMP). IPA size, memory, launch and scroll performance remain unmeasured.
-
-## Verification result (local, 2026-12-06)
-
-- Full existing local CI scripts completed with exit 0, including native push, vehicle queue,
-  return location, native return, sync and device setup. Windows CRLF was normalized only in the
-  shell's in-memory script input for WSL execution; existing scripts were not rewritten for this.
-- Final targeted checks: 113 chat assertions; 64 ads assertions in each of three build configurations.
-  Authentication: 318 assertions. Dashboard: 413; family: 52; vehicles: 107; vehicle details: 63;
-  history: 65; account deletion: 33. Existing validator equivalence exercised 1,568 cases.
-- Wrapper Dev/Prod tests and static ad integration checks passed. Swift syntax-only parsing passed
-  for the UIKit/SwiftUI integration files; this is explicitly not SDK type-checking or Xcode compilation.
-- CryptoKit/Keychain/Apple signing runtime checks are unavailable on Windows/Linux. Existing scripts
-  report these limitations. No remote CI, device ad request or live endpoint was invoked.
-- Android reference/local-change files matched their pre-work SHA-256 hashes. No Git staging,
-  commit, push, migration or live configuration change was performed.
-
-## Changed files (iOS only)
-
-New files:
-
-- `Sources/FamilyCarAgent/Ads/ChatAdsCore.swift`
-- `Sources/FamilyCarAgent/Ads/AdConsent.swift`
-- `Sources/FamilyCarAgent/Ads/ChatNativeAdCard.swift`
-- `Sources/FamilyCarAgent/PrivacyInfo.xcprivacy`
-- `Checks/ChatAdsChecks.swift`
-- `Checks/run-chat-ads-checks.sh`
-- `Checks/check-chat-ads-resources.py`
-- `CHAT_ADS.md`
-
-Updated files:
-
-- `Package.swift`
-- `Config/Info.Dev.plist`
-- `Sources/FamilyCarAgent/Auth/AuthAPI.swift`
-- `Sources/FamilyCarAgent/Auth/EntryModel.swift`
-- `Sources/FamilyCarAgent/AuthenticatedAppShell.swift`
-- `Sources/FamilyCarAgent/Chat/ChatModel.swift`
-- `Sources/FamilyCarAgent/Chat/ChatScreen.swift`
-- `Sources/FamilyCarAgent/FamilyCarAgentApp.swift`
-- `Sources/FamilyCarAgent/Settings/SettingsScreen.swift`
-- `Checks/ChatChecks.swift`
-- `Checks/ChatSessionChecks.swift`
-- `Checks/app-intents-poc.py`
-- `Checks/run-ci-checks.sh`
-- `Checks/test-app-intents-poc.py`
-- `Checks/test-production-push.py`
 
 ## Official references checked on 2026-12-06
 

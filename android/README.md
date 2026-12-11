@@ -1,6 +1,6 @@
-# FCA Android TAKE / RETURN companion
+# Family Car Agent for Android
 
-Independent Kotlin Android project; no PWA build/layout changes. This first
+Kotlin/Compose native app. For build/release setup see [DEVELOPMENT](../docs/DEVELOPMENT.md) and [RELEASE](../docs/RELEASE.md). Chat, AI consent, native ads, account settings and Push have component documentation alongside this file. The vehicle
 detector supports **Android 15 / API 35+**. API 35 uses manifest Bluetooth ACL
 connected/disconnected broadcasts, filtered to the selected local bonded address
 and Classic (BR/EDR) transport. Missing/LE transport is ignored, not guessed.
@@ -12,8 +12,8 @@ not used. No permanent foreground service or Android Auto/CarPlay work.
 
 ## Backend prerequisite (operator-controlled, NOT applied by this task)
 
-Review/apply `2026092701_registered_device_vehicle_bindings.sql` before deploying
-the matching backend. No backfill: historical activity does not grant authority.
+Verify the schema prerequisite `2026092701_registered_device_vehicle_bindings.sql` before deploying
+the matching backend; do not rerun an applied migration. See the [migration index](../supabase/manual_migrations/README.md). No backfill: historical activity does not grant authority.
 The table uses the existing backend-only Vehicle Identity ACL model. No browser
 access, Bluetooth identifiers, or new vehicle/session authority. Device/user and
 vehicle/family are derived and revalidated, not duplicated into binding rows.
@@ -40,13 +40,12 @@ transaction. Revoked devices cannot submit; retired/unbound vehicles cannot
 receive new TAKE. An exact already-committed receipt can replay after unbinding
 without re-executing anything. Binding removal never ends a session. No alternate
 public route exposes the ungated internal native engine. Realtime remains the
-existing accepted-event trigger; PWA/Gemini read the existing sessions.
+existing accepted-event trigger; the current agent reads the existing sessions.
 
 ## Build and public configuration
 
 Use Android Studio supporting AGP 9.1.1, Gradle **9.3.1**, Android SDK platform 36
-and Build Tools 36.0.0. JDK 17 builds the app; **JDK 21 is needed for Robolectric
-API 36 tests**. Install SDK/licenses explicitly through Android Studio/SDK Manager.
+and Build Tools 36.0.0. The Gradle daemon/CI uses **JDK 25**; the app JVM target remains 17. Install SDK/licenses explicitly through Android Studio/SDK Manager.
 Open this `android/` directory, not the Python/PWA root.
 
 Use the `dev` / `prod` product flavors independently of debug / release:
@@ -68,11 +67,9 @@ never share generated BuildConfig output or put private credentials in the APK.
 | Flavor | Application ID | Label | Callback |
 |---|---|---|---|
 | dev | `il.fca.companion.dev` | FCA Companion Dev | `il.fca.companion.dev://auth/callback` |
-| prod | `il.fca.companion` | FCA Companion | `il.fca.companion://auth/callback` |
+| prod | `com.familycaragent.app` | FamilyCarAgent | `com.familycaragent.app://auth/callback` |
 
-Dev targets `family-car-agent-dev.onrender.com` and Supabase project
-`jouhqvbxhsvkluwkqmdg`; Prod targets `family-car-agent.onrender.com` and project
-`xrgijytfigcuxmdktvmd`. No runtime environment switching is supported.
+Flavor-owned endpoints/callbacks are defined in the checked-in build configuration; do not infer the environment from a local filename. No runtime environment switching is supported.
 
 With JDK/SDK configured, from this directory (the pinned wrapper is included):
 
@@ -97,7 +94,7 @@ Initially test with only one environment's detector intentionally active. Separa
 packages do not exclude simultaneous detection of the same physical car. Switch
 only with vehicle free and queues/candidates settled; existing sign-out disables
 detection but invalidates active acquisition state. Do not sign out mid-trip.
-Complete FCA onboarding through Web Dev before native login, then register and
+Complete the native FCA onboarding flow in the intended environment, then register and
 bind a fresh Dev installation. Test callback routing, TAKE/RETURN, offline outbox
 and deferred recovery while checking only the intended environment changes.
 
@@ -110,7 +107,7 @@ or shortcut token. Keep `il.fca.companion://auth/**` in Production and add
 allowlist to permit the callback and per-login nonce query. The client accepts
 only `/callback` with its own pending nonce and PKCE verifier. Keep the Google provider's existing Supabase callback
 configuration; Dev Google OAuth must allow the Dev Supabase project's
-`https://jouhqvbxhsvkluwkqmdg.supabase.co/auth/v1/callback`. No external settings
+`https://<development-project>.supabase.co/auth/v1/callback`. No external settings
 are changed by building these variants. Browser OAuth does not require an Android SHA fingerprint/client
 ID. The custom scheme is not a claimed HTTPS app link: interception can cause
 denial of login, but cannot redeem the code without the private verifier.
@@ -139,7 +136,7 @@ disabled so installation sequence/credentials cannot be cloned by normal backup.
    API 35 uses Classic `ACTION_ACL_CONNECTED` / `ACTION_ACL_DISCONNECTED` for the
    bound paired address. BLE nearby events are ignored. Both start the same TAKE
    and RETURN grace described below.
-9. Observe pending count/delivery diagnostics; refresh PWA and confirm Hyundai's
+9. Observe pending count/delivery diagnostics; refresh the vehicle screen and confirm the selected vehicle's
    driver is the mother. Screen can be closed; do not force-stop the app.
 10. Test airplane/no-network, then restoration: exact event ID/sequence must retry.
     Reopen app after process death and check queue recovery. Test a second vehicle
@@ -333,7 +330,7 @@ persisted candidates keep their original deadline; newly observed disconnects us
    and do not reconnect during grace. The UI may be closed (not force-stopped).
 5. Expect `bluetooth_disconnected`, `return_grace_started`,
    `return_home_check_started`, `return_queued`, `return_delivery_accepted`;
-   pending returns to zero, PWA available, original session gains its causal end.
+   pending returns to zero, vehicle available, original session gains its causal end.
 6. Separately test quick reconnect cancellation; outside-home rejection; offline
    TAKE then RETURN with home cached in the preceding 24h; network restoration;
    normal process restart. Fail-closed diagnostics are not evidence of a RETURN.

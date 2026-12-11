@@ -115,18 +115,20 @@ effective version disables new claims until that time (the old version does not
 remain active). This conservative transition avoids old-cycle leakage.
 
 Switching to off rejects new claims immediately. An already returned permit cannot
-be revoked offline: future mobile code must remove an ad on a disabled policy,
+be revoked offline: mobile code must remove an ad on a disabled policy,
 policy error, consent change, chat exit, or permit expiry. No polling. Client must
 discard late callbacks and keep at most one visible ad; a failed replacement keeps
-the previous ad only through its original expiry. These UI/SDK responsibilities
-are not implemented in this backend-only phase.
+the previous ad only through its original expiry. These UI/SDK responsibilities are implemented separately in
+[Android](../android/CHAT_ADS.md) and [iOS](../ios/CHAT_ADS.md).
 
 `ads_allowed(user)` is the sole future entitlement seam; currently it requires a
 family context. It does not infer adulthood or implement Plus. Commercial mode
 is representable but never seeded or enabled. Teen/privacy configuration must be
 verified in mobile and AdMob before any real advertising.
 
-## Owner migration procedure (future, not executed on live systems)
+## Initial schema installation procedure
+
+The owner reported this migration applied to both environments. Do not run the procedure below on an existing target; use the [migration index](../supabase/manual_migrations/README.md) and read-only verification. These steps describe a new, uninitialized target only.
 
 1. Verify target identity and an appropriate backup; verify the existing
    `2026120501_chat_history_recovery.sql` migration is already applied. Do not

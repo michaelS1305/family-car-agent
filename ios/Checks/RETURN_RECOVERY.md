@@ -1,4 +1,6 @@
-# RETURN recovery — local Phase 2 verification
+> The SQLite v3 details below describe the recovery migration layer. The current queue includes subsequent reconciliation and metadata migrations; do not reset it to v3. See [queue](../OFFLINE_EVENT_QUEUE.md) and [Backend recovery](../../backend/RETURN_RECOVERY.md).
+
+# RETURN recovery verification
 
 Backend/migration files are unchanged in Phase 2. The client follows
 `backend/RETURN_RECOVERY.md`: `recovery_id`, `original_return`, `verification`
@@ -64,6 +66,6 @@ validation, not physical-device or E2E evidence.
    of App Intent location provenance, protected storage, background URLSession
    restoration and clock differences. This phase did not build or sign the app.
 
-The existing Production legacy event still requires individual trusted server
-evidence/manual review; installing this client does not automatically unblock it.
+Legacy events require server-owned eligibility evidence; installing a client must
+not automatically grant recovery eligibility.
 The Backend migration and endpoint must be deployed separately before activation.
