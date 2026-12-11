@@ -1,64 +1,18 @@
-# FCA iOS — Asset System
+# iOS asset system
 
-## Status
-- 40 PNG assets prepared and validated in the isolated Probe app on a real iPhone.
-- Source assets: Windows repository `assets/`.
-- iOS resource directory: `Sources/FamilyCarAgent/Resources/AppAssets/`.
-- SwiftPM integration: `.copy("Resources/AppAssets")`.
-- Asset loader: `Sources/FamilyCarAgent/AppAsset.swift`.
-- Current EntryAssets are preserved unchanged.
-- Dark Mode-specific variants are future work.
+## Active resources
 
-## Image preparation
-- Original PNG files are the source of truth.
-- Most icons and vehicle illustrations are exported at 512px.
-- Rectangular assets preserve their aspect ratio.
-- Login buttons and the app icon retain their original source files.
-- Do not vectorize the original PNGs into SVG for this pipeline.
-- Preserve transparency and transparent margins.
+`assets/` contains retained source artwork. The canonical package copies `Sources/FamilyCarAgent/Resources/AppAssets/` and `Resources/EntryAssets/` as declared in `Package.swift`. `AppAsset.swift` loads AppAssets; entry resources remain separate. Preserve filenames, image ratios, transparency and light/dark handling used by the actual view.
 
-## Export workflow
-Reusable Windows PowerShell script:
-`%TEMP%\fca-ios-export-pipeline\Export-FCAAssets.ps1`
+## Updating artwork
 
-The script reads source PNGs and generates a new output directory
-with `assets-report.csv`. It does not overwrite existing outputs.
+1. Locate the source under `assets/` and the consuming view/loader before editing.
+2. Prepare the reviewed derivative without overwriting unrelated sources; inspect dimensions, transparency and appearance.
+3. Update only the intended packaged resource and any necessary loader mapping.
+4. Run resource checks under `Checks/`, compile on Xcode and verify affected screens in light/dark and on a device when appropriate.
 
-The script and original inputs must be retained when moving this
-workflow to a permanent development environment. Windows Temp is
-not permanent storage.
+An old workstation-temporary export script is not a reproducible repository build step. No automatic asset regeneration is promised here. Do not introduce a dependency on temporary files or a second asset catalog.
 
-## Adding an asset
-1. Add its original PNG to the appropriate category under `assets/`.
-2. Run the PowerShell export script to a NEW output directory.
-3. Review the new asset's dimensions, transparency and appearance.
-4. Copy the updated package into iOS Dev's AppAssets after review.
-5. Confirm the SwiftPM resource declaration and loader path.
-6. Run entry-resource checks, build and test on an iPhone.
+## Retired pipeline
 
-## Loading an image
-Example:
-
-`AppAssetImage(path: "icons/archive/dashboard_icon.png")`
-
-Paths are relative to AppAssets, with the filename extension.
-The central loader has been added to iOS Dev, but its direct runtime
-behavior still requires validation when a screen begins using it.
-
-## Current entry screens
-`Resources/EntryAssets` remains independent and unchanged.
-Its images will be migrated only when explicitly approved.
-Do not modify Apple/Google authentication while doing asset work.
-
-## Verification
-- 40/40 PNG files passed structural validation.
-- All 40 exported files reproduced byte-for-byte in the export test.
-- The Probe app displayed the assets on an iPhone successfully.
-- iOS Dev previously built, signed and ran successfully with AppAssets.
-- A final build after adding AppAsset.swift is still required.
-
-## Deferred
-- Additional assets.
-- Dark Mode variants where needed.
-- EntryAssets migration.
-- Production integration and Git changes.
+The duplicate AssetSources copies, LegacyAssets catalog, old manifest and generated CSV report were removed in the approved cleanup. Retained `assets/` sources and active package resources remain. This removes files from the working tree, not Git history. Do not restore the legacy catalog to the app build. Previous probe/export counts describe historical validation only, not present resource coverage.

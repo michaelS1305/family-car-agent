@@ -1,3 +1,5 @@
+> Component contract with historical implementation/verification sections. Phase names and old test totals below are not live deployment status. Current build/release instructions: [DEVELOPMENT](../docs/DEVELOPMENT.md) and [RELEASE](../docs/RELEASE.md).
+
 # Durable native vehicle queue — Phase 2
 
 The queue itself is storage only. Phase 3 adds a separate, inactive-by-default
@@ -239,39 +241,11 @@ For device discovery, build the real app with the Xcode wrapper (generate and
 verify without --probe). The Linux xtool build compiles the actions but lacks
 Xcode's metadata extraction. Keep existing automations disabled during review.
 
-After separate approval, on a Mac with Xcode and the existing FCA **app** Dev
-identity/profile installed, use the following from the repository root. Set
-FCA_DEV_TEAM and FCA_DEV_PROFILE to that team's ID and that profile's exact name.
-The profile must match the app bundle ID, Apple Sign-In entitlement and the phone.
-The standalone Probe profile is for a different bundle ID.
-
-```bash
-set -eu
-: "${FCA_DEV_TEAM:?existing FCA app team required}"
-: "${FCA_DEV_PROFILE:?existing FCA app development profile required}"
-work=$(mktemp -d)
-python3 ios/Checks/app-intents-poc.py generate "$PWD/ios" "$work/wrapper"
-xcodebuild -project "$work/wrapper/FCAIntentPoC.xcodeproj" -target FamilyCarAgent \
-  -configuration Debug -sdk iphoneos SYMROOT="$work/products" OBJROOT="$work/objects" \
-  SWIFT_COMPILATION_MODE=singlefile SWIFT_ENABLE_BATCH_MODE=NO OTHER_SWIFT_FLAGS=-disable-batch-mode \
-  CODE_SIGN_STYLE=Manual CODE_SIGNING_ALLOWED=YES CODE_SIGNING_REQUIRED=YES \
-  CODE_SIGN_IDENTITY="Apple Development" DEVELOPMENT_TEAM="$FCA_DEV_TEAM" \
-  PROVISIONING_PROFILE_SPECIFIER="$FCA_DEV_PROFILE" build
-app="$work/products/Debug-iphoneos/FamilyCarAgent.app"
-python3 ios/Checks/app-intents-poc.py verify "$app" "$work/metadata-report.json"
-codesign --verify --strict "$app"
-mkdir "$work/Payload"
-ditto "$app" "$work/Payload/FamilyCarAgent.app"
-(cd "$work" && ditto -c -k --keepParent Payload FCA-Dev.ipa)
-echo "$work/FCA-Dev.ipa"
-```
-
-Copy that IPA to Windows Downloads. Connect, unlock and trust the phone, then in
-Ubuntu-24.04 run:
-
-```bash
-USBMUXD_SOCKET_ADDRESS=127.0.0.1:27015 /usr/bin/ideviceinstaller -i /mnt/c/Users/micha/Downloads/FCA-Dev.ipa
-```
+Use the signed Development route in [RELEASE](../docs/RELEASE.md), which reuses the
+existing wrapper, profile validation, entitlements and signing report. Do not
+recreate an IPA with an ad hoc signing recipe. Install the resulting verified
+artifact using the operator's existing trusted device tooling; do not publish
+workstation paths, provisioning identifiers or device exports here.
 
 Launch FCA Dev once. In Shortcuts create a new ordinary shortcut, search for
 each exact action title, and inspect the Vehicle picker. For RETURN, select only

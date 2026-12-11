@@ -1,5 +1,7 @@
 # RETURN evidence minimization — manual rollout
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](../supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 ## Scope and compatibility
 
 `record_rejection` still constructs exactly the same canonical payload and SHA-256

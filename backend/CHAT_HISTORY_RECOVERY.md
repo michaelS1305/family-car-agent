@@ -1,6 +1,8 @@
 # Chat history, recovery and content retention
 
-Local implementation, 2026-12-05. Not deployed. No live database was accessed.
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](../supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
+Current contract with historical implementation records below. Live deployment is not inferred from source.
 
 ## Contract and invariants
 
@@ -61,9 +63,9 @@ using the same ID/start/payload. The count survives restart/upgrade. Automatic
 attempts wait at least two seconds and respect a longer server Retry-After;
 manual attempts also respect Retry-After. Foreground entry/connectivity recovery
 can resume eligible pending work. Backgrounding cancels scheduled retries.
-After automatic retries are exhausted, foreground/connectivity/history-refresh
-events may query the result without consuming a processing retry. A failed query
-does not start a query loop. After the hour, a future local start, or missing historical start, only result
+After automatic retries are exhausted, automation stops and eligible manual Retry
+remains available without resetting that counter. Exhaustion alone must not issue
+a status query that could close an absent request. A failed lookup does not start a loop. After the hour, a future local start, or missing historical start, only result
 query is allowed. The Backend's existing three-processing-attempt limit and
 120-second lease / 75-second processing deadline are not increased.
 
@@ -186,10 +188,6 @@ Android (`android/app/src/`): `main/java/il/fca/companion/net/ChatApi.kt`,
 `Sources/FamilyCarAgent/Auth/{AuthAPI,EntryModel}.swift`,
 `Checks/ChatChecks.swift`, `Checks/VehicleEventQueueChecks.swift`.
 
-`Http.kt` and `AuthAPI.swift` also contain pre-existing license-plate changes;
-those were preserved. The pre-existing license-plate, website-guide and
-Smart Agent vehicle-selection changes remain uncommitted and were not reverted.
-
 ## Verified results (2026-12-05)
 
 - Backend CI-equivalent: 1,463 discovered, 857 passed, 606 opt-in database tests
@@ -205,12 +203,4 @@ Smart Agent vehicle-selection changes remain uncommitted and were not reverted.
   CryptoKit/Security/file protection, native UI and physical-device behavior still
   require Xcode/iPhone; no simulator or device build was claimed.
 
-The existing queue suite also explicitly reports its pre-existing limitation:
-when **all** durable fence writes fail, a fresh process cannot infer that a logout
-write failed. This task did not change that unrelated queue design. Chat pending
-persistence failures remain fail-closed and do not authorize new work.
-
-Local logs (ignored, not proposed for Git): `.venv/chat-v2-backend-ci.log`,
-`.venv/chat-v2-postgres.log`, `.venv/chat-v2-android.log`,
-`.venv/chat-v2-run-chat-checks.sh.log`, `.venv/chat-v2-run-auth-checks.sh.log`,
-`.venv/chat-v2-run-vehicle-queue-checks.sh.log`.
+Current validation commands and their limits are documented in [DEVELOPMENT](../docs/DEVELOPMENT.md). Retain execution logs privately; historical totals above are not a current CI result.

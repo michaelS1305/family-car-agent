@@ -1,4 +1,4 @@
-# Public contact endpoint — Phase 1
+# Public contact endpoint
 
 `POST /api/contact`, multipart, no FCA authentication. Fields: `name` (1–100
 trimmed characters), `email` (single ASCII mailbox, <=254), `subject` (תקלה,
@@ -58,8 +58,7 @@ forwarding all clients may share the proxy's quota. Existing server settings hav
 not been changed or verified by this patch.
 
 Existing CORS must explicitly allow the website origin. CORS is not bot protection.
-Render Free blocks SMTP ports: this phase cannot demonstrate real sending there.
-Before real testing, verify paid hosting connectivity, Zoho authorized sender,
+Before real testing, verify the selected hosting plan's outbound SMTP connectivity, authorized sender,
 message-size/account policies and domain mail authentication. No infrastructure
 changes are included here.
 
@@ -87,6 +86,7 @@ From `backend/`, using the project Python environment:
 
 `python -m unittest tests.test_contact tests.test_main_identity tests.test_native_push_api`
 
-Phase 2: website multipart submission, matching limits, Turnstile widget, loading
-and honest accepted/uncertain/error states. Phase 3 (separate authorization):
-synthetic Development mail, Reply-To, attachments, TLS and inbox/spam verification.
+The [website integration](../website/CONTACT.md) implements multipart submission,
+matching limits, Turnstile and honest accepted/uncertain/error states. Live
+Development mail, Reply-To, attachments, TLS and inbox/spam verification require
+separate authorization; unit tests do not establish delivery.

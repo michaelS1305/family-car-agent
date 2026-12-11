@@ -1,37 +1,22 @@
-> Current Production identity and deployment prerequisites are documented in
-> PRODUCTION_READINESS.md. Historical identity values below describe the earlier
-> integration and must not be used to configure the current Production build.
+> Component contract with historical implementation/verification sections. Phase names and old test totals below are not live deployment status. Current build/release instructions: [DEVELOPMENT](../docs/DEVELOPMENT.md) and [RELEASE](../docs/RELEASE.md).
 
-# Native Android Push A1 + A2
-
-No backend changes or live-delivery tests are part of this implementation.
+# Android Native Push
 
 ## Environment and SDK
 
-Dev uses the existing ignored `app/src/dev/google-services.json`, Google Services
-plugin 4.4.4 and Firebase Messaging 24.1.2 (non-KTX). The SDK and messaging service
-remain in the Dev source set. Runtime token access requires Firebase project
-`family-car-agent-dev`; the Google Services task matches the Dev application ID.
-Prod now has its own Messaging SDK dependency, service and platform implementation.
-Google Services reads only the ignored `app/src/prod/google-services.json`; build
-validation requires project `family-car-agent-dev`, sender `452367109329`, package
-`il.fca.companion` and App ID `1:452367109329:android:c5a668180a0a8b84bdc9f0`.
-Runtime token access and service callbacks validate the same identity and the
-existing Production backend/Supabase endpoints. These public identifiers are not
-credentials or cryptographic client attestation. Existing backend URLs
-and credentials continue to come from the existing flavor configuration.
+Google Services 4.4.4 and Firebase Messaging 24.1.2 are declared in the current
+Gradle files for both flavors. Each flavor has its own ignored Firebase client
+configuration and validates its intended app/project identity. Current Production
+uses `com.familycaragent.app`; Development uses `il.fca.companion.dev`.
+See [readiness](PRODUCTION_READINESS.md) and [ENVIRONMENTS](../docs/ENVIRONMENTS.md).
 
-Auto-init, analytics collection and notification delegation are disabled in Dev's
-manifest and in the new Prod manifest. Token retrieval is explicit after authenticated app entry. Do not enable
-Firebase auto-init or server notification payloads as a workaround for background
-restrictions. The backend protocol is data-only.
-
-Production sending on Render is not enabled by this client integration. Before
-installing/signing in for an approved end-to-end test, verify the Production
-backend isolation configuration (`prod`, package `il.fca.companion`), separate
-database, service-account file and encryption keys, and package-restricted FCM
-challenge/refresh delivery. Never test Production tokens against Render Dev.
-Local ProdDebug builds are not release-signing or store-distribution validation.
+Auto-init, analytics collection and notification delegation are disabled. Explicit
+token retrieval follows authenticated entry. Android uses data-only FCM refresh
+hints; do not substitute server notification payloads to bypass background limits.
+Production shares the server's Production Native Push cohort with iOS, behind the
+historically named `NATIVE_PUSH_IOS_PROD_*` inputs. Do not test Production tokens
+against Development or migrate registrations by rewriting their project identity.
+Debug assembly is not signed release or physical delivery verification.
 
 ## Identity and private state
 

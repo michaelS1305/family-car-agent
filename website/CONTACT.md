@@ -35,7 +35,7 @@ backend's conservative ASCII-mailbox validation.
   maximum quota window, 3601 seconds. A separate approved backend change to expose
   this header would allow the precise shorter wait across origins.
 - CORS must allow the website origin. Do not enable credentials.
-- Render Free blocks SMTP; this frontend does not resolve that hosting limitation.
+- Verify outbound SMTP support on the selected hosting plan; frontend configuration cannot establish provider/network availability.
 
 No persistent draft, account session, automatic resubmission or delivery guarantee
 is introduced. Navigation away discards this component's local draft/state.

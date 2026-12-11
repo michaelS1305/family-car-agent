@@ -1,0 +1,65 @@
+# Family Car Agent — system overview
+
+Last reviewed: 2026-12-11. Sources: the existing develop working tree, source/configuration/tests and the linked component documents. This is an implementation overview, not a live deployment inventory. Uncommitted documentation/cleanup can differ from published branches; verify Git before acting. See [README](README.md) for the product introduction and [documentation index](docs/README.md) for detailed guides.
+
+## Product and architecture
+
+Family Car Agent helps families coordinate shared vehicles, reservations, usage and maintenance through native apps and an optional AI assistant. Hebrew RTL, light/dark themes and accessibility are part of the native experience.
+
+Android and iOS authenticate through Supabase and call the FastAPI Backend. PostgreSQL holds authoritative family permissions, business state and durable request/effect evidence. The Backend invokes OpenAI for structured interpretation; validation, target resolution, proposal confirmation and execution remain server-owned. Device queues preserve vehicle events across interrupted connectivity. Native Push uses FCM, including APNs delivery for iOS.
+
+The public React/Vite website provides product information, support, guides, contact and legal documents. It is separate from the retired authenticated browser application. Contact uses the Backend with Turnstile and SMTP; it is not app authentication.
+
+## Repository map
+
+| Location | Responsibility and starting reference |
+|---|---|
+| `backend/` | Python/FastAPI APIs, business rules, workers and tests; [agent](backend/SMART_AGENT_UPGRADE.md), [Push](backend/NATIVE_PUSH.md) |
+| `android/` | Kotlin/Compose native app, Gradle flavors and tests; [Android guide](android/README.md) |
+| `ios/` | Swift/SwiftUI/UIKit app, SwiftPM dependencies, checks and signing helpers; [iOS guide](ios/README.md) |
+| `website/` | React/TypeScript/Vite public site and static verification files; [website guide](website/README.md) |
+| `supabase/` | Versioned manual migrations, verification SQL and historical snapshots; [migration index](supabase/manual_migrations/README.md) |
+| `assets/` | Shared retained artwork; [iOS resource ownership](ios/README_ASSETS.md) |
+| `tools/` | Focused operator/development helpers; [contact tooling](tools/contact/README.md) |
+| `.github/`, `codemagic.yaml` | CI, scope checks, build/sign/upload routes; [release guide](docs/RELEASE.md) |
+| `docs/` | Central development, release and environment documentation |
+
+Local environments, generated output, signing material and private working files are not source-of-truth inputs to publish. Retired tracked assets/browser files are not current build dependencies; compatibility mechanisms must still be preserved.
+
+## Environments and services
+
+Development and Production have separate runtime identities, configuration and data. A branch or Debug/Release label alone does not establish an environment. Backend inference uses explicit environment validation; Android flavors and iOS compilation/bundle/plist checks prevent accidental cross-environment fallback.
+
+Repository integrations include Supabase/PostgreSQL/Auth, OpenAI, Firebase/FCM/APNs, Apple and Google sign-in, Google Maps/geocoding, AdMob/UMP, Turnstile/SMTP, Render hosting and GitHub Actions/Codemagic builds. This list describes integrations, not verified account configuration or availability. Versions and required setting names belong in [DEVELOPMENT](docs/DEVELOPMENT.md) and [ENVIRONMENTS](docs/ENVIRONMENTS.md), not a duplicate inventory here.
+
+## Capability state in source
+
+| Capability | Implementation state and boundary |
+|---|---|
+| Accounts, families and vehicles | Implemented with authenticated family scope, onboarding legal acceptance, vehicle metadata and lifecycle controls |
+| Reservations, maintenance and usage history | Implemented; Backend owns validation, authorization and effect consistency |
+| Vehicle connection/disconnection | Native platform-specific Bluetooth and iPhone Shortcuts/CarPlay paths, durable queues, RETURN recovery/reconciliation; permissions and OS delivery require device verification |
+| AI assistant | Implemented with OpenAI, structured proposals, account-level consent, server quotas/accounting and durable recovery; runtime policy/credentials still govern admission |
+| AI consent | Implemented across Backend/DB/mobile, including revocation and provider-dispatch fencing; absent consent is not permission |
+| Native Push and reminders | Implemented; environment gates, provider configuration and device state determine delivery |
+| Native advertising | AdMob/UMP integration and server opportunities implemented; both apps' commercial compile-time gates are false in the reviewed code. Test mode still requires server policy and privacy gates |
+| Website advertising | Local mock placements implemented. Production builds force them off; no live AdSense script/request integration is implemented |
+| Privacy/retention/deletion | Legal version 2.0, consent records, chat content retention and account deletion implemented. RETURN candidate raw evidence is minimized while fingerprints remain |
+| Public store links | To be added when destinations are available and approved; current source does not establish store availability |
+
+No live flag, migration state, consent-provider setting, installed binary or deployment SHA was inspected for this overview. Do not infer live enablement from implementation. Internal proposals and unapproved commercial roadmap items are not public capability commitments.
+
+## Decisions and invariants to preserve
+
+- Server-authenticated identity and family authorization remain authoritative. Client IDs, model output and cached device state do not grant permissions.
+- Keep business actions deterministic and confirmation-gated where required; do not bypass scope/validation because the model selected a tool. [Agent contract](backend/SMART_AGENT_UPGRADE.md).
+- Preserve logical request IDs, fingerprints, context revisions, leases and durable effect evidence. Transport retry exhaustion is not proof of terminal execution. Safe Retry requires server evidence and existing limits; do not recreate bubbles/actions to recover. [Chat recovery](backend/CHAT_HISTORY_RECOVERY.md), [safe retry](backend/CHAT_SAFE_RETRY.md).
+- AI consent, onboarding legal acceptance and ad privacy are distinct decisions. Revocation is synchronized at the provider boundary; existing results/non-AI decisions remain accessible. [AI consent](backend/AI_CONSENT.md), [legal acceptance](backend/LEGAL_ACCEPTANCE.md).
+- Quotas, accounting and ad opportunities have different purposes. Preserve their idempotency and failure semantics; unknown provider outcomes cannot be treated as free or unexecuted. [OpenAI/accounting](backend/OPENAI_MIGRATION.md), [quotas](backend/AI_QUOTA_PRESENTATION.md), [ads](backend/CHAT_ADS.md).
+- Ads are ephemeral, not conversation history or AI input. Policy/load failure must not fail chat; no historical replay or implicit commercial activation.
+- Preserve original vehicle-event identity and local evidence, immutable server fingerprints and causal ordering. Do not manufacture RETURN events or rewrite timestamps to unblock a queue. [Recovery](backend/RETURN_RECOVERY.md), [reconciliation](backend/RETURN_RECONCILIATION.md), [minimization](backend/RETURN_EVIDENCE_MINIMIZATION.md).
+- Content deletion is not deletion of all operational evidence. Applied migrations, old/new worker compatibility and deletion fences require coordinated handling; no automatic replay of SQL or reset of counters. [Account deletion](ACCOUNT_DELETION.md), [release coordination](docs/RELEASE.md).
+
+## Continuing work
+
+Read [AGENTS.md](AGENTS.md), the local work record if present, and the relevant depth documents. Use [DEVELOPMENT](docs/DEVELOPMENT.md) for test levels and [RELEASE](docs/RELEASE.md) for separate build, signing, upload and deployment authorization. Keep daily progress and private operational decisions out of this public overview. Update it when architecture, capabilities or documented invariants change, with the source and review date.

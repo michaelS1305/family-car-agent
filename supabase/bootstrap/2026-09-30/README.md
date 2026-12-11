@@ -1,10 +1,11 @@
+> Historical schema snapshot, not the current application schema or an upgrade script. See the [migration index](../../manual_migrations/README.md) for later dependencies. Never apply this snapshot over an existing database. Captured metadata below describes the snapshot only.
+
 # FCA authoritative database checkpoint — 2026-09-30
 
 **FRESH, ISOLATED SUPABASE ONLY. NEVER APPLY TO EXISTING PRODUCTION.**
 
-This is the authoritative current-state starting point for a new FCA database,
-prepared from the operator's reconciled 2026-09-30 Production metadata, including
-the final `13-targeted-definitions.json`. It is not an upgrade or a cleanup.
+This is the dated starting snapshot for a reviewed new FCA database chain,
+prepared from reconciled metadata dated 2026-09-30. It is not an upgrade or a cleanup.
 **No SQL has been executed as part of preparation. Runtime clean-rebuild validation
 is still required in a separately authorized isolated Dev project.**
 
@@ -22,10 +23,9 @@ older baseline or replay those migrations after this checkpoint.** Future schema
 changes follow this boundary as separately reviewed migrations; record their
 execution per environment without inferring execution from equivalent state.
 
-Raw evidence remains ignored under `../../schema_audit/2026-09-30-production/`.
-It is operator-local metadata, not a distributed runtime dependency. The complete
-SQL and focused structural tests are tracked; evidence comparison additionally
-requires those local JSON files. The actual ACL filename is `08-privilege.json`.
+Private source metadata is not a distributed runtime dependency. The complete
+SQL and structural checks are tracked; optional evidence-comparison checks require
+the operator-owned source captures, which must remain outside public Git.
 
 ## Represented contract
 

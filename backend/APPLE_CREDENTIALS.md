@@ -1,6 +1,6 @@
-# Stage 1 — native Apple credential capture (Development only)
+# Native Apple credential capture
 
-This is **not account deletion or token revocation**. Existing native Supabase login
+Capture is separate from [revocation and deletion](APPLE_REVOCATION.md). Existing native Supabase login
 is unchanged. After its session is stored, iOS submits the short-lived authorization
 code and original nonce once, with that session's pinned bearer token, in memory.
 The task does not block onboarding. Logout cancels it; a late response never changes
@@ -26,13 +26,7 @@ No request body, provider response, exception, credential, or account identity i
 
 ## Persistence and failure behavior
 
-Apply `supabase/manual_migrations/2026111401_apple_credentials.sql` manually in
-**Supabase Development only**, after review. It is not executed at startup.
-Prerequisites: existing `auth.users`, `auth.identities`, account deletion jobs and
-backend DB role able to read Auth identity data and access the two new tables.
-Verify that role and RLS privileges locally/operationally; do not grant browser roles.
-Migration is transactional and intentionally fails if tables already exist.
-No live database has been inspected or modified by this implementation.
+Verify the environment-specific applied migration through the [migration index](../supabase/manual_migrations/README.md). Development's original capture schema and Production's consolidated schema have different initial prerequisites; do not replay either on an existing target. The Backend needs trusted access to Auth identities and credential tables; mobile/browser roles must not receive it.
 
 Two server-only tables:
 
@@ -55,28 +49,25 @@ On a DB commit acknowledgment loss, resubmitting the same code reads the committ
 attempt state; it does not repeat Apple's request. A successful replacement stores
 the new token only; no token is revoked in Stage 1.
 
-There is deliberately no cascading Auth/user FK: future revocation needs credentials
-after FCA cleanup. **The existing deletion worker does not yet revoke or purge these
-tables.** Retention/purge, manual Apple fallback and deletion integration remain Stage
-2 work. Do not present Stage 1 as a complete deletion solution or enable Production.
-Attempt rows are rate-bounded but have no scheduled pruning in this stage; retention
-must be settled together with the deletion integration (do not prune replay guards
-independently). Rolling back capture must retain keys and encrypted records.
+There is deliberately no cascading Auth/user FK: revocation needs credentials after
+FCA application cleanup. The current deletion worker integrates revocation, durable
+manual-required outcomes and final credential cleanup; see [APPLE_REVOCATION](APPLE_REVOCATION.md).
+Do not prune replay guards independently or discard keys while ciphertext depends on them.
 
-## Render Development environment variables (owner configures manually)
+## Development configuration contract
 
 | Name | Required format |
 |---|---|
-| `APPLE_CREDENTIAL_ENVIRONMENT` | Literal `dev` |
-| `APPLE_NATIVE_CLIENT_ID` | Literal `com.familycaragent.app.dev` |
+| `APPLE_CREDENTIAL_ENVIRONMENT` | `dev` for Development; Production uses its validated `prod` identity |
+| `APPLE_NATIVE_CLIENT_ID` | Matching native bundle for the chosen environment |
 | `APPLE_TEAM_ID` | Apple Team ID, 10 uppercase letters/digits |
 | `APPLE_KEY_ID` | Sign in with Apple key ID, 10 uppercase letters/digits |
 | `APPLE_PRIVATE_KEY_BASE64` | Standard Base64 of the complete `.p8` PEM bytes, including PEM newlines; P-256 EC private key |
 | `APPLE_CREDENTIAL_KEYS_JSON` | JSON object mapping key IDs to standard Base64 of independent random 32-byte AES keys; 1–4 entries |
 | `APPLE_CREDENTIAL_ACTIVE_KEY_ID` | Key ID present in that JSON; 1–32 letters/digits/underscore/hyphen |
 
-Existing `SUPABASE_URL` must equal the repository's Development project URL. No
-Production fallback. Missing/malformed config disables capture only, not login.
+Existing `SUPABASE_URL` must match the chosen trusted environment. No
+cross-environment fallback. Missing/malformed config disables capture only, not login.
 Set these in the **Render Development Backend service Environment**, not the mobile
 app, GitHub signing secrets, or Supabase client config. No Windows file path is used.
 Encode PEM bytes before pasting: do not paste literal `\\n` escapes or raw PEM in the

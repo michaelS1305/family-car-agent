@@ -1,45 +1,16 @@
-# Native Push backend P3–P7
+# Native Push Backend
 
-Disabled by default. Local tests are not evidence of real FCM delivery or
-production readiness. P2 is verified in Dev only; do not enable this in Prod
-before separate schema, privileges, credentials and client review.
+Current protocol with historical rollout records explicitly labeled below. Enable flags default off in code; live settings and delivery are not established here.
 
-## Configuration (names only)
+## Configuration
 
-- `NATIVE_PUSH_ENABLED`: opt in explicitly; otherwise no producer, worker or registration.
-- `NATIVE_PUSH_PROJECT`: `family-car-agent-dev` (shared Firebase project).
-- `NATIVE_PUSH_ENVIRONMENT`: required `dev` or `prod` when enabled.
-- `NATIVE_PUSH_ANDROID_PACKAGE`: required `il.fca.companion.dev` for `dev`,
-  or `il.fca.companion` for `prod`. Every Android send, including challenges and
-  retries, uses this server-owned value as FCM `restricted_package_name`.
-- `SUPABASE_URL`: must match the existing environment: Dev
-  `https://jouhqvbxhsvkluwkqmdg.supabase.co`, Production
-  `https://xrgijytfigcuxmdktvmd.supabase.co` (trailing slash accepted).
-- `NATIVE_PUSH_CREDENTIALS_FILE`: absolute service-account JSON path, mounted externally.
-- `NATIVE_PUSH_KEY_ID`: non-secret identifier for the encryption/key cohort.
-- `NATIVE_PUSH_ENCRYPTION_KEY`: base64 encoding of a cryptographically random 32-byte AES key.
-- `NATIVE_PUSH_FINGERPRINT_KEY`: separate, independently generated 32-byte base64 HMAC key.
+Use the names-only [environment catalog](../docs/ENVIRONMENTS.md#native-push).
+Development has its own cohort. Production Android and iOS use the shared
+Production cohort behind the historical `NATIVE_PUSH_IOS_PROD_*` names.
+Production Android package is `com.familycaragent.app`; Development is
+`il.fca.companion.dev`. Trusted configuration validates the matching Supabase,
+Firebase and platform identities. No cross-environment fallback is permitted.
 
-### Shared-project isolation rollout
-
-Before deploying this version, add the two new variables above to Render Dev
-while the old code is still running; the old version ignores them. Verify the
-existing project and Supabase URL match, then deploy after explicit approval.
-Missing or inconsistent settings fail closed with the existing sanitized
-configuration error / 503 behavior; there is no implicit fallback or automatic
-disabling of the feature. Do not deploy first and configure afterward.
-Keep the existing Dev service-account file, key cohort, installations and tokens.
-Rollback is to the prior code while retaining the added variables, not key rotation.
-
-Future Production uses `prod` and `il.fca.companion`, its own Supabase database,
-service account / secret file and independent encryption and fingerprint keys.
-Keep Production push disabled until its separate client and rollout are approved.
-This change neither enables Android Production nor changes cloud configuration.
-Do not copy active push tables between environments. No schema migration is needed.
-
-Android remains data-only. iOS Development registration and rich APNs sends are
-now supported after the reviewed iOS revocation migration described below.
-iOS Production remains rejected before provider I/O.
 Firebase App ID is not independently verifiable in the existing request protocol:
 neither an environment variable nor a client claim authenticates it. Supabase JWT
 verification, installation ownership, expiring challenge proof, generation and
@@ -149,6 +120,16 @@ Do not enclose these ingress helpers in a new hidden outer transaction.
 
 ## Dispatcher
 
+The current child pass reuses one connection instead of opening a connection for
+each idle operation. Its transaction adapter preserves commit/rollback boundaries;
+no transaction spans provider I/O or the sleep between passes. A broken or non-idle connection
+is closed without replaying its transaction; a later independent operation may
+acquire a replacement under the existing error-handling rules.
+This is not a process-wide connection pool and does not change worker frequency.
+The implementation and focused connection/idle regressions live in
+`native_push_process.py`, `native_push_worker.py` and their focused tests. Historical test totals below are snapshots.
+
+
 Composes with (does not replace) the account-deletion lifespan. One serial worker
 per process; at most one challenge and one delivery per pass, one connection at a
 time, five-second idle interval or earlier post-commit hint. Recovery updates are
@@ -220,7 +201,7 @@ transport envelope, not application data; original-event expiry is still enforce
 The separate registration challenge protocol above is unchanged: its short-lived
 one-time nonce proves token control and is not a reusable detail-access credential.
 
-Intended future client flow (not implemented or device-verified here):
+Client protocol (see native component documents; mocked tests do not prove device delivery):
 
 1. Treat a supported refresh hint only as a request to refresh, never as a
    notification body or evidence that a particular event occurred.
@@ -393,8 +374,8 @@ installation/generation-bound GET inbox adds `reservation_reminder` and
 Existing event fields are unchanged; no source ref, description or business data
 is sent over FCM. Android formats the returned date/time in Jerusalem and reuses
 the same permission/channel, account fencing, deduplication and notification path.
-Future iOS/Web clients can consume the same authorized contract; existing Web
-Push infrastructure is not changed. No Web maintenance UI existed to extend.
+The Android inbox contract is distinct from the iOS authorized rich-alert path
+described below; the retired Web client is not a current delivery target.
 
 Send and fetch both require live account, family, installation owner/generation,
 active vehicle, unchanged source ownership/date and active/uncompleted source.
@@ -425,9 +406,9 @@ can prevent a pass. No claim of indexed large-scale scheduling throughput or
 physical-device reminder reliability is made by local tests.
 
 
-## iOS Phase 2B (local implementation; not deployed)
+## iOS cancellation capability
 
-Development identity is `com.familycaragent.app.dev`, Apple team `GT43M39TLK`.
+Development identity is `com.familycaragent.app.dev`, Apple team `<configured-apple-team>`.
 The previous XTool-prefixed application is a different installed identity and
 Keychain namespace. Updating signing does not migrate its login or pending
 revocations. Do not promise session preservation across this Bundle ID change.
@@ -479,7 +460,9 @@ challenge delivery is not guaranteed by iOS: verify registration on device.
 FCM acceptance is not device-delivery proof. No payload authorizes navigation.
 Android continues to receive only its existing refresh data with package restriction.
 
-### Deployment prerequisites (owner actions, not executed)
+### Historical initial iOS rollout checklist
+
+This records the initial schema/client cutover, not current activation status. Use the migration ledger and current [release guide](../docs/RELEASE.md); do not replay applied migrations. Current Production is supported through its separate cohort.
 
 1. Review `supabase/manual_migrations/2026111201_native_push_ios_revocation.sql`
    against Dev foundation and roles. Apply on Dev only after approval, before new

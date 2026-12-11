@@ -20,9 +20,8 @@ individual read errors; service/account/environment mismatch; old-format submitt
 record restart with absent JWT and identical operation/secret; 401/500/malformed
 responses preserving records; authoritative completion followed by durable cleanup.
 
-Physical acceptance (owner, after approved merge/build): install the corrected
-Development IPA over the existing app with the same bundle/signing identity. Do not
-uninstall, log out, reset storage or initiate another deletion. Press status check;
-verify the existing operation is confirmed and cleanup finishes. Do not capture
-Authorization headers, secrets or Keychain contents. Confirm another account and
-Production remain untouched. This acceptance remains required even if CI is green.
+Physical acceptance uses an explicitly authorized disposable account and a build
+with matching bundle/signing identity. Exercise status recovery after process loss
+without resetting the operation, credentials or queue. Never capture bearer headers,
+secrets or Keychain contents. CI storage checks do not prove device entitlement or
+locked-device availability.

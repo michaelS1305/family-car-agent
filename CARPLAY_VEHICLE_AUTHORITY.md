@@ -1,5 +1,7 @@
 # MC-SEC-003: one vehicle-state authority
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 Prepared implementation; activation requires `2026092502_carplay_vehicle_authority.sql`
 and coordinated external Shortcut updates. No hosted Shortcut was changed/tested
 by this repository work. This is not iOS multi-vehicle identification.

@@ -1,4 +1,8 @@
+> Component contract with historical implementation/verification sections. Phase names and old test totals below are not live deployment status. Current build/release instructions: [DEVELOPMENT](../docs/DEVELOPMENT.md) and [RELEASE](../docs/RELEASE.md).
+
 # Durable deletion confirmation and local cleanup
+
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](../supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
 
 ## Contract
 
@@ -237,12 +241,10 @@ Owner review is required before publication, CI, live migration or deployment.
 - `ios/Sources/FamilyCarAgent/Push/NativePushService.swift`
 - `supabase/manual_migrations/2026112701_account_deletion_receipts.sql`
 
-## Final readiness
+## Current release verification
 
-Ready for owner-approved commit and PR to develop for actual Apple CI validation.
-No known unresolved local test failure. This is not Production release approval.
-Physical-device verification still needs: termination during cleanup, locked-device
-Keychain availability, daemon cancellation/timeouts/relaunch, and offline event
-isolation with another account active. The original setup incident remains unproven.
-Temporary PostgreSQL was stopped after testing. No live migration, publication,
-CI execution, signing, deployment, or other worktree modification was performed.
+Use [RELEASE](../docs/RELEASE.md) and the feature contract above. Historical local
+passes do not prove current Apple execution or deployment. When deletion behavior
+changes, verify process termination, keychain availability, daemon cancellation,
+restart and account isolation with explicitly authorized test accounts. Never
+remove durable receipts or grant cleanup success merely to unblock a release.

@@ -1,5 +1,7 @@
 # Account deletion
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 The self-only API uses verified Supabase JWT subjects, never browser-selected IDs:
 
 - `GET /api/account/deletion/preview`: `consequence` is `personal`,
@@ -23,7 +25,7 @@ reservation-family lock. DB lock waits are bounded. No provider/Auth HTTP call
 holds a DB connection or transaction. Shutdown stops claiming new work; an abrupt
 shutdown leaves a retryable durable job.
 
-Cleanup waits for active/uncertain Gemini and geocoding permits. It locks permit
+Cleanup waits for active/uncertain AI and geocoding permits. It locks permit
 rows before rechecking expiry to respect concurrent uncertainty extensions. Once
 the identity is gated, model continuations cannot mutate/finalize or admit another
 call. Chat rows need not wait for an otherwise idle processing lease to expire:

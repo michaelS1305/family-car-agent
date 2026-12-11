@@ -1,6 +1,6 @@
 # Vehicle/device creation bounds (MC-SEC-002)
 
-## Israeli license plates — local implementation, deployment pending
+## Israeli license plate contract
 
 The current `/api/vehicles` create/edit paths require 7 or 8 ASCII digits.
 ASCII spaces and `-` are accepted at the API boundary and removed; other
@@ -38,7 +38,9 @@ There is no reactivation endpoint. A direct future reactivation is still subject
 to the unique index. Reuse always creates a new vehicle_ref, never transfers
 events, reservations, maintenance, device bindings or push history.
 
-### Coordinated deployment
+### Initial coordinated schema cutover
+
+The owner reported the plate migration already applied in both environments. Do not repeat it. This checklist is retained for a fresh target or review of compatibility constraints; use the [migration index](supabase/manual_migrations/README.md).
 
 1. Re-run read-only plate preflight on the actual target database; back up before
    the approved maintenance window. Do not infer live state from local tests.
@@ -62,8 +64,8 @@ release requirements; Linux Swift checks do not establish UIKit runtime behavior
 The sections below describe the original creation-bounds foundation; its lock,
 quota and identity rules remain in force.
 
-Internal-only services; no public endpoint, native ingestion activation, Android
-or frontend integration. Clients must generate a UUID4 once per logical action
+These foundation services are called by the current API/native adapters; they are
+not a separate public API. Clients must generate a UUID4 once per logical action
 and pass `request_id` to `create_vehicle` / `register_device`. No key means a
 422 `INVALID_CREATION_REQUEST_ID`; no server-generated fallback exists.
 
@@ -193,14 +195,14 @@ After member deletion, counter > surviving rows is expected, not drift.
 **Cutover:** pause all lifecycle creation writers, apply migration, verify, deploy
 new backend/callers supplying stable UUID4 keys, then resume. Old workers must not
 create resources after backfill. Use a quiet window: table locks block writes.
-No whole-PWA downtime is intrinsically necessary while these functions remain
+No whole-application downtime is intrinsically necessary while these functions remain
 internal-only. Reruns fail closed. Failed migration rolls back completely.
 After success, do not revert to old creation writers or drop metadata/counters:
 disable creation while investigating a rollback; keep durable keys and quotas.
 
 ## Separate activation gates
 
-Existing Gemini/geocoding/CarPlay limiters have different ownership/accounting
+Existing AI/geocoding/CarPlay limiters have different ownership/accounting
 and are not reused or coupled to resource creation. Family serialization and
 finite waits bound concurrent internal work, but are not a public request-rate
 limit. Before exposing creation APIs, add appropriate ingress abuse controls.

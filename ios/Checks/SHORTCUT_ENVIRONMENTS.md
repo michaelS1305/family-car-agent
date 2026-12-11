@@ -13,16 +13,7 @@ Development = com.familycaragent.app.dev; Production = com.familycaragent.app.
 No XTL descriptor or preselected vehicle parameter appears. Action parameters are
 only AppIntentDescriptor and the action UUID (not a vehicle identifier).
 
-| Environment | Method | Action | iCloud ID |
-|---|---|---|---|
-| Development | CarPlay | TAKE | 099b74c9808f4dcba04a8578e2a469d0 |
-| Development | CarPlay | RETURN | 34aa0aaf15cb43a8b1824176231f3950 |
-| Development | Bluetooth | TAKE | 306ff496250b4e28a7702ca430e94ffe |
-| Development | Bluetooth | RETURN | 022b1a3800b243a4b576fb7deac614ab |
-| Production | CarPlay | TAKE | 90e16638d8a84f44868298cfebf95a92 |
-| Production | CarPlay | RETURN | f67ed93cb09c4dee8ed595c9d14db3db |
-| Production | Bluetooth | TAKE | e1bd388340fe49309523a570f05b12f6 |
-| Production | Bluetooth | RETURN | 6ee5f10d3f154735b2e3c7ac4430dc7b |
+The current public template links are owned by the runtime environment definitions; do not maintain a duplicate identifier inventory here.
 
 All templates ask for the vehicle at action index 0 and trigger enablement.
 CarPlay also asks about notification settings; Bluetooth asks for the selected

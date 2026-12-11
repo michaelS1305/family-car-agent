@@ -1,5 +1,7 @@
 # Shared family addresses and unambiguous joining
 
+> Schema/rollout guidance below describes initial installation and compatibility, not permission to replay SQL. Check the [migration index](../supabase/manual_migrations/README.md) and private execution ledger first. Never rerun an applied migration. Historical test totals are not current live-state evidence.
+
 Local implementation only; no live migration, deployment, commit or publication.
 
 ## Behavior and API compatibility

@@ -1,3 +1,5 @@
+> Component contract with historical implementation/verification sections. Phase names and old test totals below are not live deployment status. Current build/release instructions: [DEVELOPMENT](../docs/DEVELOPMENT.md) and [RELEASE](../docs/RELEASE.md).
+
 # Native RETURN location acquisition
 
 Local implementation only. No CI, signed app, device integration or release has been executed for this change.

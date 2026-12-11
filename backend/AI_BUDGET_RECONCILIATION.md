@@ -20,49 +20,31 @@ credentials or grants are created. The tool deliberately ignores `.env` and `DAT
 It uses `FCA_RECONCILIATION_DSN` exclusively and validates `FCA_ENVIRONMENT` with the
 existing central resolver (including any configured Push/Apple identity consistency).
 
-Read-only discovery in the owner's database console, before creating a decision:
-
-```sql
-SELECT call_id, environment, chat_request_id, state, reserved_nano,
-       settled_nano, budget_month, created_at, finished_at
-FROM public.ai_provider_calls
-WHERE environment = 'development' AND chat_request_id IN (144,145)
-ORDER BY created_at, call_id;
-```
-
-Do not assume one chat request equals one provider call. Review each exact `call_id`.
-This document does not authorize reconciliation of these two calls.
-
 ## Decision file
 
-Prepare one JSON file per call under the ignored `.venv` directory (or other secure,
-untracked location). Example template, not a verified decision:
+Use the CLI's validated decision schema in `tools/reconcile_ai_budget.py`. Prepare one
+private decision per exact provider call, not per logical chat message. Never infer
+billing from a status code, aggregate screenshot or elapsed time.
 
-```json
-{
-  "operation_id": "REPLACE-WITH-NEW-UUID",
-  "environment": "development",
-  "call_id": "REPLACE-WITH-VERIFIED-CALL-UUID",
-  "expected_reserved_nano": 180160000,
-  "amount_nano": 0,
-  "decision": "verified_no_charge",
-  "reason": "VERIFIED_PROVIDER_NO_CHARGE",
-  "operator": "owner",
-  "evidence_type": "provider_support_confirmation",
-  "evidence_ref": "REPLACE-WITH-OPAQUE-REFERENCE",
-  "evidence_sha256": "REPLACE-WITH-LOWERCASE-SHA256"
-}
-```
+| Field | Required evidence |
+|---|---|
+| `operation_id` | New UUID for the decision; preserve it for identical retries |
+| `environment`, `call_id` | Verified destination and exact provider-ledger call |
+| `expected_reserved_nano` | Exact existing reservation; no guessed/default amount |
+| `amount_nano` | Verified integer nano-USD settlement; no floating point |
+| `decision`, `reason` | Matching `verified_no_charge` / `VERIFIED_PROVIDER_NO_CHARGE` or `verified_charge` / `VERIFIED_PROVIDER_CHARGE` |
+| `operator` | Non-personal operator alias |
+| `evidence_type` | `provider_statement`, `provider_support_confirmation` or `complete_cost_reconciliation` |
+| `evidence_ref`, `evidence_sha256` | Opaque reference and lowercase SHA-256 of the private evidence file |
 
-For a positive verified amount use `verified_charge` and `VERIFIED_PROVIDER_CHARGE`.
-Amounts are integer nano-USD: one USD is 1,000,000,000 units; floats are rejected.
-Evidence types: `provider_statement`, `provider_support_confirmation`,
-`complete_cost_reconciliation`. Do not invent tokens when usage was unavailable.
+Keep both files outside version control. Do not invent token usage when unavailable.
+The default preview is read-only; execution requires the exact preview confirmation
+and separate owner authorization. A matching digest is not proof of valid billing.
 
 ## PowerShell commands (owner, after separate execution approval)
 
 ```powershell
-Set-Location C:\Projects\family-bot-agent
+# Start at the repository root.
 $env:FCA_ENVIRONMENT = 'development'
 $secureDsn = Read-Host 'Verified Development reconciliation DSN' -AsSecureString
 $env:FCA_RECONCILIATION_DSN = [System.Net.NetworkCredential]::new('', $secureDsn).Password

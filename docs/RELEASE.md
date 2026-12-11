@@ -1,0 +1,65 @@
+# Build, release and deployment
+
+Repository workflow behavior, reviewed 2026-12-11. Environment configuration and deployment status must be checked by the operator; this document does not assert that any live service or gate is enabled.
+
+## Boundaries
+
+Building an artifact, signing it, uploading it to a store and deploying a service are separate operations. Obtain authorization for the intended operation. Do not infer it from a successful CI run. Record source SHA, workflow/run, artifact ID, checksum, environment and version/build outside public operational logs when appropriate. Never include credentials, profiles or private account identifiers in documentation.
+
+## GitHub Actions
+
+| Workflow | Role |
+|---|---|
+| `backend.yml` | Scope/policy checks, Python unit discovery, aggregate `backend` gate; no DB integration service or deployment job |
+| `web.yml` | Website frozen install and tests/build, aggregate `web` gate; no Render deployment job |
+| `android.yml` | Both flavors' tests/lint/build; separately gated Production signing; `Android required` aggregate |
+| `ios.yml` | Portable checks and simulator compilation, separately gated Dev/Prod IPA, optional automatic upload; `iOS required` aggregate |
+| `ios-dev-intel-experiment.yml` | Development-only Intel alternative; real eight-test UIKit gate before signed IPA |
+| `robolectric-cache.yml` | Manual preparation of the same verified dependency cache |
+| `ios-testflight-manual.yml` | Manual upload of an existing, explicitly pinned Production IPA |
+
+The four principal workflows run on pushes/PRs for develop/main and support their defined manual inputs. Component scope controls validation and release separately. Unaffected jobs can skip only through the aggregate gate's explicit handling. Draft PR and signing conditions are defined in YAML. Required branch checks are external settings, not a promise made by a job name. See [CI internals](../.github/CI.md).
+
+## Android distribution
+
+Validation includes Dev and Prod unit tests, lint and APK compilation. Development CI may restore approved public runtime/Firebase configuration; inspect the run before treating its APK as installable against a live Development service. Fixture-only artifacts are not physical acceptance builds.
+
+Production signing requires the workflow's trusted event/ref, release scope, `FCA_PROD_SIGN_ENABLED` and signing environment inputs. It produces signed APK/AAB artifacts; it does not publish to Google Play. Verify package/environment, certificate, source SHA and artifacts. Never regenerate an upload key as a build workaround. Configuration names are cataloged in [ENVIRONMENTS.md](ENVIRONMENTS.md).
+
+## iOS build routes
+
+- Regular validation: macOS 15 / Xcode 26.3; unsigned Simulator compilation plus the listed host checks.
+- Regular signed jobs: macOS 26 / Xcode 26.6. Dev and Production have separate configuration/signing inputs.
+- Intel experiment: macOS 26 Intel / Xcode 26.6; push trigger limited to develop and its own workflow path. A reviewed activation-comment change is an existing way to request a run, not permission to modify other workflows. `native_ad_ui_tests` must succeed before IPA creation.
+- Codemagic: manual Development only, Apple Silicon M2 / Xcode 26.6, maximum duration 45 minutes. Preflight validates four signing/Firebase inputs before tests/compilation; real UIKit tests precede signing. No automatic triggers or publishing are declared in `codemagic.yaml`; verify service-side settings too.
+
+Host CPU does not determine the installed app's architecture: the signed device artifact targets iPhone ARM64. Preserve signing reports, entitlement/profile checks and UIKit xcresult/summary artifacts. Read each workflow's upload/retention settings instead of relying on old artifact URLs.
+
+## TestFlight: existing IPA, no rebuild
+
+The existing manual workflow has no source-selection inputs: its YAML pins the source run ID, artifact name and expected version/build. Before dispatch:
+
+1. Identify the intended successful Production source run and exact artifact; verify source SHA, availability and expiry.
+2. Check App Store Connect for a previous upload of that version/build, including uncertain earlier attempts.
+3. Compare the workflow's pinned source and expected version/build. If different, obtain approval for the narrowly scoped workflow edit and its normal review/promotion process. This guide does not authorize editing it or triggering a build.
+4. Confirm the final workflow is available for dispatch at the intended ref and its environment credentials are configured.
+5. Dispatch only `Manual TestFlight Upload`. It downloads the existing IPA/report, validates the report flags, IPA checksum and embedded plist, then uploads with Apple's tool. It does not rebuild or re-sign.
+6. Retain the run result. Apple accepting an upload is not completion of TestFlight processing; verify processing separately.
+
+The optional automatic upload in `ios.yml` is a different, guarded path controlled by `FCA_TESTFLIGHT_UPLOAD_ENABLED` and event/attempt conditions. Do not enable it to repair a manual upload. Build numbers are allocated by the existing scripts/workflow; do not reset counters or rename an artifact to claim a new source SHA. See [TESTFLIGHT.md](../ios/TESTFLIGHT.md).
+
+## Backend and Website deployment
+
+GitHub CI here does not deploy Render. An external auto-deploy setting could still react to a push; the operator must inspect it before promotion. Record the intended service/environment and approved SHA before deployment.
+
+Backend runs from `backend/` with dependencies from `requirements.txt`; the established service entry point is `uvicorn main:app --host 0.0.0.0 --port $PORT`. Verify the actual hosting command rather than treating this as a settings change. Match API and worker environment identities. Schema prerequisites must already be satisfied; do not rerun applied migrations.
+
+For worker-sensitive changes (recovery, retention, retry and schema cutovers), stop/drain old writers and confirm they cannot resume before starting incompatible new writers. Verify the hosting platform's actual deployment overlap behavior. A rolling deployment is not proof of safe exclusion. Keep the same database and preserve request/lease evidence; never reset pending work to force a rollout.
+
+Website output is `website/dist`. Hosting build/publish settings are external. Keep both lockfiles until the selected host command has been verified. Serve actual `ads.txt`, `app-ads.txt`, `sw.js` and assets before SPA fallback; deep application routes need the intended HTML fallback. React's not-found screen is not proof of an HTTP 404. The retirement worker needs revalidation rather than immutable caching; see [PHASE5C.md](../website/PHASE5C.md).
+
+## Acceptance and rollback
+
+Verify service health, intended environment, authentication boundaries and non-mutating reads first. Then perform only approved physical/integration scenarios. Check static file MIME/status, deep links and legal pages on the website. Do not use paid AI, live notification sends or commercial ads as an unapproved smoke test.
+
+Rollback must remain compatible with the installed schema and queued work. Do not roll back to workers that cannot enforce current retry/consent rules. Content erased by retention or evidence minimization is not restored by code rollback. Preserve financial/idempotency evidence; never undo migrations by deleting tables. Use the [migration index](../supabase/manual_migrations/README.md) and feature-specific cutover guidance.

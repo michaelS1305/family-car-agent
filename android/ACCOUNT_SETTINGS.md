@@ -39,6 +39,14 @@ prerequisites; no new credentials are introduced here.
 Chat retains its current scroll container and IME/layout handling. Initial measured
 history and accepted own sends follow the end; incoming content follows only while
 the reader remains within 48dp of the end. User scrolling away disables following.
-History prepends are distinguished from appends; there is currently no pagination
-endpoint/control. The existing non-admin Vehicles empty state already explains that
+History prepends are distinguished from appends; current chat history supports
+keyset pagination as documented in [chat recovery](../backend/CHAT_HISTORY_RECOVERY.md). The existing non-admin Vehicles empty state already explains that
 only the family manager can add cars; its permission checks remain unchanged.
+
+## AI consent settings
+
+The Smart Agent section follows Account and precedes Appearance. The consent row
+uses the existing toggle style without a duplicate textual state indicator. Tapping
+opens the consent dialog; the toggle changes only after the server confirms the decision.
+Active consent management offers revocation and the existing back action; inactive
+consent retains explicit agree/decline. See [AI_CONSENT](../backend/AI_CONSENT.md).

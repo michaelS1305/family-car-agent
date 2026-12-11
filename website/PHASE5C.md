@@ -1,3 +1,8 @@
+> Historical implementation report. The retired `web/` tracked files have now
+> been removed, including the obsolete bundled legal-copy source. Native clients
+> link to the current website legal pages. Web CI builds `website/`.
+> The compatibility worker and helper described below remain required and unchanged.
+
 # Phase 5C — legacy frontend retirement
 
 ## Verification and classification
@@ -9,11 +14,11 @@ No package workspace or Render/Docker configuration referencing web was found.
 
 A: legacy React screens/routing/CSS, API client wrappers, Workbox source/config,
 UI tests, public images and package/build files. Removed 108 tracked originals;
-web/.gitignore and web/README.md are replaced with retirement-only information.
+The remaining retirement placeholders were subsequently removed in stage 8.3.
 The generated web/dist was removed after verifying its absolute path.
 B: backend services/contracts and native apps untouched. The legal document source
-web/src/legal/legalDocuments.ts is retained because Android LegalCopy.kt explicitly
-names it as its source. Existing shared branding outside web remains untouched.
+The obsolete web legal copy was subsequently removed; current legal resources
+are maintained in website and native resources with version checks. Existing shared branding outside web remains untouched.
 C: Render's actual deployed version/headers, origin and cache contents are not
 verified. Unknown registrations/caches are preserved. Ignored local dependencies
 and .env.local remain, without reading credentials. iOS AUTHENTICATION.md's old

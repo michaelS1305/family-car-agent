@@ -1,6 +1,6 @@
 # iOS Production runtime and Apple readiness
 
-Local preparation only. No live configuration, signing, migration, deletion, revocation or deployment was performed.
+Current implementation requirements and historical cutover notes. Live configuration, signing and deployment are not verified by this document. See [RELEASE](../docs/RELEASE.md) and the [migration index](../supabase/manual_migrations/README.md).
 
 ## Runtime and Release
 
@@ -18,12 +18,12 @@ of an actual signed Xcode build; run the existing production wrapper verificatio
 | --- | --- |
 | APPLE_CREDENTIAL_ENVIRONMENT | `prod` |
 | APPLE_NATIVE_CLIENT_ID | `com.familycaragent.app` |
-| APPLE_TEAM_ID | `GT43M39TLK` |
+| APPLE_TEAM_ID | Owner-verified team matching the existing app/profile validators |
 | APPLE_KEY_ID | Owner-verified 10-character Apple Sign in with Apple key ID |
 | APPLE_PRIVATE_KEY_BASE64 | Base64 of the matching P-256 PEM private key, secret only |
 | APPLE_CREDENTIAL_ACTIVE_KEY_ID | Existing identifier in the configured keyring |
 | APPLE_CREDENTIAL_KEYS_JSON | JSON mapping 1–4 key identifiers to distinct base64 32-byte keys |
-| SUPABASE_URL | `https://xrgijytfigcuxmdktvmd.supabase.co` |
+| SUPABASE_URL | Intended Production project URL, validated against the source configuration |
 | SUPABASE_SERVICE_ROLE_KEY | Matching Production secret for existing Auth deletion |
 | DATABASE_URL | Matching Production database, existing backend connection convention |
 
@@ -41,10 +41,10 @@ unrelated web Services ID. Existing Supabase JWT verification requires ES256; co
 signing configuration separately. Google authentication/callback configuration is unchanged.
 Canonical website/legal availability and privacy declarations still require release verification.
 
-## Migration and exact preconditions
+## Historical initial migration preconditions
 
 Use `supabase/manual_migrations/2026111801_apple_production_credentials_revocation.sql`
-only after separate approval. It is transactional and deliberately not repeatable. It expects
+only for a verified fresh target after separate approval. Never rerun it where applied. It is transactional and deliberately not repeatable. It expects
 the four-column deletion foundation, all NOT NULL, with exactly the five named constraints
 and definitions from `2026091603_account_deletion_jobs.sql`, phase default `draining`,
 timestamp defaults `clock_timestamp()`. Owner confirmed names/types/phases, but live default,
@@ -88,37 +88,6 @@ account-deletion status is not proof that Apple revocation succeeded. Manual res
 the existing explicit administrative procedure and arranged user instructions; no automatic
 manual approval or new recovery guarantee was introduced.
 
-## Local validation
+## Validation
 
-`backend/tests/run_apple_offline.py` blocks provider/database I/O. DB workflow tests are skipped
-without a disposable database; their presence is not a claim that concurrency tests ran.
-`backend/tests/check_apple_production_migration.py` uses an already present postgres:17 image,
-network disabled, no ports, synthetic data and a disposable tmpfs; tests exact SQL, preservation,
-identity constraints, RLS/ACL and rollback on schema drift, then removes its own container.
-`ios/Checks/run-native-push-checks.sh` compiles Dev/Prod composition checks on Linux Swift and
-tests wrapper metadata rules. macOS signing/real generated metadata and physical iPhone E2E
-remain outstanding. Native Push architecture and Android source are unchanged by this task.
-
-Validation in this local run: Apple/deletion 167 discovered, 69 passed, 98 database-dependent
-skipped; Native Push 146 discovered, 66 passed, 80 database-dependent skipped. iOS Python
-checks: 9 + 4 + 5 passed; Swift lifecycle/registration and both environment/composition checks
-passed. Production Swift parsing, Python syntax, exact migration/verification SQL and
-`git diff --check` passed. The signing-preflight negative fixture prints an unavailable-macOS/
-OpenSSL failure as expected; it is not a completed signing operation.
-
-## Files changed by this task (excluding pre-existing local changes)
-
-- `Sources/FamilyCarAgent/Auth/SessionComposition.swift` (new)
-- `Sources/FamilyCarAgent/OfflineEvents/VehicleSessionRuntime.swift`
-- `Sources/FamilyCarAgent/OfflineEvents/VehicleAppIntents.swift`
-- `Sources/FamilyCarAgent/Vehicles/VehicleConnectionSetupView.swift`
-- `Checks/SessionCompositionChecks.swift` (new), `Checks/run-native-push-checks.sh`
-- `Checks/app-intents-poc.py`, `Checks/test-production-push.py`
-- `backend/apple_credentials_security.py`, `backend/apple_revocation.py`
-- `backend/tests/test_apple_credentials.py`, `backend/tests/test_apple_revocation.py`
-- `backend/tests/test_apple_production.py`, `backend/tests/run_apple_offline.py` (new)
-- `backend/tests/check_apple_production_migration.py` (new)
-- Both `supabase/manual_migrations/2026111801_apple_production_credentials_revocation*.sql` files (new)
-- This runbook (new).
-
-iOS paths above are relative to `ios/`; backend and migration paths are relative to repository root.
+Use the offline Apple suite and existing iOS Apple/session checks described in [DEVELOPMENT](../docs/DEVELOPMENT.md). Mock revocation does not establish provider configuration. Real credential capture, account deletion and Apple revocation need explicit authorization and a dedicated test account; they are not harmless smoke tests.

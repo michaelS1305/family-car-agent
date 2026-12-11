@@ -1,7 +1,7 @@
 # Explicit safe retry
 
-Apply `supabase/manual_migrations/2026120701_chat_safe_retry.sql` manually before
-deploying this Backend. No existing request is backfilled. Deploy Backend before
+Verify `supabase/manual_migrations/2026120701_chat_safe_retry.sql` is already applied before
+deploying this Backend; do not rerun it. No existing request is backfilled. Deploy Backend before
 mobile clients. Mixed old/new Backend workers must be drained: old workers cannot
 enforce the saved context revision of an accepted safe retry. Do not roll back to
 old workers while accepted safe retries can still be processed; drain/resolve them
@@ -11,7 +11,7 @@ Only an `AgentInputLimit` raised before provider/dispatch can create evidence.
 The failed transition and evidence write share a transaction and lease fence.
 Eligibility also requires no provider record, permit, action or proposal, unchanged
 context revision, retained content, fewer than three attempts and an unexpired
-original one-hour window. Legacy failures, including request 193, remain ineligible.
+original one-hour window. Legacy failures remain ineligible.
 
 ## API
 
