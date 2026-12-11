@@ -88,13 +88,34 @@ class Supervisor:
 
 
 class ChildConnections:
-    """Created only in the fresh child; no global application pool/import."""
+    """One lazy connection per child pass, with independent transactions."""
+    def __init__(self):
+        self._conn = None
+
+    def close(self):
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()
+
     @contextmanager
     def connection(self):
         import psycopg
-        with psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=3,
-                             options='-c statement_timeout=3000 -c lock_timeout=1000') as conn:
-            yield conn
+        from psycopg.pq import TransactionStatus
+        if self._conn is None:
+            # Reuse must not introduce named statement state across transactions
+            # on a transaction-mode shared pooler.
+            self._conn = psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=3, prepare_threshold=None,
+                options='-c statement_timeout=3000 -c lock_timeout=1000')
+        conn = self._conn
+        try:
+            # Commit/rollback at the original boundary, never around provider I/O.
+            with conn.transaction():
+                yield conn
+        finally:
+            # Never replay a failed transaction. A later independent operation may
+            # acquire a replacement, as it could before connection reuse.
+            if conn.closed or conn.broken or conn.info.transaction_status != TransactionStatus.IDLE:
+                self.close()
 
 
 def child_pass(platform="android"):
@@ -105,7 +126,7 @@ def child_pass(platform="android"):
     from native_push_fcm import Fcm
     from native_push_worker import run_once
     from native_push_cleanup import cleanup
-    provider = None
+    provider = pool = None
     try:
         config = Config.load(platform)
         provider = Fcm(config)
@@ -117,8 +138,12 @@ def child_pass(platform="android"):
         # Never serialize child exception/connection/provider content to parent.
         return 1
     finally:
-        if provider is not None:
-            provider.close()
+        try:
+            if pool is not None:
+                pool.close()
+        finally:
+            if provider is not None:
+                provider.close()
 
 
 if __name__ == '__main__':
