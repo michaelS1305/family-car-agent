@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
+import ai_consent
 import chat_safe_retry as retry
 from chat_recovery import digest, PROTOCOL
 
@@ -48,7 +49,14 @@ class SafeRetryPostgresTests(unittest.TestCase):
             CREATE TABLE chat_action_proposals(origin_request_id bigint);
             CREATE TABLE ai_provider_calls(chat_request_id bigint,environment text,user_id int,state text,quota_day date,quota_month date);
             CREATE TABLE ai_call_permits(chat_request_id bigint,attempt_token uuid,expires_at timestamptz);''')
+        for role in ('anon','authenticated','service_role'):
+            if not cls.conn.execute('SELECT 1 FROM pg_roles WHERE rolname=%s',(role,)).fetchone():
+                cls.conn.execute('CREATE ROLE '+role+(' BYPASSRLS' if role=='service_role' else ''))
+        cls.conn.execute('''CREATE SCHEMA auth; CREATE TABLE auth.users(id uuid PRIMARY KEY);
+            CREATE TABLE users(id int PRIMARY KEY,auth_user_id uuid REFERENCES auth.users);
+            CREATE TABLE account_deletion_jobs(auth_user_id uuid PRIMARY KEY);''')
         root=Path(__file__).parents[2]
+        cls.conn.execute((root/'supabase/manual_migrations/2026120901_ai_consent.sql').read_text())
         baseline=(root/'supabase/schema_baseline/current_schema.sql').read_text()
         cls.conn.execute(next(x for x in baseline.splitlines() if 'ADD CONSTRAINT "chat_requests_state_check"' in x))
         recovery=(root/'supabase/manual_migrations/2026120501_chat_history_recovery.sql').read_text()
@@ -68,17 +76,24 @@ class SafeRetryPostgresTests(unittest.TestCase):
             def connection(self):
                 with psycopg.connect(cls.dsn) as conn:yield conn
         cls.pool=Pool()
-        class ChatError(Exception):
-            def __init__(self,status,code,message,*args):self.code=code
-        cls.stub=types.ModuleType('chat_service');cls.stub.ChatError=ChatError
         from tests.test_chat_service import load_chat_service
-        cls.stub._active_attempts=load_chat_service()._active_attempts
+        service=load_chat_service()
+        cls.stub=types.ModuleType('chat_service')
+        cls.stub.ChatError=service.ChatError
+        cls.stub._active_attempts=service._active_attempts
+        cls.stub._consent_required=service._consent_required
 
     @classmethod
     def tearDownClass(cls):cls.conn.close()
 
     def setUp(self):
         self.conn.execute('TRUNCATE chat_requests,chat_context,chat_tool_actions,chat_action_proposals,ai_provider_calls,ai_call_permits,ad_user_state RESTART IDENTITY')
+        self.conn.execute('TRUNCATE auth.users,users,account_deletion_jobs CASCADE')
+        self.auth=uuid4()
+        self.conn.execute('INSERT INTO auth.users VALUES(%s)',(self.auth,))
+        self.conn.execute('INSERT INTO users VALUES(1,%s)',(self.auth,))
+        ai_consent.change(self.pool,self.auth,SimpleNamespace(state='granted',notice_version=ai_consent.VERSION,
+            expected_revision=0,operation_id=uuid4()))
         self.user=SimpleNamespace(user_id=1,family_id=2)
         self.key=uuid4()
         self.conn.execute('INSERT INTO chat_context VALUES(1,2,7)')
@@ -92,6 +107,16 @@ class SafeRetryPostgresTests(unittest.TestCase):
         with self.pool.connection() as conn:
             conn.execute('SELECT pg_advisory_xact_lock(%s,%s)',(1178686275,1))
             return retry.claim(conn,self.user,self.key,text,attempt,uuid4(),PROTOCOL)
+
+    def test_revoked_consent_blocks_retry_without_consumption(self):
+        self.grant()
+        ai_consent.change(self.pool,self.auth,SimpleNamespace(state='revoked',notice_version=ai_consent.VERSION,
+            expected_revision=1,operation_id=uuid4()))
+        with self.assertRaises(self.stub.ChatError) as error:self.claim()
+        self.assertEqual(error.exception.code,'AI_CONSENT_REQUIRED')
+        self.assertEqual(self.conn.execute('SELECT status,processing_attempts,ad_counted FROM chat_requests WHERE id=%s',
+            (self.rid,)).fetchone(),('failed',1,False))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],0)
 
     def test_legacy_and_constraints(self):
         self.assertIsNone(retry.offer(self.conn,self.user,self.rid))

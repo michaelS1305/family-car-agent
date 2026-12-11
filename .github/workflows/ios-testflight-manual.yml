@@ -17,9 +17,9 @@ jobs:
       - name: Download existing signed IPA
         uses: actions/download-artifact@v4
         with:
-          run-id: 47556764713
+          run-id: 48413018273
           github-token: ${{ github.token }}
-          name: ios-production-ipa-95f32d1772a4154df358484351f5fa0fb58f0c07
+          name: ios-production-ipa-8a30d67a271fd8e222347da6a62bbc10da303f3c
           path: ${{ runner.temp }}/testflight-input
 
       - name: Upload existing IPA to App Store Connect
@@ -63,7 +63,7 @@ jobs:
 
           assert info["CFBundleIdentifier"] == "com.familycaragent.app"
           assert info["FCAEnvironment"] == "production"
-          assert info["CFBundleVersion"] == "1000.2.42"
+          assert info["CFBundleVersion"] == "1000.2.75"
           assert info["CFBundleShortVersionString"] == "1.0.0"
 
           key_id = os.environ["FCA_ASC_KEY_ID"]
