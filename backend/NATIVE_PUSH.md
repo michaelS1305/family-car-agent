@@ -180,6 +180,17 @@ manifest was found. Local subprocess tests are not Render verification. No new
 service/dependency is required. Render sleep/restart can
 exhaust the source TTL; wakeups do not wake a sleeping Render service.
 
+Each child pass lazily opens one DB connection and reuses it across independent
+transactions. It closes the connection before exiting; no connection is shared
+between processes or retained between passes. Provider calls remain outside
+transactions. SQL failures roll back the current transaction; broken connections
+are discarded without replaying the failed operation. A subsequent independent
+operation may reconnect. Idle passes with reminders enabled use one connection
+instead of five, with the same 24 explicit SQL commands and five transactions.
+Polling, leases, retry timing, hard deadlines and cleanup order are unchanged.
+Automatic named prepared statements are disabled only on this short-lived
+connection, avoiding new cross-transaction statement state on shared poolers.
+
 PostgreSQL `FOR UPDATE SKIP LOCKED` claims and UUID leases coordinate processes.
 Leases last 30 seconds. Membership, live auth/deletion state, actor exclusion,
 installation status/generation, project and expiry are checked immediately before

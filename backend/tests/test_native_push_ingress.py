@@ -11,6 +11,7 @@ import carplay_adapter
 import native_push_outbox as outbox
 import vehicle_bindings
 from tests import test_device_bindings as fixtures
+from tests import test_vehicle_lifecycle as lifecycle_fixtures
 
 
 @unittest.skipUnless((os.getenv('AI_TEST_DATABASE_URL') or os.getenv('GEMINI_TEST_DATABASE_URL')),'Requires disposable PostgreSQL')
@@ -21,6 +22,7 @@ class IngressTests(unittest.TestCase):
     person=fixtures.BindingPostgresTests.person
     call=fixtures.BindingPostgresTests.call
     vehicle=fixtures.BindingPostgresTests.vehicle
+    payload=lifecycle_fixtures.LifecyclePostgresTests.payload
     device=fixtures.BindingPostgresTests.device
     event=fixtures.BindingPostgresTests.event
     bind=fixtures.BindingPostgresTests.bind

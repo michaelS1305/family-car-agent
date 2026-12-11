@@ -6,10 +6,75 @@ import tempfile
 from pathlib import Path
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from native_push_process import Supervisor, child_pass
+from native_push_process import ChildConnections, Supervisor, child_pass
 from native_push_cleanup import batch_size
+
+
+class ConnectionTests(unittest.TestCase):
+    def connection(self):
+        from psycopg.pq import TransactionStatus
+        conn = MagicMock(closed=False, broken=False)
+        conn.info.transaction_status = TransactionStatus.IDLE
+        return conn
+
+    def test_lazy_connection_reused_with_separate_transactions_and_closed_once(self):
+        conn = self.connection()
+        with patch.dict(os.environ, {'DATABASE_URL': 'synthetic'}), \
+                patch('psycopg.connect', return_value=conn) as connect:
+            pool = ChildConnections()
+            connect.assert_not_called()
+            for _ in range(5):
+                with pool.connection() as borrowed:
+                    self.assertIs(borrowed, conn)
+            connect.assert_called_once_with('synthetic', connect_timeout=3, prepare_threshold=None,
+                options='-c statement_timeout=3000 -c lock_timeout=1000')
+            self.assertEqual(conn.transaction.call_count, 5)
+            conn.close.assert_not_called()
+            pool.close(); pool.close()
+            conn.close.assert_called_once_with()
+
+    def test_connection_failure_is_not_retried_inside_operation(self):
+        import psycopg
+        conn = self.connection()
+        with patch.dict(os.environ, {'DATABASE_URL': 'synthetic'}), \
+                patch('psycopg.connect', side_effect=[psycopg.OperationalError('synthetic'), conn]) as connect:
+            pool = ChildConnections()
+            with self.assertRaises(psycopg.OperationalError), pool.connection():
+                self.fail('Connection failure must propagate')
+            self.assertEqual(connect.call_count, 1)
+            with pool.connection(): pass
+            self.assertEqual(connect.call_count, 2)
+            pool.close()
+
+    def test_broken_connection_discarded_without_replaying_failed_transaction(self):
+        import psycopg
+        first, second = self.connection(), self.connection()
+        with patch.dict(os.environ, {'DATABASE_URL': 'synthetic'}), \
+                patch('psycopg.connect', side_effect=[first, second]) as connect:
+            pool = ChildConnections()
+            with self.assertRaises(psycopg.OperationalError):
+                with pool.connection():
+                    first.broken = True
+                    raise psycopg.OperationalError('synthetic')
+            self.assertEqual(connect.call_count, 1)
+            first.close.assert_called_once_with()
+            with pool.connection() as conn: self.assertIs(conn, second)
+            pool.close()
+
+    def test_pass_releases_both_resources_on_success_or_failure(self):
+        for stage in ('success', 'worker', 'cleanup'):
+            with self.subTest(stage=stage), patch('native_push_outbox.enabled', return_value=True), \
+                    patch('native_push_security.Config.load'), patch('native_push_fcm.Fcm') as provider, \
+                    patch('native_push_process.ChildConnections') as connections, \
+                    patch('native_push_worker.run_once') as run, patch('native_push_cleanup.cleanup') as cleanup:
+                if stage == 'worker': run.side_effect = RuntimeError('synthetic')
+                if stage == 'cleanup': cleanup.side_effect = RuntimeError('synthetic')
+                self.assertEqual(child_pass(), 0 if stage == 'success' else 1)
+                connections.return_value.close.assert_called_once_with()
+                provider.return_value.close.assert_called_once_with()
+                if stage == 'worker': cleanup.assert_not_called()
 
 
 class ProcessTests(unittest.TestCase):
