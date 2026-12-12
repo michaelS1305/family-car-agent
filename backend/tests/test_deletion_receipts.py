@@ -178,3 +178,40 @@ class ReceiptPostgresTests(unittest.TestCase):
         with self.assertRaises(receipts.Rejected): receipts.initiate(self.pool,str(uuid4()),self.op,self.secret)
         self.query('INSERT INTO account_deletion_jobs(auth_user_id) VALUES(%s)',(self.owner,))
         with self.assertRaises(receipts.Rejected): self.start()
+
+    def seed_expired_receipts(self, count):
+        self.query("""INSERT INTO account_deletion_receipts
+            (operation_id,credential_digest,state,created_at,completed_at,expires_at)
+            SELECT gen_random_uuid(),decode(repeat('00',32),'hex'),'completed',
+              now()-interval '182 days',now()-interval '181 days',now()-interval '1 day'
+            FROM generate_series(1,%s)""", (count,))
+
+    def test_cleanup_full_batches_then_drained_preserves_pending(self):
+        self.start()
+        self.seed_expired_receipts(205)
+        for drained, remaining in ((False,105),(False,5),(True,0)):
+            self.assertIs(receipts.expire(self.pool), drained)
+            self.assertEqual(self.query("SELECT count(*) FROM account_deletion_receipts WHERE state='completed'"),[(remaining,)])
+        self.assertEqual(receipts.lookup(self.pool,self.op,self.secret)['status'],'pending')
+
+    def test_concurrent_cleanup_and_locked_row_retry(self):
+        self.seed_expired_receipts(205)
+        with self.pool.connection() as conn:
+            locked=conn.execute('SELECT operation_id FROM account_deletion_receipts ORDER BY operation_id LIMIT 1 FOR UPDATE').fetchone()[0]
+            with ThreadPoolExecutor(2) as workers:
+                results=list(workers.map(lambda _:receipts.expire(self.pool),range(2)))
+            self.assertEqual(results,[False,False])
+            self.assertTrue(receipts.expire(self.pool))
+            self.assertEqual(self.query('SELECT operation_id FROM account_deletion_receipts'),[(locked,)])
+        # A skipped locked row remains eligible after release; it is not lost.
+        self.assertTrue(receipts.expire(self.pool))
+        self.assertEqual(self.query('SELECT count(*) FROM account_deletion_receipts'),[(0,)])
+
+    def test_cleanup_transaction_failure_rolls_back_and_can_retry(self):
+        self.seed_expired_receipts(3)
+        self.query("CREATE FUNCTION fail_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$; CREATE TRIGGER fail_cleanup BEFORE DELETE ON account_deletion_receipts FOR EACH ROW EXECUTE FUNCTION fail_cleanup()")
+        with self.assertRaises(Exception):receipts.expire(self.pool)
+        self.assertEqual(self.query('SELECT count(*) FROM account_deletion_receipts'),[(3,)])
+        self.query('DROP TRIGGER fail_cleanup ON account_deletion_receipts')
+        self.assertTrue(receipts.expire(self.pool))
+        self.assertEqual(self.query('SELECT count(*) FROM account_deletion_receipts'),[(0,)])

@@ -108,8 +108,10 @@ def finalize(conn, job):
 
 
 def expire(pool):
+    """Return whether the committed batch drained (full batches stay due)."""
     with pool.connection() as conn:
-        conn.execute("""DELETE FROM account_deletion_receipts WHERE operation_id IN
+        removed = conn.execute("""DELETE FROM account_deletion_receipts WHERE operation_id IN
           (SELECT operation_id FROM account_deletion_receipts
            WHERE state='completed' AND expires_at<=clock_timestamp()
-           ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)""")
+           ORDER BY expires_at LIMIT 100 FOR UPDATE SKIP LOCKED)""").rowcount
+    return removed < 100

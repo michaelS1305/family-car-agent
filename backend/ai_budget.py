@@ -15,15 +15,17 @@ class BudgetUnavailable(Exception):
 
 
 def maintain(pool):
-    """Reuse the existing maintenance loop; independent of inference admission."""
+    """True only after a committed, drained batch; otherwise retry next pass."""
     try:
         with pool.connection() as conn:
             with conn.transaction():
                 conn.execute("SET LOCAL lock_timeout='1s'")
                 conn.execute("SET LOCAL statement_timeout='5s'")
-                cleanup(conn)
+                drained = cleanup(conn)
+        return drained
     except Exception:
         logger.warning('operation=ai_retention outcome=retry reason=MAINTENANCE_UNAVAILABLE')
+        return False
 
 
 def reservation(kwargs):
@@ -115,22 +117,23 @@ def cleanup(conn):
     """Bounded retention. Unknown obligations never expire or release automatically."""
     # After quota expiry and terminal chat state, financial history no longer
     # needs account/request/attempt linkage. Open recovery keeps its linkage.
-    conn.execute('''UPDATE ai_provider_calls SET user_id=NULL,chat_request_id=NULL,attempt_token=NULL
+    unlinked = conn.execute('''UPDATE ai_provider_calls SET user_id=NULL,chat_request_id=NULL,attempt_token=NULL
         WHERE call_id IN (SELECT c.call_id FROM ai_provider_calls c
           LEFT JOIN chat_requests r ON r.id=c.chat_request_id
           WHERE c.quota_month < date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date
           AND (r.id IS NULL OR r.status IN ('completed','failed'))
           AND (c.user_id IS NOT NULL OR c.chat_request_id IS NOT NULL OR c.attempt_token IS NOT NULL)
-          ORDER BY c.created_at LIMIT 100)''')
-    conn.execute('''DELETE FROM ai_provider_calls WHERE call_id IN (
+          ORDER BY c.created_at LIMIT 100)''').rowcount
+    calls = conn.execute('''DELETE FROM ai_provider_calls WHERE call_id IN (
         SELECT call_id FROM ai_provider_calls WHERE state IN ('settled','cancelled')
         AND finished_at < clock_timestamp()-INTERVAL '12 months' ORDER BY finished_at LIMIT 100)
-        AND state IN ('settled','cancelled')''')
-    conn.execute('''DELETE FROM ai_budget_periods p WHERE (environment,month) IN (
+        AND state IN ('settled','cancelled')''').rowcount
+    periods = conn.execute('''DELETE FROM ai_budget_periods p WHERE (environment,month) IN (
         SELECT environment,month FROM ai_budget_periods p2
         WHERE month < (clock_timestamp() AT TIME ZONE 'UTC')::date-INTERVAL '12 months'
         AND NOT EXISTS(SELECT 1 FROM ai_provider_calls c WHERE c.environment=p2.environment AND c.budget_month=p2.month)
-        ORDER BY month LIMIT 100)''')
+        ORDER BY month LIMIT 100)''').rowcount
+    return max(unlinked, calls, periods) < 100
 
 
 def quota_usage(conn, environment, user, day, month):

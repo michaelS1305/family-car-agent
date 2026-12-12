@@ -77,7 +77,13 @@ are cleared. Confirmed account deletion clears FK references immediately; moneta
 history and outstanding amounts remain. Terminal financial rows expire after 12
 months; unresolved obligations are retained. Cleanup is bounded to 100 rows per
 operation, runs during admission and independently in the existing maintenance
-loop, and uses separate short DB timeouts there. No new worker service is added.
+loop, and uses separate short DB timeouts there. Independent maintenance runs at
+startup and approximately 300 seconds after a committed, non-full batch. A full
+batch in any cleanup operation, or a failure, stays due on the next normal
+five-second maintenance pass. Deadlines use process-local monotonic time and
+reset at restart; no transaction is held while waiting. Concurrent workers retain
+the existing SQL/transaction semantics. Admission-time cleanup, quota enforcement,
+reservations and settlement are unchanged. No new worker service is added.
 
 ## Cutover and rollback
 

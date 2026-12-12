@@ -13,6 +13,7 @@ from uuid import uuid4
 import native_push_diagnostics as d
 from native_push_fcm import Fcm, Result
 from native_push_process import Supervisor
+from tests.native_push_process_support import command, one_pass
 from native_push_worker import challenge_pass
 
 ENV = {'NATIVE_PUSH_ENVIRONMENT': 'prod'}
@@ -56,7 +57,7 @@ class ProductionDiagnosticsTests(unittest.TestCase):
                 "print('PRIVATE_STDOUT'); import sys; print('PRIVATE_STDERR',file=sys.stderr); "
                 f"d._publish({self.event()!r}); d._publish({self.event()!r})")
         with patch.dict(os.environ, ENV), self.assertLogs('native_push_diagnostics') as logs:
-            result = asyncio.run(Supervisor([sys.executable, '-B', '-c', code], seconds=5).run(asyncio.Event()))
+            result = asyncio.run(one_pass(code + '; return 0'))
         self.assertEqual(result, 'complete')
         self.assertEqual(len(logs.output), 3)
         self.assertNotIn('PRIVATE', str(logs.output))
@@ -183,19 +184,16 @@ class PassDiagnosticsTests(unittest.TestCase):
     def test_completion_shutdown_deadline_and_failure_preserve_outcomes(self):
         async def check(code, stop_requested, expected, reason):
             stop = asyncio.Event()
-            child = Mock(returncode=code)
-            def spawn(*args, **kwargs):
+            body = 'import time; time.sleep(60); return 0' if stop_requested or code == 124 else f'return {code}'
+            supervisor = Supervisor(command(body), seconds=.5 if code == 124 else 5)
+            with patch.object(d.Channel, 'summary') as summary:
+                task = asyncio.create_task(supervisor.run(stop))
                 if stop_requested:
+                    await asyncio.sleep(.1)
                     stop.set()
-                return child
-            child.poll.return_value = None if stop_requested else code
-            supervisor = Supervisor()
-            async def close():
-                supervisor.child = None
-            with patch('native_push_process.subprocess.Popen', side_effect=spawn), patch.object(supervisor, 'close', side_effect=close):
-                with patch.object(d.Channel, 'summary') as summary:
-                    self.assertEqual(await supervisor.run(stop), expected)
-                    summary.assert_called_once_with(reason)
+                self.assertEqual(await task, expected)
+                summary.assert_called_once_with(reason)
+            await supervisor.close()
         with patch.dict(os.environ, ENV, clear=True):
             for values in [(0, False, 'complete', 'completed'), (1, False, 'failed', 'child_failed'),
                            (124, False, 'uncertain', 'deadline'), (0, True, 'uncertain', 'shutdown')]:

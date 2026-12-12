@@ -1,5 +1,6 @@
 """Self-only deletion endpoints and a restart-safe, bounded recovery loop."""
 import asyncio
+import time
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -139,16 +140,27 @@ async def confirm(request: Request, identity: AuthenticatedSupabaseUser = Depend
         return private_error(503)
 
 
-async def _recover(stop):
+async def _recover(stop, *, clock=time.monotonic):
+    # Process-local deadlines: restart runs both jobs immediately. Only a
+    # committed, drained batch earns the idle interval; errors/full batches
+    # remain due on the next normal pass, without an unbounded drain loop.
+    receipts_due = budget_due = float('-inf')
     while not stop.is_set():
         try:
             await asyncio.to_thread(deletion.run_due, pool, stop.is_set)
-            await asyncio.to_thread(receipts.expire, pool)
         except Exception:
             deletion._log('worker_retry')
+        if clock() >= receipts_due:
+            try:
+                if await asyncio.to_thread(receipts.expire, pool):
+                    receipts_due = clock() + 60
+            except Exception:
+                deletion._log('worker_retry')
         # Independent bounded financial retention; never changes deletion decisions.
         from ai_budget import maintain
-        await asyncio.to_thread(maintain, pool)
+        if clock() >= budget_due:
+            if await asyncio.to_thread(maintain, pool):
+                budget_due = clock() + 300
         from chat_recovery import maintain as maintain_chat
         await asyncio.to_thread(maintain_chat, pool)
         try:

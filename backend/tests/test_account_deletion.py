@@ -165,6 +165,10 @@ class AccountDeletionPostgresTests(unittest.TestCase):
         apply(self.query, self.schema)
         migration = (Path(__file__).resolve().parents[2] / 'supabase/manual_migrations/2026112601_join_location_verification.sql').read_text()
         self.query(migration.replace('public.', self.schema + '.').replace('BEGIN;', '').replace('COMMIT;', ''))
+        # Current consent schema in this test's isolated namespace; no implicit
+        # consent for fixture users. The connection adapter maps auth.users.
+        consent = (Path(__file__).resolve().parents[2] / 'supabase/manual_migrations/2026120901_ai_consent.sql').read_text(encoding='utf-8')
+        self.query(consent.replace('public.', self.schema + '.').replace('BEGIN;', '').replace('COMMIT;', ''))
         self.creator = self.person()
         self.family = self.query("INSERT INTO families(name,family_code,created_by_user_id) VALUES('family','abc123',%s) RETURNING id", (self.creator[1],))[0][0]
         self.query('UPDATE users SET family_id=%s WHERE id=%s', (self.family, self.creator[1]))
@@ -480,6 +484,12 @@ class AccountDeletionPostgresTests(unittest.TestCase):
 
     def test_gemini_finish_can_release_while_gated_and_no_new_admission(self):
         import ai_capacity
+        import ai_consent
+        from types import SimpleNamespace
+        # This scenario starts with an eligible admission before deletion.
+        ai_consent.change(self.pool, self.creator[0], SimpleNamespace(
+            state='granted', notice_version=ai_consent.VERSION,
+            expected_revision=0, operation_id=uuid4()))
         for target in ('reserve','cleanup'):
             guard=patch.object(ai_capacity.ai_budget,target);guard.start();self.addCleanup(guard.stop)
         rid = self.request(self.creator[1])

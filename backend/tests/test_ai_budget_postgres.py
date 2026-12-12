@@ -333,3 +333,47 @@ class BudgetPostgresTests(unittest.TestCase):
         self.conn.execute("UPDATE ai_provider_calls SET finished_at=now()-INTERVAL '12 months'-INTERVAL '1 day'")
         with self.conn.transaction():ai_budget.cleanup(self.conn)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],0)
+
+    def seed_retention_backlog(self, count):
+        call,token,rid=self.admit()
+        ai_budget.finish(self.pool,call,not_sent=True)
+        ai_capacity.finish(self.pool,call,token)
+        self.conn.execute("UPDATE chat_requests SET status='completed' WHERE id=%s",(rid,))
+        self.conn.execute("""UPDATE ai_provider_calls SET created_at=now()-interval '14 months',
+            finished_at=now()-interval '13 months',quota_month=(quota_month-interval '1 month')::date""")
+        self.conn.execute("""INSERT INTO ai_provider_calls
+            (call_id,environment,budget_month,quota_day,quota_month,reserved_nano,pricing_version,
+             input_rate,read_rate,write_rate,output_rate,state,created_at,finished_at)
+            SELECT gen_random_uuid(),environment,budget_month,quota_day,quota_month,reserved_nano,pricing_version,
+             input_rate,read_rate,write_rate,output_rate,state,created_at,finished_at
+            FROM ai_provider_calls CROSS JOIN generate_series(1,%s) WHERE call_id=%s""",(count-1,call))
+
+    def test_maintenance_full_batches_continue_until_drained(self):
+        self.seed_retention_backlog(205)
+        for drained, remaining in ((False,105),(False,5),(True,0)):
+            self.assertIs(ai_budget.maintain(self.pool),drained)
+            self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],remaining)
+
+    def test_maintenance_concurrent_workers_eventually_drain_without_accounting_change(self):
+        self.seed_retention_backlog(205)
+        before=self.conn.execute('SELECT environment,month,settled_nano FROM ai_budget_periods').fetchall()
+        with ThreadPoolExecutor(2) as workers:
+            results=list(workers.map(lambda _:ai_budget.maintain(self.pool),range(2)))
+        self.assertEqual(len(results),2)
+        for _ in range(4):
+            if ai_budget.maintain(self.pool):break
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],0)
+        self.assertEqual(self.conn.execute('SELECT environment,month,settled_nano FROM ai_budget_periods').fetchall(),before)
+
+    def test_maintenance_sql_failure_rolls_back_and_remains_due(self):
+        self.seed_retention_backlog(3)
+        self.conn.execute("CREATE FUNCTION fail_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected'; END $$; CREATE TRIGGER fail_cleanup BEFORE DELETE ON ai_provider_calls FOR EACH ROW EXECUTE FUNCTION fail_cleanup()")
+        try:
+            with self.assertLogs(ai_budget.logger):
+                self.assertFalse(ai_budget.maintain(self.pool))
+            self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],3)
+            self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls WHERE user_id IS NOT NULL').fetchone()[0],1)
+        finally:
+            self.conn.execute('DROP TRIGGER fail_cleanup ON ai_provider_calls; DROP FUNCTION fail_cleanup()')
+        self.assertTrue(ai_budget.maintain(self.pool))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0],0)
