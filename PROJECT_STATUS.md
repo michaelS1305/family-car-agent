@@ -6,7 +6,7 @@ Last reviewed: 2026-12-11. Sources: the existing develop working tree, source/co
 
 Family Car Agent helps families coordinate shared vehicles, reservations, usage and maintenance through native apps and an optional AI assistant. Hebrew RTL, light/dark themes and accessibility are part of the native experience.
 
-Android and iOS authenticate through Supabase and call the FastAPI Backend. PostgreSQL holds authoritative family permissions, business state and durable request/effect evidence. The Backend invokes OpenAI for structured interpretation; validation, target resolution, proposal confirmation and execution remain server-owned. Device queues preserve vehicle events across interrupted connectivity. Native Push uses FCM, including APNs delivery for iOS.
+Android and iOS authenticate through Supabase and call the FastAPI Backend. PostgreSQL holds authoritative family permissions, business state and durable request/effect evidence. The Backend invokes OpenAI for structured interpretation; validation, target resolution, proposal confirmation and execution remain server-owned. Device queues preserve vehicle events across interrupted connectivity. Native Push uses FCM, including APNs delivery for iOS. Its Supervisor keeps one deadline-bounded child and one lazy DB connection across healthy passes; provider/configuration resources remain per-pass. See [Native Push](backend/NATIVE_PUSH.md#dispatcher) for lifecycle and safety boundaries.
 
 The public React/Vite website provides product information, support, guides, contact and legal documents. It is separate from the retired authenticated browser application. Contact uses the Backend with Turnstile and SMTP; it is not app authentication.
 
@@ -59,6 +59,7 @@ No live flag, migration state, consent-provider setting, installed binary or dep
 - Ads are ephemeral, not conversation history or AI input. Policy/load failure must not fail chat; no historical replay or implicit commercial activation.
 - Preserve original vehicle-event identity and local evidence, immutable server fingerprints and causal ordering. Do not manufacture RETURN events or rewrite timestamps to unblock a queue. [Recovery](backend/RETURN_RECOVERY.md), [reconciliation](backend/RETURN_RECONCILIATION.md), [minimization](backend/RETURN_EVIDENCE_MINIMIZATION.md).
 - Content deletion is not deletion of all operational evidence. Applied migrations, old/new worker compatibility and deletion fences require coordinated handling; no automatic replay of SQL or reset of counters. [Account deletion](ACCOUNT_DELETION.md), [release coordination](docs/RELEASE.md).
+- Non-urgent financial retention and deletion-receipt cleanup have independent idle deadlines within the existing maintenance loop; full batches and failures remain due on fast passes. Deletion/recovery cadence and retention thresholds are unchanged. [Accounting retention](backend/OPENAI_MIGRATION.md#atomic-accounting-and-retention), [deletion receipts](backend/ACCOUNT_DELETION_RECEIPTS.md#security-and-database).
 
 ## Continuing work
 

@@ -104,6 +104,8 @@ class DeletionApiTests(unittest.TestCase):
             def work(pool, should_stop):
                 asyncio.get_running_loop()  # intentionally fails in worker thread
             with patch.object(self.api.deletion,'run_due',side_effect=work), \
+                 patch.object(self.api.receipts, 'expire', return_value=True), \
+                 patch('ai_budget.maintain', return_value=True), \
                  patch.object(self.api.deletion,'_log',side_effect=lambda stage: started.set()) as log:
                 # Event loop callback for thread-safe progress signal.
                 loop = asyncio.get_running_loop()

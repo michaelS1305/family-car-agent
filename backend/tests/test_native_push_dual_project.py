@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from native_push_security import Config, ConfigurationError, for_platform, for_installation
 from native_push_fcm import Fcm
+from tests.native_push_process_support import command
 from native_push_process import Supervisor, child_pass
 import native_push_api as api
 import native_push_registration as registration
@@ -159,11 +160,16 @@ class DualProjectTests(unittest.TestCase):
 
     def test_worker_single_project_bounded_passes_and_same_loader(self):
         async def check():
-            supervisor=Supervisor()
-            child=Mock(returncode=0); child.poll.return_value=0
-            with patch('native_push_process.subprocess.Popen',return_value=child) as spawn:
-                for _ in range(4): self.assertEqual(await supervisor.run(asyncio.Event()),'complete')
-            self.assertEqual([c.args[0][-1] for c in spawn.call_args_list],['--run-pass']*4)
+            supervisor=Supervisor(command())
+            pids=[]
+            try:
+                for _ in range(4):
+                    self.assertEqual(await supervisor.run(asyncio.Event()),'complete')
+                    pids.append(supervisor.child.pid)
+                self.assertEqual(len(set(pids)),1)
+                self.assertEqual(Supervisor().command[-1],'--serve')
+            finally:
+                await supervisor.close()
             self.assertEqual(supervisor.seconds,20)
         with patch.dict(os.environ,environment(),clear=True): asyncio.run(check())
         with patch.dict(os.environ,{**environment(),'NATIVE_PUSH_ENABLED':'true'},clear=True), \

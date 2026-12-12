@@ -70,7 +70,14 @@ can be resumed by an updated worker, even after Auth deletion.
 
 Completed receipts expire after exactly 4320 elapsed hours (180 days). Reads never
 extend retention. Pending receipts do not expire. The existing worker removes at
-most 100 expired completed receipts per pass using SKIP LOCKED. No extra scheduler.
+most 100 expired completed receipts per pass using SKIP LOCKED. Cleanup is due at
+startup and approximately 60 seconds after a committed, non-full batch. Full
+batches and failures remain due on the next normal five-second maintenance pass,
+so backlog does not wait another minute per batch. Process-local monotonic
+deadlines reset at restart. Rows skipped because another worker holds a lock stay
+eligible for later cleanup; lookup rejects expired receipts regardless of cleanup
+timing. No transaction stays open during the wait. Account deletion and Chat
+recovery keep their existing fast cadence; no extra scheduler service is added.
 
 ## Deployment and rollback
 

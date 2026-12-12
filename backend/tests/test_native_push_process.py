@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 from native_push_process import ChildConnections, Supervisor, child_pass
 from native_push_cleanup import batch_size
+from tests.native_push_process_support import command
 
 
 class ConnectionTests(unittest.TestCase):
@@ -84,8 +85,11 @@ class ProcessTests(unittest.TestCase):
     def test_success_and_fast_failure(self):
         async def check():
             for code, expected in [(0,'complete'),(1,'failed')]:
-                supervisor=Supervisor([sys.executable,'-B','-c',f'raise SystemExit({code})'],seconds=3)
+                supervisor=Supervisor(command(f'return {code}'),seconds=3)
                 self.assertEqual(await supervisor.run(asyncio.Event()),expected)
+                if code == 0:
+                    self.assertIsNotNone(supervisor.child)
+                await supervisor.close()
                 self.assertIsNone(supervisor.child)
         self.run_async(check)
 
@@ -99,7 +103,7 @@ class ProcessTests(unittest.TestCase):
                     code += ("p._access_token=lambda: time.sleep(60); " if stage=='oauth' else
                              "p._token='mock'; p._until=float('inf'); p.http.post.side_effect=lambda *a,**k: time.sleep(60); ")
                     code += "p.send('mock',{'kind':'refresh','version':'1'},expires_at=datetime.now(timezone.utc)+timedelta(minutes=1),platform='android')"
-                    supervisor=Supervisor([sys.executable,'-B','-c',code],seconds=2)
+                    supervisor=Supervisor(command(code + '; return 0'),seconds=2)
                     start=time.monotonic()
                     self.assertEqual(await supervisor.run(asyncio.Event()),'uncertain')
                     self.assertLess(time.monotonic()-start,5)

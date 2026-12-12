@@ -120,57 +120,67 @@ Do not enclose these ingress helpers in a new hidden outer transaction.
 
 ## Dispatcher
 
-The current child pass reuses one connection instead of opening a connection for
-each idle operation. Its transaction adapter preserves commit/rollback boundaries;
-no transaction spans provider I/O or the sleep between passes. A broken or non-idle connection
-is closed without replaying its transaction; a later independent operation may
-acquire a replacement under the existing error-handling rules.
-This is not a process-wide connection pool and does not change worker frequency.
-The implementation and focused connection/idle regressions live in
-`native_push_process.py`, `native_push_worker.py` and their focused tests. Historical test totals below are snapshots.
+The Supervisor owns one persistent Python child, launched with
+`sys.executable -B -m native_push_process --serve` (no shell, no inherited DB
+sockets). Only the child owns its lazy direct psycopg connection. A healthy
+connection survives completed passes; there is no periodic rotation or SQL
+heartbeat and no change to the general Backend pool.
 
+Composes with the account-deletion lifespan. The existing serial loop retains
+its five-second idle interval and post-commit wakeup hints. Each pass handles at
+most one challenge and one delivery, with the original reminders, claims,
+finalization and cleanup ordering. SQL, leases, retries and cleanup batches are
+unchanged. Idle passes with reminders enabled retain 24 explicit commands and
+five transactions. Configuration and FCM are created/closed per pass; OAuth
+state is not retained between passes. A changed parent environment retires the
+old child before starting another, preventing stale environment configuration.
 
-Composes with (does not replace) the account-deletion lifespan. One serial worker
-per process; at most one challenge and one delivery per pass, one connection at a
-time, five-second idle interval or earlier post-commit hint. Recovery updates are
-bounded to 100 rows each; statements/locks are bounded. No startup backlog drain.
-Each pass runs in a fresh supervised Python interpreter (no forked/shared DB
-connections), using `sys.executable -B -m native_push_process --run-pass` with
-closed inherited file descriptors and no shell. The child alone opens direct
-psycopg connections (3s connect, 3s statement, 1s lock timeouts), OAuth and FCM.
-A monotonic 20s parent deadline covers startup, database work, BOTH provider
-operations, finalization and cleanup. Including the 2s termination/reaping budget,
-this remains below the 30s lease (8s margin for a lease acquired at pass start).
-There is no unbounded
-pool acquisition or executor-thread shutdown. OAuth cache is per pass, not shared.
-Shutdown signals the supervisor immediately; it terminates the child, waits at
-most 1s, escalates to kill and waits at most 1s. Failure to confirm exit quarantines
-the supervisor: no replacement process/send is permitted. A child-local 20s
-watchdog also exits the child if its parent dies. OS process creation/kill and
-scheduling must work normally; a failed kill is an operational incident, not a
-claim that the process stopped. Never retry a possibly submitted send: expired
-delivery leases become terminal uncertain; expired challenge leases remain
-confirmable until expiry but are not resent. Challenge wire/proof protocol is
-unchanged. Child output/exception text is suppressed; parent reports only fixed
-complete/failure/uncertain/quarantine outcomes.
+The bounded pipe protocol uses READY, RUN, DONE and STOP, a child-generation ID
+and a separate increasing round ID. There is one active RUN and no work queue.
+A monotonic 20-second deadline includes startup, READY, IPC, database/provider
+work, finalization and cleanup. A separate child control reader detects parent
+EOF even during blocked work; an independent condition-based watchdog enforces
+the same absolute deadline. Watchdog state is synchronized by round and never
+holds its lock during pipe or provider I/O. An old deadline cannot expire a new
+round. Malformed, duplicate or stale messages fail closed. Incidental stdout,
+stderr and exception text are not forwarded to logs. Diagnostic channels are
+fresh for each round and cleared in the child afterward.
 
-Render/Python subprocess permission, available memory/process limits and the
-platform termination grace period require deployment verification. Repository
-README documents FastAPI on Render and uvicorn, but no pinned Render runtime
-manifest was found. Local subprocess tests are not Render verification. No new
-service/dependency is required. Render sleep/restart can
-exhaust the source TTL; wakeups do not wake a sleeping Render service.
+Shutdown of an idle child requests STOP and allows up to one second for cleanup.
+Active shutdown/deadline uses terminate, at most one second to observe exit,
+then kill and at most another second. If process creation itself has not
+resolved, a bounded additional reap wait is followed by quarantine; a late
+spawn is killed. A replacement is never allowed without confirmed exit.
+Quarantine is permanent for that Supervisor. OS scheduling/termination failures
+remain operational incidents, not proof that a child stopped.
 
-Each child pass lazily opens one DB connection and reuses it across independent
-transactions. It closes the connection before exiting; no connection is shared
-between processes or retained between passes. Provider calls remain outside
-transactions. SQL failures roll back the current transaction; broken connections
-are discarded without replaying the failed operation. A subsequent independent
-operation may reconnect. Idle passes with reminders enabled use one connection
-instead of five, with the same 24 explicit SQL commands and five transactions.
-Polling, leases, retry timing, hard deadlines and cleanup order are unchanged.
-Automatic named prepared statements are disabled only on this short-lived
-connection, avoiding new cross-transaction statement state on shared poolers.
+Each operation keeps its original transaction boundary: no transaction spans
+provider calls or the wait between passes. Connect/statement/lock limits remain
+3s/3s/1s, SET LOCAL remains transactional, and `prepare_threshold=None` avoids
+named prepared state on a transaction pooler. Broken/non-idle connections are
+discarded; a propagated pass failure retires the child. Existing handled
+operation failures retain their original behavior. A later independent
+operation may reconnect, but failed/ambiguous work is never replayed by IPC.
+DONE is emitted only after resource cleanup and an idle/closed DB boundary.
+A terminated client does not instantly cancel server-side SQL: existing
+statement timeouts also bound release of locks on that server.
+
+Lost DONE, unknown commit or a possibly submitted provider send is not a retry
+instruction. Existing lease recovery remains authoritative: expired delivery
+leases become terminal uncertain, and expired challenge leases remain
+confirmable until expiry but are not resent. The wire/proof protocol is unchanged.
+
+`native_push_process.py` and the focused process, persistent-process and
+connection tests document the executable contract. Tests use local subprocesses
+and disposable loopback PostgreSQL, not live push providers. Render subprocess
+support, total web-worker memory, pooler idle/disconnect behavior and termination
+grace require deployment verification. An accelerated local soak does not
+replace a continuous one-hour local stability run before release. The completed
+local run covered 3,601 seconds and 711 passes with zero failures, one child
+and one DB connection, with no resource leaks observed. Monitor Production for
+a full 24 hours after deployment; local results do not replace live monitoring.
+No new dependency,
+service, configuration setting or database migration is required.
 
 PostgreSQL `FOR UPDATE SKIP LOCKED` claims and UUID leases coordinate processes.
 Leases last 30 seconds. Membership, live auth/deletion state, actor exclusion,

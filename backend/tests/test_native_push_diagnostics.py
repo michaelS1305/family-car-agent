@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import native_push_diagnostics as diag
 from native_push_fcm import Fcm, Result
 from native_push_process import Supervisor
+from tests.native_push_process_support import one_pass
 from native_push_security import ConfigurationError
 from native_push_worker import challenge_pass
 
@@ -36,7 +37,7 @@ class DiagnosticTests(unittest.TestCase):
             child.poll.return_value = 0
             supervisor = Supervisor()
             with patch('native_push_process.Channel', return_value=channel), \
-                 patch('native_push_process.subprocess.Popen', return_value=child), \
+                 patch('native_push_process.asyncio.create_subprocess_exec', side_effect=OSError('synthetic')), \
                  patch.object(supervisor, 'close', side_effect=shutdown), \
                  patch.object(channel, 'report') as report:
                 task = asyncio.create_task(supervisor.run(asyncio.Event()))
@@ -51,8 +52,9 @@ class DiagnosticTests(unittest.TestCase):
 
     def test_spawn_failure_still_closes_channel(self):
         channel = Mock()
+        channel.environment.return_value = dict(os.environ)
         with patch('native_push_process.Channel', return_value=channel), \
-             patch('native_push_process.subprocess.Popen', side_effect=OSError('synthetic')):
+             patch('native_push_process.asyncio.create_subprocess_exec', side_effect=OSError('synthetic')):
             self.assertEqual(asyncio.run(Supervisor().run(asyncio.Event())), 'failed')
         channel.close.assert_called_once()
 
@@ -99,7 +101,7 @@ class DiagnosticTests(unittest.TestCase):
                 "print('PRIVATE_RAW_STDOUT'); "
                 f"d.emit(SimpleNamespace(environment='dev'),'ios',{EVENT!r})")
         with patch.dict(os.environ, ENV), self.assertLogs('native_push_diagnostics', level='WARNING') as logs:
-            result = asyncio.run(Supervisor([sys.executable, '-B', '-c', code], seconds=5).run(asyncio.Event()))
+            result = asyncio.run(one_pass(code + '; return 0'))
         self.assertEqual(result, 'complete')
         self.assertEqual(len(logs.output), 1)
         self.assertIn('THIRD_PARTY_AUTH_ERROR', logs.output[0])
