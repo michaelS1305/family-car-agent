@@ -87,6 +87,23 @@ class RecoveryPostgresTests(unittest.TestCase):
             with self.assertRaises(Exception): recovery.admission(conn,self.user,key,'different',datetime.now(timezone.utc).isoformat(),recovery.PROTOCOL)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_requests WHERE request_id=%s',(key,)).fetchone()[0],1)
 
+    def test_cached_claim_starts_root_transaction_and_keeps_original_result(self):
+        from tests.test_chat_service import load_chat_service
+        from deletion_gate import require_user
+        chat = load_chat_service()
+        chat.pool, chat.require_user = self.pool, require_user
+        rid, key, token = self.insert(state='completed')
+        message, response = self.conn.execute('SELECT original_message,final_response FROM chat_requests WHERE id=%s', (rid,)).fetchone()
+        original = self.pg.Connection.transaction
+        states = []
+        def transaction(conn, *args, **kwargs):
+            states.append(conn.info.transaction_status)
+            return original(conn, *args, **kwargs)
+        with patch.object(self.pg.Connection, 'transaction', transaction), patch('chat_recovery.enabled', return_value=False):
+            result = chat._claim_request(self.user, key, message, token)
+        self.assertEqual(states, [self.pg.pq.TransactionStatus.IDLE])
+        self.assertEqual(result, {'outcome': 'completed', 'response': response})
+
     def test_production_shaped_old_processing(self):
         rid,key,_=self.insert(age=61354)
         self.conn.execute('UPDATE chat_requests SET processing_attempts=2 WHERE id=%s',(rid,))

@@ -29,8 +29,8 @@ class AttemptExpired(Exception):
 def acquire(pool, request_id, token, environment, amount):
     permit_id = str(uuid4())
     with pool.connection() as conn:
-        require_request(conn, request_id)
         with conn.transaction():
+            require_request(conn, request_id)
             # Consistent order: identity fence, budget policy/request, capacity policy.
             user=conn.execute('SELECT user_id FROM chat_requests WHERE id=%s',(request_id,)).fetchone()
             ai_consent.require(conn,user[0])

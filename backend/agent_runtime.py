@@ -21,13 +21,27 @@ class AgentTools:
         with pool.connection() as conn:
             scope(conn,user)
             conn.execute('INSERT INTO chat_context(user_id,family_id) VALUES(%s,%s) ON CONFLICT DO NOTHING',(user.user_id,user.family_id))
-            self.reference,self.request_id=conn.execute('SELECT created_at,request_id FROM chat_requests WHERE id=%s',(chat_id,)).fetchone()
-            self.revision,self.context=conn.execute('SELECT revision,context FROM chat_context WHERE user_id=%s AND family_id=%s',(user.user_id,user.family_id)).fetchone()
+            self.reference,self.request_id,self.revision,self.context=conn.execute('''
+                SELECT r.created_at,r.request_id,c.revision,c.context
+                FROM chat_requests r JOIN chat_context c
+                  ON (c.user_id,c.family_id)=(r.user_id,r.family_id)
+                WHERE r.id=%s AND r.user_id=%s AND r.family_id=%s
+            ''',(chat_id,user.user_id,user.family_id)).fetchone()
     def prompt_context(self):
         with self.pool.connection() as conn:
             scope(conn,self.user)
-            cars=conn.execute('SELECT vehicle_ref,display_name FROM vehicles WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 65',(self.user.family_id,)).fetchall()
-            members=conn.execute('SELECT member_public_id,name,id FROM users WHERE family_id=%s ORDER BY id LIMIT 65',(self.user.family_id,)).fetchall()
+            # Keep this scope check after lease renewal and Safe Retry validation.
+            # Bound each list independently, including its overflow sentinel.
+            rows=conn.execute('''
+                (SELECT false AS member,vehicle_ref,display_name,id FROM vehicles
+                 WHERE family_id=%s AND retired_at IS NULL ORDER BY id LIMIT 65)
+                UNION ALL
+                (SELECT true,member_public_id,name,id FROM users
+                 WHERE family_id=%s ORDER BY id LIMIT 65)
+                ORDER BY member,id
+            ''',(self.user.family_id,self.user.family_id)).fetchall()
+        cars=[(ref,name) for member,ref,name,_ in rows if not member]
+        members=[(ref,name,uid) for member,ref,name,uid in rows if member]
         if len(cars)>64 or len(members)>64:raise ProposalError('COMPLETE_DATASET_LIMIT_EXCEEDED')
         local=self.reference.astimezone(ZONE);task=self._task(self.context)
         public_task={k:v for k,v in task.items() if k in ('action','fields')} if task else None

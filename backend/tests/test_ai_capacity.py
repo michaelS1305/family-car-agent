@@ -225,9 +225,6 @@ class PostgresConcurrencyTests(unittest.TestCase):
         for target in ('reserve','dispatched','finish','cleanup'):
             p=patch.object(capacity.ai_budget,target);p.start();self.addCleanup(p.stop)
         p=patch.object(capacity.ai_budget,'reservation',return_value=100);p.start();self.addCleanup(p.stop)
-        guard = patch.object(capacity, 'require_request')
-        guard.start()
-        self.addCleanup(guard.stop)
         self.schema = 'gemini_test_' + uuid4().hex
         with self.psycopg.connect(self.dsn) as conn:
             conn.execute(self.sql.SQL('CREATE SCHEMA {}').format(self.sql.Identifier(self.schema)))
@@ -236,8 +233,21 @@ class PostgresConcurrencyTests(unittest.TestCase):
         self.pool.connection = self.connection
         self.chat = load_chat_service()
         self.chat.pool = self.pool
+        from deletion_gate import require_user, require_request
+        self.chat.require_user, self.chat.require_request = require_user, require_request
         self.user = CurrentUser(user_id=1, family_id=1, name='A')
         with self.connection() as conn:
+            conn.execute('CREATE TABLE auth_users(id uuid PRIMARY KEY); '
+                         'CREATE TABLE users(id integer PRIMARY KEY,auth_user_id uuid REFERENCES auth_users); '
+                         'CREATE TABLE account_deletion_jobs(auth_user_id uuid PRIMARY KEY)')
+            conn.execute("""DO $$ DECLARE r text; BEGIN
+                FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+                    IF NOT EXISTS(SELECT FROM pg_roles WHERE rolname=r) THEN
+                        EXECUTE format('CREATE ROLE %I NOLOGIN', r);
+                    END IF;
+                END LOOP; END $$""")
+            consent = (Path(__file__).resolve().parents[2] / 'supabase/manual_migrations/2026120901_ai_consent.sql').read_text()
+            conn.execute(consent.replace('public.', self.schema + '.').replace('BEGIN;', '').replace('COMMIT;', ''))
             conn.execute('''CREATE TABLE chat_requests (
                 id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, request_id uuid NOT NULL,
                 user_id integer NOT NULL, family_id integer NOT NULL, status text NOT NULL,
@@ -257,12 +267,33 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 permit_id uuid PRIMARY KEY, chat_request_id bigint UNIQUE REFERENCES chat_requests(id),
                 attempt_token uuid, capacity_pool text, acquired_at timestamptz, expires_at timestamptz)''')
 
+        self.consent_user(1)
+
+    def consent_user(self, user_id):
+        from types import SimpleNamespace
+        import ai_consent
+        auth = uuid4()
+        with self.connection() as conn:
+            conn.execute('INSERT INTO auth_users VALUES(%s)', (auth,))
+            conn.execute('INSERT INTO users VALUES(%s,%s)', (user_id, auth))
+        result = ai_consent.change(self.pool, auth, SimpleNamespace(
+            state='granted', notice_version=ai_consent.VERSION,
+            expected_revision=0, operation_id=uuid4()))
+        self.assertTrue(result['allowed'])
+
     @contextmanager
     def connection(self):
         with self.psycopg.connect(self.dsn) as conn:
             conn.execute(self.sql.SQL('SET search_path TO {}').format(self.sql.Identifier(self.schema)))
             conn.commit()
-            yield conn
+            class LocalConnection:
+                def execute(inner, query, params=None):
+                    if isinstance(query, str):
+                        query = query.replace('auth.users', 'auth_users')
+                    return conn.execute(query, params)
+                def __getattr__(inner, name):
+                    return getattr(conn, name)
+            yield LocalConnection()
 
     def drop_schema(self):
         with self.psycopg.connect(self.dsn) as conn:
@@ -345,6 +376,8 @@ class PostgresConcurrencyTests(unittest.TestCase):
                 self.assertEqual(self.claim(request)['error']['detail']['code'], 'CHAT_ATTEMPTS_EXHAUSTED')
 
     def test_concurrent_permits_expiry_ownership_and_uncertainty(self):
+        for user_id in range(10, 90):
+            self.consent_user(user_id)
         with self.connection() as conn:
             for i in range(80):
                 conn.execute("""INSERT INTO chat_requests (request_id,user_id,family_id,status,original_message,lease_token,lease_expires_at)

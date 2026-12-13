@@ -36,6 +36,7 @@ data class ChatState(
     val pendingRequest: PendingChatRequest? = null,
     val error: ChatFailure? = null,
     val retryNotBefore: Long? = null,
+    val lastLiveReply: String? = null,
 )
 
 internal fun ChatState.offersRetry(message: ChatDisplayMessage): Boolean =
@@ -283,6 +284,7 @@ class ChatViewModel(
                     if (it.message.requestId == request.requestId) it.copy(message = it.message.copy(requestStatus = "completed")) else it
                 }
                 state = state.copy(messages = if (request.decision == null && reply.assistant.content.isNotEmpty()) completed + ChatDisplayMessage(reply.assistant, ChatDisplayMessage.Delivery.COMPLETED) else completed,
+                    lastLiveReply = request.requestId.takeIf { request.decision == null && reply.assistant.content.isNotEmpty() },
                     proposals = state.proposals.filterNot { old -> reply.proposals.any { it.id == old.id } } + reply.proposals,
                     pendingRequest = null, error = null, retryNotBefore = null)
                 if (request.decision == null && reply.assistant.content.isNotEmpty())

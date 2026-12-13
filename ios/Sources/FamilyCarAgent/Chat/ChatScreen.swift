@@ -1,6 +1,32 @@
 import SwiftUI
 import Network
 
+private struct ChatWaitingDots: View {
+    let animated: Bool
+    @State private var start = Date()
+
+    var body: some View {
+        Text("...").hidden().overlay {
+            if animated {
+                TimelineView(.animation) { frame in
+                    HStack(spacing: 0) {
+                        ForEach(0..<3, id: \.self) { index in
+                            let time = frame.date.timeIntervalSince(start) - Double(index) * 0.2
+                            let pulse = 0.5 - 0.5 * cos(time * 2 * .pi / 1.5)
+                            Text(".")
+                                .scaleEffect(CGFloat(0.85 + 0.30 * pulse), anchor: UnitPoint(x: 0.5, y: 0.75))
+                                .opacity(0.3 + 0.7 * pulse)
+                        }
+                    }
+                }
+            } else {
+                Text("...")
+            }
+        }.accessibilityElement(children: .ignore)
+        .accessibilityLabel("ממתין לתשובת הסוכן")
+    }
+}
+
 private struct ChatBottomPreference: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
@@ -13,6 +39,10 @@ struct ChatScreen: View {
     let retryHistory: () -> Void
     let openAIConsent: () -> Void
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var visible = false
+    @State private var seenReply: UUID?
+    private var animateChat: Bool { visible && scenePhase == .active && !reduceMotion }
     @State private var copied = false
     @State private var monitor: NWPathMonitor?
     @State private var olderAnchor: String?
@@ -57,7 +87,7 @@ struct ChatScreen: View {
                                 }
                             }
                             if model.sending && model.pending?.record.decision == nil {
-                                HStack { Spacer(); Text("...").padding(.horizontal, 16).padding(.vertical, 10)
+                                HStack { Spacer(); ChatWaitingDots(animated: animateChat).padding(.horizontal, 16).padding(.vertical, 10)
                                     .background(ChatStyle.incoming, in: RoundedRectangle(cornerRadius: 18)) }
                                     .accessibilityLabel("ממתין לתשובת הסוכן")
                             }
@@ -155,6 +185,8 @@ struct ChatScreen: View {
             }.padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 6)
         }
         .onAppear {
+            seenReply = model.lastLiveReply
+            visible = true
             model.enter()
             let path=NWPathMonitor();monitor=path
             path.pathUpdateHandler={ [weak model] state in
@@ -162,7 +194,8 @@ struct ChatScreen: View {
             }
             path.start(queue:DispatchQueue(label:"fca.chat.connectivity"))
         }
-        .onDisappear { model.background();monitor?.cancel();monitor=nil }
+        .onChange(of: model.lastLiveReply) { _, id in seenReply = id }
+        .onDisappear { visible = false; model.background();monitor?.cancel();monitor=nil }
         .onChange(of:scenePhase) { _,phase in if phase == .active { model.enter() } else { model.background() } }
         .overlay(alignment: .top) {
             if copied {
@@ -204,12 +237,18 @@ struct ChatScreen: View {
         .accessibilityElement(children: .contain)
     }
     private func bubble(_ message: ChatMessage) -> some View {
-        VStack(alignment: message.role == .user ? .leading : .trailing, spacing: 8) {
+        let live = message.role == .assistant && message.requestID == model.lastLiveReply
+        let entering = animateChat && live && seenReply != message.requestID
+        return VStack(alignment: message.role == .user ? .leading : .trailing, spacing: 8) {
             Text(message.role == .user ? AttributedString(message.content) : safeAnswer(message.content)).font(.system(size: 14)).lineSpacing(6)
                 .foregroundStyle(message.role == .user ? FCAColors.color(.outgoingText) : FCAColors.color(.incomingText))
                 .padding(.horizontal, 14).padding(.vertical, 12)
                 .background(message.role == .user ? FCAColors.color(.outgoingBubble) : ChatStyle.incoming,
                             in: RoundedRectangle(cornerRadius: 18))
+                .animation(animateChat && live ? .easeInOut(duration: 0.25) : nil) { content in
+                    content.opacity(entering ? 0 : 1)
+                        .scaleEffect(entering ? 0.96 : 1, anchor: .topTrailing)
+                }
             HStack(spacing: 5) {
                 if message.role == .user { avatar }
                 Text(message.timestamp, format: .dateTime.hour().minute()).font(.system(size: 10)).foregroundStyle(ChatStyle.secondary)

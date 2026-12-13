@@ -45,6 +45,7 @@ import Combine
     private var recoveryEnabled = false
     private var foreground = false
     private var responseRevision = 0
+    private(set) var lastLiveReply: UUID?
     private var autoTask: Task<Void,Never>?
     private var expiryTask: Task<Void,Never>?
     private var historyTask: Task<Void,Never>?
@@ -96,6 +97,7 @@ import Combine
         autoTask?.cancel();expiryTask?.cancel();historyTask?.cancel();nextCursor=nil;recoveryEnabled=false;serverOffset=0;responseRevision=0
         quotaTask?.cancel();quotaReset?.cancel();quota=nil;quotaLoading=false;quotaStale=false;quotaDirty=false
         operation?.cancel(); operation = nil; identity = gateway.chatIdentity; contextRevision += 1
+        lastLiveReply = nil
         messages = []; draft = ""; pending = nil; sending = false; historyLoaded = false; historyLoading = false
         historyError = nil; error = nil; retryNotBefore = nil; mode = .chat; scrollRequest = 0
         proposals = []; agentEnabled = false
@@ -267,7 +269,10 @@ import Combine
                 responseRevision += 1
                 refreshQuota(afterRequest:true)
                 mark(request.id, .completed)
-                if request.record.decision == nil && !reply.content.isEmpty { messages.append(reply) }
+                if request.record.decision == nil && !reply.content.isEmpty {
+                    lastLiveReply = request.id
+                    messages.append(reply)
+                }
                 for card in reply.proposals {
                     if let index = proposals.firstIndex(where: { $0.id == card.id }) { proposals[index] = card }
                     else { proposals.append(card) }

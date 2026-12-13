@@ -344,6 +344,7 @@ class VehicleManagementPostgresTests(unittest.TestCase):
     person = fixtures.LifecyclePostgresTests.person
     call = fixtures.LifecyclePostgresTests.call
     vehicle = fixtures.LifecyclePostgresTests.vehicle
+    payload = fixtures.LifecyclePostgresTests.payload
 
     def setUp(self):
         fixtures.LifecyclePostgresTests.setUp(self)
