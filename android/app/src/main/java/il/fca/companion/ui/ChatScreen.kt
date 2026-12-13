@@ -4,6 +4,10 @@ package il.fca.companion.ui
 
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import androidx.compose.animation.core.*
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -77,6 +81,18 @@ internal fun ChatScreen(
 ) {
     val context=androidx.compose.ui.platform.LocalContext.current
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val phase by lifecycle.lifecycle.currentStateFlow.collectAsState()
+    val motion = rememberCoroutineScope().coroutineContext[MotionDurationScale]
+    val animate = phase == androidx.lifecycle.Lifecycle.State.RESUMED &&
+        (motion?.scaleFactor ?: 1f) > 0f && android.animation.ValueAnimator.areAnimatorsEnabled()
+    val live = state.lastLiveReply
+    val replyOrigin = TransformOrigin(if (LocalLayoutDirection.current == LayoutDirection.Rtl) 0f else 1f, 0f)
+    var seen by remember { mutableStateOf(live) }
+    val reveal = remember(live, animate) { Animatable(if (animate && live != null && live != seen) 0f else 1f) }
+    SideEffect { seen = live }
+    LaunchedEffect(reveal) {
+        if (reveal.value < 1f) reveal.animateTo(1f, tween(250, easing = EaseInOut))
+    }
     val currentAds by rememberUpdatedState(ads)
     DisposableEffect(lifecycle) {
         val manager=context.getSystemService(android.net.ConnectivityManager::class.java)
@@ -303,6 +319,13 @@ internal fun ChatScreen(
                         Text(
                             text = if (message.fromUser) AnnotatedString(message.text) else safeChatAnswer(message.text),
                             modifier = Modifier
+                                .then(if (!message.fromUser && timeline[index].message.requestId == live)
+                                    Modifier.graphicsLayer {
+                                        alpha = reveal.value
+                                        scaleX = 0.96f + 0.04f * alpha
+                                        scaleY = scaleX
+                                        transformOrigin = replyOrigin
+                                    } else Modifier)
                                 .combinedClickable(onClick={},onLongClick={copyMenu=true},onLongClickLabel="העתקה")
                                 .background(
                                     color =
@@ -432,8 +455,7 @@ internal fun ChatScreen(
                 }
 
                 if (state.sending && state.pendingRequest?.decision == null) {
-                    Text(
-                        text = "...",
+                    WaitingDots(animate, ink,
                         modifier = Modifier
                             .align(
                                 Alignment.End
@@ -451,8 +473,6 @@ internal fun ChatScreen(
                                 horizontal = 11.dp,
                                 vertical = 9.dp
                             ),
-                        color = ink,
-                        fontSize = 14.sp
                     )
                 }
 
@@ -790,6 +810,30 @@ half4 main(float2 p) {
     return color;
 }
 """
+
+@Composable
+private fun WaitingDots(animate: Boolean, ink: Color, modifier: Modifier) {
+    val cycle = if (animate) rememberInfiniteTransition(label = "Waiting").animateFloat(
+        0f, 1500f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "Dot phase"
+    ) else null
+    Row(modifier.clearAndSetSemantics { contentDescription = "ממתין לתשובת הסוכן" }) {
+        repeat(3) { index ->
+            Text(".", color = ink, fontSize = 14.sp, modifier = Modifier.graphicsLayer {
+                val time = cycle?.value ?: run {
+                    alpha = 1f
+                    scaleX = 1f
+                    scaleY = 1f
+                    return@graphicsLayer
+                }
+                val pulse = (0.5 - 0.5 * kotlin.math.cos((time - index * 200) * 2 * Math.PI / 1500)).toFloat()
+                alpha = 0.3f + 0.7f * pulse
+                scaleX = 0.85f + 0.30f * pulse
+                scaleY = scaleX
+                transformOrigin = TransformOrigin(0.5f, 0.75f)
+            })
+        }
+    }
+}
 
 internal fun safeChatAnswer(text: String): AnnotatedString = buildAnnotatedString {
     val pattern = Regex("\\[([^\\]]+)\\]\\((https://[^)]+)\\)")

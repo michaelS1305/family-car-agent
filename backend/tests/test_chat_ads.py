@@ -106,17 +106,26 @@ class AdPostgresTests(unittest.TestCase):
     def setUp(self):
         self.env=patch.dict(os.environ,{'FCA_ENVIRONMENT':'development'},clear=True);self.env.start();self.addCleanup(self.env.stop)
         self.conn.execute('TRUNCATE chat_requests,ad_user_state,users,auth.users,account_deletion_jobs RESTART IDENTITY CASCADE')
-        for name in ('development','production'):
-            self.conn.execute("UPDATE ad_policies SET mode='off',version=version+1,frequency=2,permit_seconds=300,effective_at=clock_timestamp()+interval '1 millisecond' WHERE environment=%s",(name,))
+        # Each test starts with fresh disabled policies, not a timed transition.
+        self.conn.execute("DELETE FROM ad_policies; INSERT INTO ad_policies(environment) VALUES('development'),('production')")
         identity=uuid4();self.conn.execute('INSERT INTO auth.users VALUES(%s)',(identity,))
         uid=self.conn.execute('INSERT INTO users(auth_user_id,family_id) VALUES(%s,10) RETURNING id',(identity,)).fetchone()[0]
         self.user=SimpleNamespace(user_id=uid,family_id=10)
         self.session=datetime.now(timezone.utc)
 
     def activate(self,frequency=2,mode='test',env='development'):
-        self.conn.execute("UPDATE ad_policies SET mode=%s,frequency=%s,version=version+1,effective_at=clock_timestamp()+interval '1 millisecond' WHERE environment=%s",(mode,frequency,env))
-        # Server-side wait solely for the scheduled synthetic policy activation.
-        self.conn.execute('SELECT pg_sleep(0.003)')
+        # Match the existing ad SQL budget. Schedule beyond that entire budget,
+        # not 1ms after expression evaluation (which can expire inside a trigger).
+        # A slow UPDATE fails normally; it is never retried or given more time.
+        with self.conn.transaction():
+            self.conn.execute("SET LOCAL statement_timeout='500ms'")
+            effective = self.conn.execute("""UPDATE ad_policies SET mode=%s,frequency=%s,
+                version=version+1,effective_at=statement_timestamp()+interval '1 second'
+                WHERE environment=%s RETURNING effective_at""",(mode,frequency,env)).fetchone()[0]
+        # Wait for the actual server deadline, rather than assuming a 3ms sleep
+        # made the policy active. No transaction/row lock from UPDATE is retained.
+        self.conn.execute('SELECT pg_sleep(GREATEST(0,extract(epoch FROM (%s-clock_timestamp()))))', (effective,))
+        self.assertTrue(self.conn.execute('SELECT clock_timestamp()>=%s', (effective,)).fetchone()[0])
 
     def complete(self,eligible=True,response=None,age=0):
         key=uuid4()
@@ -129,6 +138,19 @@ class AdPostgresTests(unittest.TestCase):
         return key
 
     def claim(self,key):return ads.claim(self.pool,self.user,key,self.session)
+
+    def test_activation_survives_delay_before_policy_guard(self):
+        # Deterministically reproduce the old 1ms fixture race without changing
+        # the real migration guard, its clock, or the product code.
+        self.conn.execute("CREATE FUNCTION delay_policy_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(0.01); RETURN NEW; END $$")
+        self.conn.execute('CREATE TRIGGER aaa_fixture_delay BEFORE UPDATE ON ad_policies FOR EACH ROW EXECUTE FUNCTION delay_policy_fixture()')
+        try:
+            with self.assertRaises(self.pg.errors.RaiseException):
+                self.conn.execute("UPDATE ad_policies SET version=version+1,effective_at=clock_timestamp()+interval '1 millisecond' WHERE environment='development'")
+            self.activate()
+            self.assertEqual(ads.policy_status(self.pool,self.user)['mode'], 'test')
+        finally:
+            self.conn.execute('DROP TRIGGER aaa_fixture_delay ON ad_policies; DROP FUNCTION delay_policy_fixture()')
 
     def test_off_missing_policy_no_backfill(self):
         old=self.complete();self.activate();ads.synchronize(self.pool,self.user)
@@ -255,6 +277,76 @@ class AdPostgresTests(unittest.TestCase):
         self.assertEqual(self.claim(key)['status'],'granted')
         with self.assertRaises(chat.ChatLeaseLostError):chat._finalize_request(rid,token,self.user,response,ad_eligible=True)
         self.assertEqual(self.conn.execute('SELECT count(*) FROM conversation_messages WHERE chat_request_id=%s',(rid,)).fetchone()[0],1)
+
+    def finalization_probe(self):
+        from test_chat_service import load_chat_service
+        from deletion_gate import require_user
+        chat = load_chat_service()
+        chat.pool, chat.require_user = self.pool, require_user
+        key, token = uuid4(), uuid4()
+        rid = self.conn.execute("""INSERT INTO chat_requests(request_id,user_id,family_id,status,lease_token,lease_expires_at)
+            VALUES(%s,%s,10,'processing',%s,clock_timestamp()+interval '2 minutes') RETURNING id""",
+            (key, self.user.user_id, token)).fetchone()[0]
+        return chat, rid, token, chat._response(key, 'synthetic')
+
+    def test_finalization_root_transaction_keeps_optional_ads_savepoint(self):
+        self.activate()
+        chat, rid, token, response = self.finalization_probe()
+        original = self.pg.Connection.transaction
+        states = []
+        def transaction(conn, *args, **kwargs):
+            states.append(conn.info.transaction_status)
+            return original(conn, *args, **kwargs)
+        with patch.object(self.pg.Connection, 'transaction', transaction):
+            self.assertEqual(chat._finalize_request(rid, token, self.user, response, ad_eligible=True), response)
+        self.assertEqual(states, [self.pg.pq.TransactionStatus.IDLE, self.pg.pq.TransactionStatus.INTRANS])
+
+    def test_optional_stamp_sql_failure_does_not_rollback_answer(self):
+        self.activate()
+        chat, rid, token, response = self.finalization_probe()
+        self.conn.execute("CREATE FUNCTION fail_stamp() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$")
+        self.conn.execute('CREATE TRIGGER fail_stamp BEFORE UPDATE OF ad_environment ON chat_requests FOR EACH ROW EXECUTE FUNCTION fail_stamp()')
+        try:
+            self.assertEqual(chat._finalize_request(rid, token, self.user, response, ad_eligible=True), response)
+        finally:
+            self.conn.execute('DROP TRIGGER fail_stamp ON chat_requests; DROP FUNCTION fail_stamp()')
+        self.assertEqual(self.conn.execute('SELECT status,ad_counted FROM chat_requests WHERE id=%s', (rid,)).fetchone(), ('completed', False))
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM conversation_messages WHERE chat_request_id=%s', (rid,)).fetchone()[0], 1)
+
+    def test_finalization_commit_failure_preserves_processing_and_no_answer(self):
+        chat, rid, token, response = self.finalization_probe()
+        self.conn.execute("CREATE FUNCTION fail_answer_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$")
+        self.conn.execute('CREATE CONSTRAINT TRIGGER fail_answer_commit AFTER INSERT ON conversation_messages DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_answer_commit()')
+        try:
+            with self.assertRaises(self.pg.Error):
+                chat._finalize_request(rid, token, self.user, response, ad_eligible=True)
+        finally:
+            self.conn.execute('DROP TRIGGER fail_answer_commit ON conversation_messages; DROP FUNCTION fail_answer_commit()')
+        self.assertEqual(self.conn.execute('SELECT status FROM chat_requests WHERE id=%s', (rid,)).fetchone()[0], 'processing')
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM conversation_messages WHERE chat_request_id=%s', (rid,)).fetchone()[0], 0)
+
+    def test_lost_commit_ack_keeps_one_answer_and_one_ad_count(self):
+        self.activate(frequency=1)
+        chat, rid, token, response = self.finalization_probe()
+        original_pool = self.pool
+        pg = self.pg
+        class LostAcknowledgement:
+            @contextmanager
+            def connection(self):
+                with original_pool.connection() as conn:
+                    yield conn
+                raise pg.OperationalError('Synthetic lost acknowledgement after commit')
+        chat.pool = LostAcknowledgement()
+        with self.assertRaises(self.pg.OperationalError):
+            chat._finalize_request(rid, token, self.user, response, ad_eligible=True)
+        self.assertEqual(self.conn.execute('SELECT final_response FROM chat_requests WHERE id=%s', (rid,)).fetchone()[0], response)
+        chat.pool = original_pool
+        with self.assertRaises(chat.ChatLeaseLostError):
+            chat._finalize_request(rid, token, self.user, response, ad_eligible=True)
+        ads.synchronize(self.pool, self.user)
+        ads.synchronize(self.pool, self.user)
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM conversation_messages WHERE chat_request_id=%s', (rid,)).fetchone()[0], 1)
+        self.assertEqual(self.conn.execute('SELECT completed_count FROM ad_user_state WHERE user_id=%s', (self.user.user_id,)).fetchone()[0], 1)
 
     def test_timeout_is_bounded_and_future_policy_is_off(self):
         self.activate();self.complete();key=self.complete()

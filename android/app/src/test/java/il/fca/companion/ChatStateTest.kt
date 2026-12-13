@@ -60,6 +60,7 @@ class ChatStateTest {
         assertTrue(vm.sendMessage(" hello ")); assertFalse(vm.sendMessage("again"))
         yield(); gate.complete(Unit); yield()
         assertEquals(1, ids); assertEquals("hello", vm.state.pendingRequest!!.message)
+        assertNull(vm.state.lastLiveReply)
         assertEquals(1, vm.state.messages.size)
         assertTrue(vm.state.offersRetry(vm.state.messages.single()))
         assertFalse(vm.state.copy(error=ChatFailure(ChatFailure.Kind.TERMINAL)).offersRetry(vm.state.messages.single()))
@@ -67,6 +68,7 @@ class ChatStateTest {
         api.action = { reply(it) }
         assertTrue(vm.retryPendingRequest()); yield()
         assertEquals(api.calls[0], api.calls[1]); assertEquals(1, ids)
+        assertEquals(id, vm.state.lastLiveReply)
         assertEquals(2, vm.state.messages.size); assertNull(vm.state.pendingRequest)
         assertFalse(vm.state.offersRetry(vm.state.messages.first()))
         assertFalse(vm.retryPendingRequest())
@@ -131,6 +133,7 @@ class ChatStateTest {
         vm.refreshConsent();yield()
         vm.refreshConsent();vm.loadHistory(); yield(); vm.refreshConsent();vm.loadHistory(); yield()
         assertEquals(listOf("user", "assistant"), vm.state.messages.map { it.message.role })
+        assertNull(vm.state.lastLiveReply)
         api.rows = emptyList(); vm.refreshConsent();vm.loadHistory(); yield(); assertEquals(2,vm.state.messages.size) // Refresh retains already loaded weekly pages.
     }
     @Test fun entryLoadsHistoryOncePerOwner() = runBlocking {

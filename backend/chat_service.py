@@ -143,8 +143,8 @@ def _consent_required(conn, user_id):
 
 def _claim_request(current_user, request_id, message, lease_token, *, display_message=None, started_at=None, recovery_protocol=None, retry_failed_attempt=None, requires_ai=False):
     with pool.connection() as conn:
-        require_user(conn, current_user.user_id)
         with conn.transaction():
+            require_user(conn, current_user.user_id)
             conn.execute("SELECT pg_advisory_xact_lock(%s, %s)",
                          (1178686275, current_user.user_id))
             from chat_recovery import enabled as recovery_enabled, admission
@@ -382,8 +382,8 @@ def get_chat_history(current_user, limit=CHAT_HISTORY_LIMIT):
 def _finalize_request(chat_request_id, lease_token, current_user, response, *, ad_eligible=False):
     assistant = response["assistant_message"]
     with pool.connection() as conn:
-        require_user(conn, current_user.user_id)
         with conn.transaction():
+            require_user(conn, current_user.user_id)
             owned = conn.execute(
                 """
                 SELECT id

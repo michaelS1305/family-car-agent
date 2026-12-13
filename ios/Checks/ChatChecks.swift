@@ -164,6 +164,7 @@ protocol ObservableObject: AnyObject {}
             check(historyNotice.isPresented && consentModel.historyLoaded,"loaded history and refreshed consent leave modal visible")
         }
         check(consentModel.messages.count == 40,"long history loaded while consent remains visible")
+        check(consentModel.lastLiveReply == nil, "history does not animate")
         check(consentGateway.consent.state == "undecided" && consentGateway.calls.isEmpty,"presentation refresh never submits consent or AI")
 
         consentModel.refreshConsent(decision:"declined");await consentModel.waitForConsent()
@@ -333,10 +334,12 @@ protocol ObservableObject: AnyObject {}
 
         check(model.pending != nil && model.messages[0].delivery == .failed && !model.sending, "uncertain retained")
         check(adStarts.count == 1 && adAnswers.isEmpty, "uncertain response never signals display")
+        check(model.lastLiveReply == nil, "uncertain reply has no entrance")
         model.loadHistory(); await model.waitForOperation(); check(gateway.historyCalls == 3, "uncertain history remains readable")
         gateway.failure = nil; model.loadHistory(); await model.waitForOperation(); check(model.retry(), "retry accepted"); await model.waitForOperation()
         check(gateway.calls.count == 2 && gateway.calls[1].0 == original.0 && gateway.calls[1].1 == original.1, "same id and payload")
         check(adStarts == [original.0] && adAnswers == [original.0], "recovery emits answer for original live start only")
+        check(model.lastLiveReply == original.0, "recovery reveals the original answer")
         check(!model.offersRetry(for: model.messages[0]), "completed message copy only")
         check(model.messages.count == 2 && model.pending == nil && model.messages.allSatisfy { $0.delivery == .completed }, "no duplicate user")
         gateway.failure = limited; model.draft = "rate limited"; check(model.send(), "second request"); await model.waitForOperation()
@@ -344,6 +347,7 @@ protocol ObservableObject: AnyObject {}
         gateway.chatIdentity = ChatIdentity(owner: UUID(), user: 3, family: 4, generation: 1, version: 1)
         model.enter(); gateway.failure = nil; await model.waitForOperation()
         check(model.draft.isEmpty && model.messages.isEmpty && model.pending == nil, "new identity clears")
+        check(model.lastLiveReply == nil, "new identity clears reply presentation")
         gateway.pause = true; model.draft = "old account"; check(model.send(), "old send")
         while gateway.continuation == nil { await Task.yield() }
         let previous = gateway.chatIdentity!

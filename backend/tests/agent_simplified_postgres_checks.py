@@ -4,6 +4,68 @@ from uuid import uuid4
 from unittest.mock import Mock,patch
 
 class SimplifiedRuntimeChecks:
+    def test_context_init_rollback_and_lost_ack_preserve_one_revision(self):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from agent_runtime import AgentTools
+        rid,token=self.request()
+        def revisions():
+            return self.conn.execute('SELECT revision FROM chat_context WHERE user_id=%s AND family_id=%s',
+                                     (self.uid,self.family)).fetchall()
+        for committed in (False,True):
+            @contextmanager
+            def connection():
+                with self.database.pool.connection() as conn:
+                    yield conn
+                    if not committed:
+                        raise self.pg.OperationalError('before commit')
+                raise self.pg.OperationalError('lost acknowledgement')
+            with self.assertRaises(self.pg.OperationalError):
+                AgentTools(SimpleNamespace(connection=connection),self.user,rid,token,'synthetic')
+            self.assertEqual(revisions(),[(0,)] if committed else [])
+        tools=AgentTools(self.database.pool,self.user,rid,token,'synthetic')
+        self.assertEqual(tools.revision,0)
+        self.assertEqual(revisions(),[(0,)])
+
+    def context_tools(self):
+        from agent_runtime import AgentTools
+        return AgentTools(self.database.pool,self.user,*self.request(),'synthetic')
+
+    def test_context_lists_are_ordered_scoped_and_refreshed(self):
+        tools=self.context_tools()
+        self.assertEqual(tools.revision,0)
+        other=self.conn.execute("INSERT INTO families(name) VALUES('Other') RETURNING id").fetchone()[0]
+        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Other'),(%s,'Second')",(other,self.family))
+        self.conn.execute("INSERT INTO users(family_id,name) VALUES(%s,'Other'),(%s,'Second')",(other,self.family))
+        view=tools.prompt_context()
+        self.assertEqual([v['name'] for v in view['vehicles']],['Synthetic car','Second'])
+        self.assertEqual([m['name'] for m in view['members']],['Synthetic','Second'])
+        self.assertEqual(view['members'][0]['handle'],'self')
+        self.conn.execute('UPDATE vehicles SET retired_at=now() WHERE vehicle_ref=%s',(self.vehicle,))
+        self.assertEqual([v['name'] for v in tools.prompt_context()['vehicles']],['Second'])
+
+    def test_context_limits_are_independent(self):
+        from agent_proposals import ProposalError
+        tools=self.context_tools()
+        self.conn.execute("INSERT INTO vehicles(family_id,display_name) SELECT %s,'Car' FROM generate_series(1,63)",(self.family,))
+        self.conn.execute("INSERT INTO users(family_id,name) SELECT %s,'Member' FROM generate_series(1,63)",(self.family,))
+        view=tools.prompt_context()
+        self.assertEqual((len(view['vehicles']),len(view['members'])),(64,64))
+        self.conn.execute("INSERT INTO vehicles(family_id,display_name) VALUES(%s,'Extra')",(self.family,))
+        with self.assertRaisesRegex(ProposalError,'COMPLETE_DATASET_LIMIT_EXCEEDED'):
+            tools.prompt_context()
+        self.conn.execute("UPDATE vehicles SET retired_at=now() WHERE family_id=%s AND display_name='Extra'",(self.family,))
+        self.conn.execute("INSERT INTO users(family_id,name) VALUES(%s,'Extra')",(self.family,))
+        with self.assertRaisesRegex(ProposalError,'COMPLETE_DATASET_LIMIT_EXCEEDED'):
+            tools.prompt_context()
+
+    def test_context_rechecks_membership_after_initialization(self):
+        from agent_proposals import ProposalError
+        tools=self.context_tools()
+        self.conn.execute('UPDATE users SET family_id=NULL WHERE id=%s',(self.uid,))
+        with self.assertRaisesRegex(ProposalError,'CONTEXT_CHANGED'):
+            tools.prompt_context()
+
     def test_missing_vehicle_all_business_paths_offer_family_choices(self):
         actions=('vehicles','reservations','maintenance','availability','history','statistics','latest_event',
                  'create_reservation','update_reservation','cancel_reservation','create_maintenance',
@@ -237,7 +299,16 @@ class SimplifiedRuntimeChecks:
         with self.assertRaises(ProposalError):old.dispatch('create_maintenance',{'description':'old','date':{'date':'2031-01-06'}})
         self.assertEqual(self.conn.execute('SELECT count(*) FROM chat_action_proposals WHERE user_id=%s',(self.uid,)).fetchone()[0],0)
 
+    def grant_chat_consent(self):
+        import ai_consent
+        from types import SimpleNamespace
+        result = ai_consent.change(self.database.pool, self.auth, SimpleNamespace(
+            state='granted', notice_version=ai_consent.VERSION,
+            expected_revision=0, operation_id=uuid4()))
+        self.assertTrue(result['allowed'])
+
     def test_simplified_actual_chat_route_and_lost_ack_recovery(self):
+        self.grant_chat_consent()
         import chat_service,ai_service,os
         from types import SimpleNamespace
         import json
@@ -320,6 +391,7 @@ class SimplifiedRuntimeChecks:
         self.assertEqual(result['result']['items'],[])
 
     def test_phase1_create_denial_actual_chat_and_replay(self):
+        self.grant_chat_consent()
         import chat_service,ai_service,os
         from types import SimpleNamespace
         import json

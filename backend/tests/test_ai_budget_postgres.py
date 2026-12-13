@@ -86,6 +86,31 @@ class BudgetPostgresTests(unittest.TestCase):
         for table in ('ai_provider_calls','ai_call_permits','ai_budget_periods'):
             self.assertEqual(self.conn.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
 
+    def test_admission_starts_root_transaction_before_identity(self):
+        import psycopg
+        from unittest.mock import patch
+        original = psycopg.Connection.transaction
+        states = []
+        def transaction(conn, *args, **kwargs):
+            states.append(conn.info.transaction_status)
+            return original(conn, *args, **kwargs)
+        with patch.object(psycopg.Connection, 'transaction', transaction):
+            self.admit()
+        self.assertEqual(states, [psycopg.pq.TransactionStatus.IDLE])
+
+    def test_admission_deferred_commit_failure_rolls_back_all_accounting(self):
+        self.conn.execute("CREATE FUNCTION fail_admission_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic'; END $$")
+        self.conn.execute('CREATE CONSTRAINT TRIGGER fail_admission_commit AFTER INSERT ON ai_call_permits DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_admission_commit()')
+        try:
+            with self.assertRaises(Exception):
+                self.admit()
+            for table in ('ai_provider_calls', 'ai_call_permits', 'ai_budget_periods'):
+                self.assertEqual(self.conn.execute('SELECT count(*) FROM '+table).fetchone()[0], 0)
+        finally:
+            self.conn.execute('DROP TRIGGER fail_admission_commit ON ai_call_permits; DROP FUNCTION fail_admission_commit()')
+        self.admit()
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM ai_provider_calls').fetchone()[0], 1)
+
     def test_migration_permissions_and_rename(self):
         self.assertIsNone(self.conn.execute("SELECT to_regclass('public.gemini_call_permits')").fetchone()[0])
         self.assertEqual(self.conn.execute('SELECT capacity_pool,max_concurrency FROM ai_capacity_policies').fetchone(),('ai-default',50))

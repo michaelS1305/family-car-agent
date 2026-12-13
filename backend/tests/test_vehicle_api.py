@@ -121,6 +121,7 @@ class VehicleApiPostgresTests(unittest.TestCase):
     person = fixtures.LifecyclePostgresTests.person
     call = fixtures.LifecyclePostgresTests.call
     vehicle = fixtures.LifecyclePostgresTests.vehicle
+    payload = fixtures.LifecyclePostgresTests.payload
     device = fixtures.LifecyclePostgresTests.device
     event = fixtures.LifecyclePostgresTests.event
 

@@ -10,6 +10,9 @@ from identity import CurrentUser
 
 
 def load_chat_service():
+    # Load the driver outside patch.dict: restoring sys.modules must not unload
+    # newly imported psycopg modules while its C extension retains error types.
+    import psycopg_pool
     database_stub = types.ModuleType("database")
     database_stub.pool = Mock()
     database_stub._create_reservation_on_connection = Mock()
@@ -30,6 +33,23 @@ def load_chat_service():
 
 
 chat = load_chat_service()
+
+
+class DriverImportIsolationTests(unittest.TestCase):
+    def test_helper_preserves_driver_modules_in_a_fresh_interpreter(self):
+        import subprocess
+        code = """import sys
+sys.path.insert(0, 'tests')
+import test_chat_service
+assert 'psycopg' in sys.modules, 'mock scope unloaded the C-backed driver'
+assert 'psycopg_pool' in sys.modules
+original = sys.modules['psycopg']
+import psycopg
+assert psycopg is original
+"""
+        result = subprocess.run([sys.executable, '-c', code],
+                                cwd=Path(__file__).parents[1], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ChatOrchestrationTests(unittest.TestCase):

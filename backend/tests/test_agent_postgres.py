@@ -81,6 +81,7 @@ class AgentPostgresTests(SimplifiedRuntimeChecks,unittest.TestCase):
         cls.conn.execute('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO PUBLIC, anon, authenticated, service_role')
         cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026112901_agent_proposals.sql').read_text(encoding='utf-8-sig'))
         cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026120301_ai_provider_budget.sql').read_text(encoding='utf-8'))
+        cls.conn.execute((Path(__file__).parents[2]/'supabase/manual_migrations/2026120901_ai_consent.sql').read_text(encoding='utf-8'))
         cls.conn.execute("INSERT INTO ai_budget_policies VALUES('development',true,3000000000,200,3000,now())")
         # No service calls: actual database helpers use this verified local pool only.
         os.environ['DATABASE_URL']=DSN
