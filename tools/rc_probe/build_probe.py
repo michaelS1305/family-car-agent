@@ -153,15 +153,14 @@ def credentials(tmp):
     for name in (CERT, PROFILE):
         os.environ.pop(name)
     profile = plistlib.loads(call("Profile", "security", "cms", "-D", "-i", str(profile_file)))
-    signing.verify_profile(profile)
-    identifier = str(uuid.UUID(profile["UUID"])).upper()
-    directory = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
-    directory.mkdir(parents=True, exist_ok=True)
-    installed = directory / (identifier + ".mobileprovision")
+    allowed, _ = signing.verify_profile(profile)
+    uuid.UUID(profile["UUID"])
+    entitlements = {key: allowed[key] for key in (
+        "application-identifier", "com.apple.developer.team-identifier",
+        "get-task-allow", "keychain-access-groups")}
     original = signing.get_user_keychains()
     chain = tmp / "probe.keychain-db"
     pin = secrets.token_urlsafe(32)
-    created = False
     try:
         call("Create", "security", "create-keychain", "-p", pin, str(chain))
         call("Unlock", "security", "unlock-keychain", "-p", pin, str(chain))
@@ -173,23 +172,20 @@ def credentials(tmp):
              "apple-tool:,apple:,codesign:", "-s", "-k", pin, str(chain))
         signing.set_user_keychains([str(chain), *original])
         identity = signing.signing_identity(chain, profile["DeveloperCertificates"])
-        if installed.exists():
-            require(installed.read_bytes() == profile_file.read_bytes(), "Profile collision")
-        else:
-            with installed.open("xb") as target:
-                created = True
-                target.write(profile_file.read_bytes())
-        yield identifier, identity, profile_file.read_bytes()
+        # Prove private key access before spending time resolving packages.
+        check = tmp / "signing-preflight"
+        shutil.copyfile("/usr/bin/true", check)
+        check.chmod(0o755)
+        call("Preflight signing", "codesign", "--force", "--sign", identity,
+             "--keychain", str(chain), "--timestamp=none", str(check))
+        call("Preflight verification", "codesign", "--verify", "--strict", str(check))
+        yield chain, identity, profile_file.read_bytes(), entitlements
     finally:
         try:
-            if created:
-                installed.unlink()
+            signing.set_user_keychains(original)
         finally:
-            try:
-                signing.set_user_keychains(original)
-            finally:
-                if chain.exists():
-                    call("Delete", "security", "delete-keychain", str(chain))
+            if chain.exists():
+                call("Delete", "security", "delete-keychain", str(chain))
 
 
 def validate(info, ent):
@@ -204,13 +200,29 @@ def validate(info, ent):
                 for group in ent.get("keychain-access-groups", [])), "Shared keychain")
 
 
-def verify(app, identity, profile, tmp):
+def sign_probe(app, chain, identity, profile, entitlements, tmp):
+    validate(signing.app_info(app), entitlements)
+    require(not any(p.is_symlink() for p in app.rglob("*")), "Unexpected symlink")
+    with (app / "embedded.mobileprovision").open("xb") as stream:
+        stream.write(profile)
+    rights = tmp / "probe-entitlements.plist"
+    rights.write_bytes(plistlib.dumps(entitlements))
+    args = ("codesign", "--force", "--sign", identity, "--keychain", str(chain),
+            "--timestamp=none")
+    nested = (p for p in app.rglob("*") if p.suffix in (".framework", ".dylib"))
+    for item in sorted(nested, key=lambda p: len(p.parts), reverse=True):
+        call("Nested code signing", *args, str(item))
+    call("Application signing", *args, "--entitlements", str(rights), str(app))
+
+
+def verify(app, identity, profile, entitlements):
     call("Verify", "codesign", "--verify", "--deep", "--strict", str(app))
-    validate(signing.app_info(app), signing.signed_entitlements(app))
+    actual = signing.signed_entitlements(app)
+    validate(signing.app_info(app), actual)
+    require(actual == entitlements, "Signed entitlements mismatch")
     require((app / "embedded.mobileprovision").read_bytes() == profile, "Profile mismatch")
-    call("Signer", "codesign", "-d", "--extract-certificates", str(tmp / "leaf"), str(app))
-    require(hashlib.sha1((tmp / "leaf0").read_bytes()).hexdigest().upper() == identity,
-            "Signer mismatch")
+    call("Signer", "codesign", "--verify", "--strict", "-R",
+         f'=certificate leaf = H"{identity}"', str(app))
     require(call("Architecture", "xcrun", "lipo", "-archs",
                  str(app / "SandboxProbe")).strip() == b"arm64", "Wrong architecture")
     for path in app.rglob("*"):
@@ -237,7 +249,7 @@ def build():
     with tempfile.TemporaryDirectory() as scratch:
         tmp = Path(scratch)
         print("Development certificate and profile preflight", flush=True)
-        with credentials(tmp) as (identifier, identity, profile):
+        with credentials(tmp) as (chain, identity, profile, entitlements):
             print("Checking catalog and project", flush=True)
             call("Project", "plutil", "-lint", str(PROJECT / "project.pbxproj"))
             call("Catalog", "xcrun", "swiftc", str(HERE / "Catalog.swift"),
@@ -247,18 +259,19 @@ def build():
             project = ["xcodebuild", "-project", str(PROJECT), "-scheme", "SandboxProbe",
                        "-derivedDataPath", str(tmp / "derived")]
             call("Resolve", *project, "-resolvePackageDependencies")
-            print("Compiling and signing iPhone Debug", flush=True)
+            print("Compiling iPhone Debug before signing", flush=True)
             compile_probe(*project, "-configuration", "Debug", "-destination",
                  "generic/platform=iOS", "-disableAutomaticPackageResolution",
-                 "ARCHS=arm64", "PROBE_TEAM=" + signing.TEAM,
-                 "PROBE_IDENTITY=" + identity, "PROBE_PROFILE=" + identifier,
+                 "ARCHS=arm64", "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
                  "build")
-            print("Verifying signed application", flush=True)
             payload = tmp / "Payload"
             payload.mkdir()
             app = payload / "SandboxProbe.app"
             shutil.move(tmp / "derived/Build/Products/Debug-iphoneos/SandboxProbe.app", app)
-            verify(app, identity, profile, tmp)
+            print("Signing probe with verified Development identity", flush=True)
+            sign_probe(app, chain, identity, profile, entitlements, tmp)
+            print("Verifying signed application", flush=True)
+            verify(app, identity, profile, entitlements)
             call("Package", "ditto", "-c", "-k", "--keepParent", str(payload), str(tmp / IPA))
             with zipfile.ZipFile(tmp / IPA) as archive:
                 require(archive.testzip() is None and

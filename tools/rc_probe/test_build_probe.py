@@ -1,5 +1,5 @@
 """Offline guard, signing and cleanup checks. No Apple commands or real credentials."""
-from contextlib import redirect_stderr
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
 import os
 from pathlib import Path
@@ -13,6 +13,12 @@ import build_probe as job
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_profile_lookup_does_not_infer_invalid_certificate(self):
+        output = (b"error: No profile for team 'private' matching 'hidden' found: "
+                  b"Xcode couldn't find any provisioning profiles (in target 'SandboxProbe')")
+        self.assertEqual(job.build_diagnostics(output),
+                         ["Xcode no matching profile for team SandboxProbe"])
+
     def test_unknown_swift_error_exposes_only_safe_context(self):
         output = (b"/Users/private/Probe.swift:87: fatal error: unexpected async closure "
                   b"'privateName' uses MainActor example@example.invalid\n")
@@ -118,6 +124,73 @@ class ProbeBuildTests(unittest.TestCase):
                 with job.credentials(Path(tmp)):
                     self.fail("bad input accepted")
 
+    def test_failed_signing_stops_before_packaging(self):
+        def fake(label, *args):
+            return {"CPU": b"arm64", "Xcode": b"Xcode 26.6", "Source": b"fixture"}.get(label)
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(job, "ROOT", Path(directory)), patch.object(job.os, "chdir"), \
+                patch.object(job.os, "umask"), patch.object(job.shutil, "move"), \
+                patch.dict(os.environ, {**self.env, "CM_COMMIT": "fixture"}), \
+                patch.object(job, "call", side_effect=fake) as calls, \
+                patch.object(job, "credentials", return_value=nullcontext(
+                    ("chain", "identity", b"profile", self.ent))), \
+                patch.object(job, "compile_probe") as compile_step, \
+                patch.object(job, "sign_probe", side_effect=job.signing.SignError("blocked")), \
+                redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(job.signing.SignError, "blocked"):
+                job.build()
+            compile_step.assert_called_once()
+            self.assertIn("CODE_SIGNING_ALLOWED=NO", compile_step.call_args.args)
+            self.assertIn("CODE_SIGNING_REQUIRED=NO", compile_step.call_args.args)
+            self.assertFalse(any(arg.startswith("PROBE_") for arg in compile_step.call_args.args))
+            self.assertNotIn("Package", [c.args[0] for c in calls.call_args_list])
+            self.assertFalse((Path(directory) / "probe-output").exists())
+
+    def test_manual_signing_sequence(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(job, "call") as call, \
+                patch.object(job.signing, "app_info", return_value=self.info):
+            tmp = Path(directory)
+            app = tmp / "SandboxProbe.app"
+            framework = app / "Frameworks" / "Sample.framework"
+            framework.mkdir(parents=True)
+            lib = framework / "inner.dylib"
+            lib.touch()
+            chain = tmp / "chain"
+            job.sign_probe(app, chain, "identity", b"profile", self.ent, tmp)
+            self.assertEqual((app / "embedded.mobileprovision").read_bytes(), b"profile")
+            self.assertEqual([c.args[-1] for c in call.call_args_list],
+                             list(map(str, [lib, framework, app])))
+            for c in call.call_args_list:
+                self.assertEqual(c.args[1:7], ("codesign", "--force", "--sign", "identity",
+                                               "--keychain", str(chain)))
+            self.assertEqual(plistlib.loads(Path(call.call_args.args[-2]).read_bytes()), self.ent)
+
+    def test_wrong_bundle_never_signed(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(job, "call") as call, \
+                patch.object(job.signing, "app_info", return_value={
+                    **self.info, "CFBundleIdentifier": "other"}):
+            tmp = Path(directory)
+            with self.assertRaises(job.signing.SignError):
+                job.sign_probe(tmp, tmp / "chain", "identity", b"profile", self.ent, tmp)
+            call.assert_not_called()
+
+    def test_final_verification(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(job, "call", return_value=b"arm64") as call, \
+                patch.object(job.signing, "app_info", return_value=self.info), \
+                patch.object(job.signing, "signed_entitlements", return_value=self.ent):
+            app = Path(directory)
+            (app / "embedded.mobileprovision").write_bytes(b"profile")
+            job.verify(app, "identity", b"profile", self.ent)
+            call.assert_any_call("Verify", "codesign", "--verify", "--deep", "--strict", str(app))
+            call.assert_any_call("Signer", "codesign", "--verify", "--strict", "-R",
+                                 '=certificate leaf = H"identity"', str(app))
+            with self.assertRaisesRegex(job.signing.SignError, "Profile mismatch"):
+                job.verify(app, "identity", b"other", self.ent)
+            with self.assertRaisesRegex(job.signing.SignError, "entitlements mismatch"):
+                job.verify(app, "identity", b"profile", {**self.ent, "extra": True})
+
     def test_cleanup_after_failure(self):
         profile = plistlib.dumps(dict(UUID=str(uuid.uuid4()), DeveloperCertificates=[b"stub"]))
         def fake(label, *args):
@@ -132,13 +205,22 @@ class ProbeBuildTests(unittest.TestCase):
                 patch.object(job, "call", side_effect=fake) as calls, \
                 patch.object(job.signing, "get_user_keychains", return_value=["old"]), \
                 patch.object(job.signing, "set_user_keychains") as keys, \
-                patch.object(job.signing, "verify_profile"), \
+                patch.object(job.shutil, "copyfile", side_effect=lambda src, dst: dst.touch()), \
+                patch.object(job.signing, "verify_profile", return_value=({
+                    **self.ent, "keychain-access-groups": [self.ent["application-identifier"]],
+                    "aps-environment": "development"}, None)), \
                 patch.object(job.signing, "signing_identity", return_value="identity"):
             with self.assertRaisesRegex(RuntimeError, "synthetic"):
-                with job.credentials(Path(tmp)):
+                with job.credentials(Path(tmp)) as (chain, identity, raw, rights):
                     self.assertNotIn(job.PASSWORD, os.environ)
                     self.assertFalse((Path(tmp) / "dev.p12").exists())
-                    self.assertEqual(len(list(Path(tmp).rglob("*.mobileprovision"))), 2)
+                    self.assertEqual(list(Path(tmp).rglob("*.mobileprovision")),
+                                     [Path(tmp) / "dev.mobileprovision"])
+                    self.assertEqual(raw, b"b")
+                    self.assertEqual(identity, "identity")
+                    self.assertNotIn("aps-environment", rights)
+                    self.assertEqual(calls.call_args.args[0], "Preflight verification")
+                    self.assertTrue(chain.exists())
                     raise RuntimeError("synthetic")
             keys.assert_called_with(["old"])
             self.assertEqual(calls.call_args.args[0], "Delete")
