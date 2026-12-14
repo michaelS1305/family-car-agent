@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -30,6 +32,108 @@ finally:
     sys.path.pop(0)
 require = signing.require
 call = signing.call
+
+
+# Only emit fixed descriptions and probe source coordinates. Xcode can echo
+# command lines, secret values, certificate subjects and paths even on error lines.
+DIAGNOSTICS = (
+    ("doesn't include signing certificate", "profile excludes signing certificate"),
+    ("capability", "capability error"),
+    ("entitlement", "entitlement error"),
+    ("has expired", "expiration reported"),
+    ("no profiles for", "no matching provisioning profile"),
+    ("no profile for team", "no matching profile for team"),
+    ("no signing certificate", "signing certificate unavailable"),
+    ("requires a development team", "missing development team"),
+    ("conflicting provisioning settings", "conflicting provisioning settings"),
+    ("errsecinternalcomponent", "codesign errSecInternalComponent"),
+    ("user interaction is not allowed", "keychain interaction denied"),
+    ("provisioning profile", "provisioning profile error"),
+    ("no such module", "module not found"),
+    ("missing package product", "package product missing"),
+    ("ambiguous", "ambiguous reference"),
+    ("has no member", "member unavailable"),
+    ("cannot find", "unresolved reference"),
+    ("cannot convert", "type conversion failed"),
+    ("cannot be inferred", "type inference failed"),
+    ("unable to type-check", "type checker complexity limit"),
+    ("isolation", "actor isolation violation"),
+    ("actor-isolated", "actor isolation violation"),
+    ("sendable", "Sendable constraint"),
+    ("is only available", "API availability"),
+    ("argument label", "argument label mismatch"),
+    ("missing argument", "missing argument"),
+    ("extra argument", "extra argument"),
+    ("undefined symbols", "undefined symbols"),
+    ("duplicate symbol", "duplicate symbol"),
+    ("linker command failed", "linker failed"),
+    ("command codesign failed", "codesign failed"),
+)
+
+
+def unknown_context(line):
+    # Never echo arbitrary words, quoted values or paths, even in compiler errors.
+    terms = ("fatal", "swiftc", "clang", "ld", "codesign", "xcodebuild", "package",
+             "module", "framework", "library", "symbol", "architecture", "arm64",
+             "target", "deployment", "version", "SDK", "plist", "resource", "file",
+             "certificate", "identity", "keychain", "profile", "signing", "permission",
+             "missing", "invalid", "incompatible", "unsupported", "denied", "required",
+             "expected", "unexpected", "conflict", "multiple", "duplicate", "failed",
+             "type", "protocol", "conformance", "initializer", "closure", "generic",
+             "parameter", "property", "method", "async", "await", "throws", "actor",
+             "MainActor", "access", "inaccessible", "deprecated", "unavailable")
+    line = re.sub(r"""'[^']*'|"[^"]*"|\S*[@/=]\S*""", " ", line)
+    words = set(re.findall(r"[a-z0-9_]+", line.lower()))
+    return [term for term in terms if term.lower() in words][:10]
+
+
+def build_diagnostics(output):
+    findings, phases = [], []
+    failed_commands = False
+    for line in output.decode("utf-8", errors="replace").splitlines():
+        line = re.sub(r"\x1b\[[0-9;]*m", "", line)
+        if line.strip() == "The following build commands failed:":
+            failed_commands = True
+            continue
+        phase = re.match(r"\s*(SwiftCompile|SwiftEmitModule|CodeSign|Ld|ProcessInfoPlistFile|"
+                         r"ProcessProductPackaging|CompileSwift|CompileC|SwiftDriver|"
+                         r"SwiftDriverJobDiscovery|CompileAssetCatalog|CopySwiftLibs|"
+                         r"PhaseScriptExecution|Validate|GenerateDSYMFile)\b", line)
+        if phase:
+            phases.append(phase[1])
+            if failed_commands:
+                item = "Failed command: " + phase[1]
+                if item not in findings and len(findings) < 12:
+                    findings.append(item)
+        if re.match(r"^\s*ld:\s*warning:", line, re.I):
+            continue
+        if not re.search(r"\berror:|^ld:|^Undefined symbols|errSecInternalComponent|"
+                         r"User interaction is not allowed", line, re.I):
+            continue
+        location = re.search(r"(?:^|/)((?:Probe|Catalog)\.swift:[0-9]{1,6}(?::[0-9]{1,5})?):", line)
+        where = location[1] if location else "Xcode"
+        lower = line.lower()
+        reason = next((label for pattern, label in DIAGNOSTICS if pattern in lower),
+                      "unclassified error")
+        symbols = [s for s in ("RevenueCat", "StoreKit", "SwiftUI", "Purchases",
+                               "CustomerInfo", "StoreProduct", "AppTransaction",
+                               "fetchCurrent", "logHandler", "SandboxProbe")
+                   if re.search(r"\b" + s + r"\b", line)]
+        context = unknown_context(line) if reason == "unclassified error" else []
+        item = " ".join([where, reason, *symbols, *context])
+        if item not in findings and len(findings) < 12:
+            findings.append(item)
+    if phases:
+        findings.append("Last observed build phase: " + phases[-1])
+    return findings or ["No recognized Xcode diagnostic"]
+
+
+def compile_probe(*args):
+    result = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode:
+        for finding in build_diagnostics(result.stdout):
+            print("Probe diagnostic:", finding, file=sys.stderr)
+        raise signing.SignError(f"Build failed (exit {result.returncode})")
 
 
 def guard(env):
@@ -144,7 +248,7 @@ def build():
                        "-derivedDataPath", str(tmp / "derived")]
             call("Resolve", *project, "-resolvePackageDependencies")
             print("Compiling and signing iPhone Debug", flush=True)
-            call("Build", *project, "-configuration", "Debug", "-destination",
+            compile_probe(*project, "-configuration", "Debug", "-destination",
                  "generic/platform=iOS", "-disableAutomaticPackageResolution",
                  "ARCHS=arm64", "PROBE_TEAM=" + signing.TEAM,
                  "PROBE_IDENTITY=" + identity, "PROBE_PROFILE=" + identifier,
