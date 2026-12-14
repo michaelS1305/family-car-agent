@@ -1,0 +1,178 @@
+"""Manual Codemagic job for the standalone Apple Development probe only."""
+from contextlib import contextmanager
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import secrets
+import shutil
+import sys
+import tempfile
+import uuid
+import zipfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+PROJECT = HERE / "SandboxProbe.xcodeproj"
+BUNDLE = "com.familycaragent.app.dev"
+IPA = "FCA-RevenueCat-Probe-Development.ipa"
+CERT = "FCA_IOS_DEV_CERT_P12_BASE64"
+PROFILE = "FCA_DEV_PROFILE_BASE64"
+PASSWORD = "FCA_IOS_DEV_CERT_P12_PASSWORD"
+spec = importlib.util.spec_from_file_location("signing", ROOT / "ios/Checks/sign-fca-dev.py")
+signing = importlib.util.module_from_spec(spec)
+sys.path.insert(0, str(ROOT / "ios/Checks"))
+try:
+    spec.loader.exec_module(signing)
+finally:
+    sys.path.pop(0)
+require = signing.require
+call = signing.call
+
+
+def guard(env):
+    require(env.get("CM_BRANCH") == "develop" and env.get("CM_TRIGGER_SOURCE") == "api"
+            and env.get("CM_PULL_REQUEST") == "false" and not env.get("CM_TAG")
+            and bool(env.get("CM_BUILD_STARTED_BY")), "Manual develop build required")
+
+
+@contextmanager
+def credentials(tmp):
+    p12 = tmp / "dev.p12"
+    profile_file = tmp / "dev.mobileprovision"
+    signing.decode_secret(CERT, p12)
+    signing.decode_secret(PROFILE, profile_file)
+    password = os.environ.pop(PASSWORD)
+    require(bool(password), "Missing password")
+    for name in (CERT, PROFILE):
+        os.environ.pop(name)
+    profile = plistlib.loads(call("Profile", "security", "cms", "-D", "-i", str(profile_file)))
+    signing.verify_profile(profile)
+    identifier = str(uuid.UUID(profile["UUID"])).upper()
+    directory = Path.home() / "Library/Developer/Xcode/UserData/Provisioning Profiles"
+    directory.mkdir(parents=True, exist_ok=True)
+    installed = directory / (identifier + ".mobileprovision")
+    original = signing.get_user_keychains()
+    chain = tmp / "probe.keychain-db"
+    pin = secrets.token_urlsafe(32)
+    created = False
+    try:
+        call("Create", "security", "create-keychain", "-p", pin, str(chain))
+        call("Unlock", "security", "unlock-keychain", "-p", pin, str(chain))
+        call("Timeout", "security", "set-keychain-settings", "-lut", "1500", str(chain))
+        call("Certificate import", "security", "import", str(p12), "-k", str(chain),
+             "-P", password, "-T", "/usr/bin/codesign")
+        p12.unlink()
+        call("Signing access", "security", "set-key-partition-list", "-S",
+             "apple-tool:,apple:,codesign:", "-s", "-k", pin, str(chain))
+        signing.set_user_keychains([str(chain), *original])
+        identity = signing.signing_identity(chain, profile["DeveloperCertificates"])
+        if installed.exists():
+            require(installed.read_bytes() == profile_file.read_bytes(), "Profile collision")
+        else:
+            with installed.open("xb") as target:
+                created = True
+                target.write(profile_file.read_bytes())
+        yield identifier, identity, profile_file.read_bytes()
+    finally:
+        try:
+            if created:
+                installed.unlink()
+        finally:
+            try:
+                signing.set_user_keychains(original)
+            finally:
+                if chain.exists():
+                    call("Delete", "security", "delete-keychain", str(chain))
+
+
+def validate(info, ent):
+    require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleExecutable"] == "SandboxProbe"
+            and info["CFBundleSupportedPlatforms"] == ["iPhoneOS"], "Wrong target")
+    require(ent["application-identifier"] == signing.TEAM + "." + BUNDLE
+            and ent["com.apple.developer.team-identifier"] == signing.TEAM
+            and ent["get-task-allow"] is True, "Wrong signing scope")
+    require(set(ent) <= {"application-identifier", "com.apple.developer.team-identifier",
+                         "get-task-allow", "keychain-access-groups"}, "Unexpected capability")
+    require(all(group == signing.TEAM + "." + BUNDLE
+                for group in ent.get("keychain-access-groups", [])), "Shared keychain")
+
+
+def verify(app, identity, profile, tmp):
+    call("Verify", "codesign", "--verify", "--deep", "--strict", str(app))
+    validate(signing.app_info(app), signing.signed_entitlements(app))
+    require((app / "embedded.mobileprovision").read_bytes() == profile, "Profile mismatch")
+    call("Signer", "codesign", "-d", "--extract-certificates", str(tmp / "leaf"), str(app))
+    require(hashlib.sha1((tmp / "leaf0").read_bytes()).hexdigest().upper() == identity,
+            "Signer mismatch")
+    require(call("Architecture", "xcrun", "lipo", "-archs",
+                 str(app / "SandboxProbe")).strip() == b"arm64", "Wrong architecture")
+    for path in app.rglob("*"):
+        require(not path.is_symlink() and path.suffix.lower() not in
+                {".p12", ".p8", ".pem", ".key", ".cer", ".env", ".xcconfig"}
+                and path.name != "GoogleService-Info.plist", "Unexpected resource")
+        if path.is_file() and path.name != "embedded.mobileprovision":
+            data = path.read_bytes()
+            require(b"-----BEGIN PRIVATE KEY" not in data and
+                    b"-----BEGIN RSA PRIVATE KEY" not in data, "Private key material")
+
+
+def build():
+    guard(os.environ)
+    os.umask(0o077)
+    os.chdir(ROOT)
+    require(call("CPU", "uname", "-m").strip() == b"arm64", "Wrong host")
+    require(call("Xcode", "xcodebuild", "-version").splitlines()[0] == b"Xcode 26.6",
+            "Wrong Xcode")
+    sha = call("Source", "git", "rev-parse", "HEAD").decode().strip()
+    require(sha == os.environ["CM_COMMIT"], "Source mismatch")
+    out = ROOT / "probe-output"
+    require(not out.exists(), "Output already exists")
+    with tempfile.TemporaryDirectory() as scratch:
+        tmp = Path(scratch)
+        print("Development certificate and profile preflight", flush=True)
+        with credentials(tmp) as (identifier, identity, profile):
+            print("Checking catalog and project", flush=True)
+            call("Project", "plutil", "-lint", str(PROJECT / "project.pbxproj"))
+            call("Catalog", "xcrun", "swiftc", str(HERE / "Catalog.swift"),
+                 str(HERE / "checks/main.swift"), "-o", str(tmp / "check"))
+            call("Run checks", str(tmp / "check"))
+            print("Resolving RevenueCat", flush=True)
+            project = ["xcodebuild", "-project", str(PROJECT), "-scheme", "SandboxProbe",
+                       "-derivedDataPath", str(tmp / "derived")]
+            call("Resolve", *project, "-resolvePackageDependencies")
+            print("Compiling and signing iPhone Debug", flush=True)
+            call("Build", *project, "-configuration", "Debug", "-destination",
+                 "generic/platform=iOS", "-disableAutomaticPackageResolution",
+                 "ARCHS=arm64", "PROBE_TEAM=" + signing.TEAM,
+                 "PROBE_IDENTITY=" + identity, "PROBE_PROFILE=" + identifier,
+                 "build")
+            print("Verifying signed application", flush=True)
+            payload = tmp / "Payload"
+            payload.mkdir()
+            app = payload / "SandboxProbe.app"
+            shutil.move(tmp / "derived/Build/Products/Debug-iphoneos/SandboxProbe.app", app)
+            verify(app, identity, profile, tmp)
+            call("Package", "ditto", "-c", "-k", "--keepParent", str(payload), str(tmp / IPA))
+            with zipfile.ZipFile(tmp / IPA) as archive:
+                require(archive.testzip() is None and
+                        "Payload/SandboxProbe.app/SandboxProbe" in archive.namelist(), "IPA invalid")
+        digest = hashlib.sha256((tmp / IPA).read_bytes()).hexdigest()
+        out.mkdir()
+        (out / "verification.json").write_text(json.dumps(dict(
+            commit=sha, architecture="arm64", configuration="Debug", bundle=BUNDLE,
+            signature_verified=True, profile_matched=True, sha256=digest)))
+        (out / "sha256.txt").write_text(f"{digest}  {IPA}\n")
+        shutil.copyfile(tmp / IPA, out / IPA)
+        print("Verified Development probe IPA")
+
+
+if __name__ == "__main__":
+    try:
+        build()
+    except Exception as error:
+        print("Probe failed:", str(error) if isinstance(error, signing.SignError)
+              else type(error).__name__, file=sys.stderr)
+        sys.exit(1)

@@ -34,6 +34,8 @@ Repository integrations include Supabase/PostgreSQL/Auth, OpenAI, Firebase/FCM/A
 
 ## Capability state in source
 
+The [StoreKit sandbox probe](tools/rc_probe/README.md) is a separate Development-only tool. It is outside both the shipping app and the Backend. Its observations grant no FCA permissions or benefits.
+
 | Capability | Implementation state and boundary |
 |---|---|
 | Accounts, families and vehicles | Implemented with authenticated family scope, onboarding legal acceptance, vehicle metadata and lifecycle controls |

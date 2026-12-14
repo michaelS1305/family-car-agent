@@ -1,0 +1,13 @@
+import Foundation
+let id = UUID()
+let a = Catalog.user(id, "A")
+precondition(a == Catalog.user(id, "A"))
+precondition(a != Catalog.user(UUID(), "A"))
+precondition(Set(Catalog.accounts.map { Catalog.user(id, $0) }).count == 3)
+precondition(Catalog.ids == ["fca_dev_plus_personal_monthly", "fca_dev_plus_family_s_monthly", "fca_dev_plus_family_m_monthly"])
+let fake = "appl_" + String(repeating: "x", count: 12)
+precondition(Catalog.valid("com.familycaragent.app.dev", fake))
+precondition(!Catalog.valid("com.familycaragent.app", fake))
+precondition(!Catalog.valid("com.familycaragent.app.dev", ""))
+precondition(!Catalog.valid("com.familycaragent.app.dev", "sk_" + fake))
+print("8 catalog and identity checks passed")

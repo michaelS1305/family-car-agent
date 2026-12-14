@@ -99,3 +99,23 @@ workflows:
       - $RUNNER_TEMP/metadata-report.json
       - $RUNNER_TEMP/fca-dev-signed/FCA-Dev-AppIntents-Development.ipa
       - $RUNNER_TEMP/fca-dev-signed/fca-dev-signing-report.json
+
+  ios-revenuecat-probe:
+    name: FCA Sandbox Probe
+    instance_type: mac_mini_m2
+    max_build_duration: 20
+    environment:
+      xcode: "26.6"
+      groups:
+        - fca_ios_development
+    scripts:
+      - name: Validate, build and verify isolated Development probe
+        script: |
+          set -euo pipefail
+          cd "$CM_BUILD_DIR"
+          unset FCA_IOS_DEV_GOOGLE_SERVICE_INFO_BASE64
+          python3 -B tools/rc_probe/build_probe.py
+    artifacts:
+      - probe-output/FCA-RevenueCat-Probe-Development.ipa
+      - probe-output/verification.json
+      - probe-output/sha256.txt

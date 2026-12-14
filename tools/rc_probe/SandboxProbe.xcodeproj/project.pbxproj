@@ -1,0 +1,43 @@
+// !$*UTF8*$!
+{
+ archiveVersion = 1;
+ classes = {};
+ objectVersion = 56;
+ objects = {
+ AAAAAAAAAAAAAAAAAAAAAA01 = {isa = PBXProject; attributes = {TargetAttributes = {AAAAAAAAAAAAAAAAAAAAAA02 = {SystemCapabilities = {com.apple.InAppPurchase = {enabled = 1;};};};};}; buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA03; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = AAAAAAAAAAAAAAAAAAAAAA04; packageReferences = (AAAAAAAAAAAAAAAAAAAAAA05); productRefGroup = AAAAAAAAAAAAAAAAAAAAAA06; targets = (AAAAAAAAAAAAAAAAAAAAAA02); };
+ AAAAAAAAAAAAAAAAAAAAAA02 = {isa = PBXNativeTarget; buildConfigurationList = AAAAAAAAAAAAAAAAAAAAAA07; buildPhases = (AAAAAAAAAAAAAAAAAAAAAA08, AAAAAAAAAAAAAAAAAAAAAA09); buildRules = (); dependencies = (); name = SandboxProbe; packageProductDependencies = (AAAAAAAAAAAAAAAAAAAAAA10); productName = SandboxProbe; productReference = AAAAAAAAAAAAAAAAAAAAAA11; productType = "com.apple.product-type.application"; };
+ AAAAAAAAAAAAAAAAAAAAAA03 = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA12); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+ AAAAAAAAAAAAAAAAAAAAAA04 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAA13, AAAAAAAAAAAAAAAAAAAAAA14, AAAAAAAAAAAAAAAAAAAAAA06); sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAA05 = {isa = XCRemoteSwiftPackageReference; repositoryURL = "https://github.com/RevenueCat/purchases-ios.git"; requirement = {kind = exactVersion; version = 5.109.0;}; };
+ AAAAAAAAAAAAAAAAAAAAAA06 = {isa = PBXGroup; children = (AAAAAAAAAAAAAAAAAAAAAA11); name = Products; sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAA07 = {isa = XCConfigurationList; buildConfigurations = (AAAAAAAAAAAAAAAAAAAAAA15); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
+ AAAAAAAAAAAAAAAAAAAAAA08 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAA16, AAAAAAAAAAAAAAAAAAAAAA17); runOnlyForDeploymentPostprocessing = 0; };
+ AAAAAAAAAAAAAAAAAAAAAA09 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AAAAAAAAAAAAAAAAAAAAAA18, AAAAAAAAAAAAAAAAAAAAAA19); runOnlyForDeploymentPostprocessing = 0; };
+ AAAAAAAAAAAAAAAAAAAAAA10 = {isa = XCSwiftPackageProductDependency; package = AAAAAAAAAAAAAAAAAAAAAA05; productName = RevenueCat; };
+ AAAAAAAAAAAAAAAAAAAAAA11 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SandboxProbe.app; sourceTree = BUILT_PRODUCTS_DIR; };
+ AAAAAAAAAAAAAAAAAAAAAA12 = {isa = XCBuildConfiguration; buildSettings = {SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone";}; name = Debug; };
+ AAAAAAAAAAAAAAAAAAAAAA13 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Probe.swift; sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAA14 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Catalog.swift; sourceTree = "<group>"; };
+ AAAAAAAAAAAAAAAAAAAAAA15 = {isa = XCBuildConfiguration; buildSettings = {
+ CODE_SIGN_STYLE = Manual;
+ DEVELOPMENT_TEAM = "$(PROBE_TEAM)";
+ CODE_SIGN_IDENTITY = "$(PROBE_IDENTITY)";
+ PROVISIONING_PROFILE_SPECIFIER = "$(PROBE_PROFILE)";
+ PRODUCT_BUNDLE_IDENTIFIER = com.familycaragent.app.dev;
+ PRODUCT_NAME = SandboxProbe;
+ SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG FCA_RC_DEV";
+ GENERATE_INFOPLIST_FILE = YES;
+ INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+ INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+ CURRENT_PROJECT_VERSION = 1;
+ MARKETING_VERSION = 1.0;
+ TARGETED_DEVICE_FAMILY = 1;
+ }; name = Debug; };
+ AAAAAAAAAAAAAAAAAAAAAA16 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA13; };
+ AAAAAAAAAAAAAAAAAAAAAA17 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA14; };
+ AAAAAAAAAAAAAAAAAAAAAA18 = {isa = PBXBuildFile; productRef = AAAAAAAAAAAAAAAAAAAAAA10; };
+ AAAAAAAAAAAAAAAAAAAAAA19 = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAAAA20; };
+ AAAAAAAAAAAAAAAAAAAAAA20 = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; path = System/Library/Frameworks/StoreKit.framework; sourceTree = SDKROOT; };
+ };
+ rootObject = AAAAAAAAAAAAAAAAAAAAAA01;
+}
