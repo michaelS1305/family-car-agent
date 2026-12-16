@@ -33,6 +33,17 @@ Use only the Development Apple public SDK key from the correct RevenueCat app. I
 
 Start with Fetch products and CustomerInfo. Confirm all three IDs and localized prices. Stop on unexpected products, environment or ownership. Only after explicit purchase approval use a Sandbox Apple Account. Purchase requires a verified sandbox AppTransaction. If unavailable, diagnose on device without bypassing the guard. Restore can affect attribution. Record only case label, synthetic account letter, expected and observed flags, error code and times. Never export raw receipts or SDK logs.
 
+For a separately approved Ask to Buy test, use Apple's Sandbox account settings.
+Pending means approval is outstanding. Refresh after Apple's decision, without
+resubmitting the purchase. The billing issue flag reflects the SDK detection date.
+Check grace expiry separately against the signed billing event.
+
+For an approved refund test, use Request Sandbox Refund and verify the product
+in Apple's sheet. The probe requires a single active, mapped Sandbox entitlement
+and a matching verified current StoreKit transaction owned by the purchaser.
+Missing or inconsistent identifiers block the request. A submitted request is
+not proof of revocation. Compare refreshed CustomerInfo and provider events.
+
 ## Isolated webhook receiver
 
 Use existing Uvicorn in an isolated environment. Supply through a private environment injector:
@@ -44,9 +55,42 @@ Use existing Uvicorn in an isolated environment. Supply through a private enviro
 - PROBE_PRIVATE_DIR is an existing owner-only encrypted directory outside the repository.
 
 Each secret must be distinct with at least 32 ASCII characters. Keep the evidence key stable across restarts.
-After separate approval, run locally from this directory with
-`uvicorn receiver:create --factory --interface asgi3 --lifespan off --host 127.0.0.1 --no-access-log`.
-No public route is provisioned. Before external delivery require approved HTTPS ingress, timeouts, rate and body limits, clock sync and no request/header logging. Route only POST /sandbox. Select only the Development Apple app and Sandbox in RevenueCat. Enable both Authorization and HMAC. Test invalid requests before any purchase.
+
+### Optional single delivery failure
+
+Leave `PROBE_FAIL_INITIAL_FOR` unset during normal operation. Only in an approved
+isolated run, set it at startup to the exact synthetic Catalog.user value for
+the designated tester. The first new authenticated Sandbox INITIAL_PURCHASE
+of Personal for that identity receives 503 **after** SQLite commits the event,
+delivery and a pseudonymous claim together. The claim is unique per synthetic
+identity in this evidence file and survives restart. Subsequent valid deliveries
+return 200 unless a real processing failure occurs. Verify one observation,
+two authenticated deliveries and a matching claim. A claim proves the decision
+to return 503, not receipt by the provider. Compare with provider delivery history.
+Remove the option on the next approved restart. Never reset evidence to rearm it.
+
+### Normal operation
+
+After separate approval, use `python -B receiver.py` from this directory with the existing
+Uvicorn environment. This starts one loopback worker on port 8765 with logging disabled,
+no WebSockets or forwarded headers and a concurrency limit of 16. The worker admits
+60 HTTP requests per rolling minute across all clients, including rejected requests.
+The counter resets on restart. Only POST /sandbox without a query string is accepted.
+The five-second total body timeout starts after headers. The body limit is 256 KiB.
+No public route is provisioned. Before external delivery require approved HTTPS ingress,
+header timeouts, clock sync and no request/header capture. Explicitly select the private
+agent configuration with inspection disabled. Confirm cloud capture is also off.
+Select only the Development Apple app and Sandbox in RevenueCat. Enable both
+Authorization and HMAC. Test invalid requests before any purchase.
+
+One observation per event and a delivery timeline are committed together. Count
+deliveries by event_id in deliveries. received_ms records local receipt in Unix
+milliseconds and signed_s is the signed Unix second. Identical envelope tags indicate
+indistinguishable signed requests, including possible replays. They count as authenticated
+receipts but never as new events. They do not prove distinct provider attempts.
+Older observations have one inferred initial row with unknown signature fields.
+Keep the original app and evidence key across restarts. Back up via SQLite's backup
+API into the same protected storage before opening a pre-existing evidence file.
 
 The probe verifies the [RevenueCat signature](https://www.revenuecat.com/docs/integrations/webhooks) over the unmodified bytes with ±300 seconds of clock tolerance. Signed retries with the same event ID return success after durable deduplication. Missing environment or app scope is rejected even for TEST or TRANSFER. Check actual provider fields before relying on those cases. Never relax isolation to accept a dashboard test. Acknowledgement is observation only. No entitlement decisions, reconciliation or FCA database access.
 
