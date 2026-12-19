@@ -1,4 +1,9 @@
-# Development-only StoreKit probe
+# Development-only billing probes
+
+See the [Android guide](android/README.md) for separate local verification, upload signing,
+Internal Testing and cross-store checks. Both tools use the same synthetic identity format.
+
+## StoreKit
 
 Standalone Debug iPhone target. No linkage from the FCA app, backend or release workflows.
 Run portable checks from this directory with `python -B -m unittest -v test_receiver` and
@@ -80,7 +85,15 @@ The five-second total body timeout starts after headers. The body limit is 256 K
 No public route is provisioned. Before external delivery require approved HTTPS ingress,
 header timeouts, clock sync and no request/header capture. Explicitly select the private
 agent configuration with inspection disabled. Confirm cloud capture is also off.
-Select only the Development Apple app and Sandbox in RevenueCat. Enable both
+For Apple-only use select only the Development Apple app and Sandbox in RevenueCat.
+For dual-store checks use one Development webhook with the same authorization and HMAC
+for both approved apps, Sandbox only. Keep PROBE_RC_APP_ID set to Apple and set
+PROBE_PLAY_APP_ID to the distinct Google app identifier. Unset PROBE_FAIL_INITIAL_FOR.
+The shared endpoint checks the signature before selecting the matching app and store.
+Apple keeps sandbox.sqlite3 and Google uses sandbox-play.sqlite3 under PROBE_PRIVATE_DIR.
+Use the same evidence key across both. Unknown products stay unmapped. Do not use a
+second webhook with different credentials on this endpoint. RTDN tests alone do not
+verify delivery to this receiver. Enable both
 Authorization and HMAC. Test invalid requests before any purchase.
 
 One observation per event and a delivery timeline are committed together. Count

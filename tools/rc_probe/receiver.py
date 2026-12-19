@@ -17,14 +17,18 @@ READ_SECONDS = 5
 REQUESTS_PER_MINUTE = 60
 PLANS = {f"fca_dev_plus_{name}_monthly": f"plus_{name}"
          for name in ("personal", "family_s", "family_m")}
+PLAY_PLANS = {f"fca_dev_{name}:monthly": name for name in PLANS.values()}
 EVENTS = set("""INITIAL_PURCHASE RENEWAL CANCELLATION UNCANCELLATION EXPIRATION
 PRODUCT_CHANGE BILLING_ISSUE TRANSFER TEMPORARY_ENTITLEMENT_GRANT REFUND_REVERSED
-SUBSCRIPTION_EXTENDED NON_RENEWING_PURCHASE TEST""".split())
+SUBSCRIPTION_EXTENDED SUBSCRIPTION_PAUSED NON_RENEWING_PURCHASE TEST""".split())
 
 
 class Probe:
     def __init__(self, path, app_id, authorization, signing, evidence_key, *,
-                 fail_initial_for=None):
+                 fail_initial_for=None, play_app_id=None):
+        if play_app_id is not None and (not play_app_id.strip() or play_app_id == app_id
+                                        or fail_initial_for is not None):
+            raise ValueError("Expected distinct apps and disabled fault injection")
         secrets = [authorization, signing, evidence_key]
         if (not app_id or len(set(secrets)) != 3 or
                 any(len(s.strip()) < 32 or not s.isascii() for s in secrets)):
@@ -39,8 +43,18 @@ class Probe:
                 raise ValueError("Expected a single synthetic probe identity")
             self.fail_user = self.tag(fail_initial_for)
         self.path = path
+        self.play_app = play_app_id
+        self.play_path = Path(path).with_name("sandbox-play.sqlite3")
+        if play_app_id and (self.play_path.resolve() == Path(path).resolve()
+                            or self.play_path.is_symlink()):
+            raise ValueError("Separate evidence databases required")
         self.arrivals = deque()
         self.lock = threading.Lock()
+        self.initialize(path, app_id)
+        if play_app_id:
+            self.initialize(self.play_path, play_app_id)
+
+    def initialize(self, path, app_id):
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS observations "
                        "(id TEXT PRIMARY KEY, received INTEGER, facts TEXT)")
@@ -52,7 +66,7 @@ class Probe:
             db.execute("CREATE TABLE IF NOT EXISTS deliveries (event_id TEXT NOT NULL, "
                        "received_ms INTEGER NOT NULL, signed_s INTEGER, envelope TEXT)")
             db.execute("CREATE INDEX IF NOT EXISTS delivery_event ON deliveries(event_id)")
-            if self.fail_user:
+            if self.fail_user and app_id == self.app:
                 db.execute("CREATE TABLE IF NOT EXISTS initial_failure "
                            "(user_tag TEXT PRIMARY KEY, event_id TEXT NOT NULL)")
             # A legacy observation proves one delivery, but not its signing time.
@@ -92,22 +106,35 @@ class Probe:
             if not isinstance(kind, str):
                 return 400
             # No automatic acceptance of environment-less transfers or dashboard tests.
-            if event.get("app_id") != self.app or event.get("environment") != "SANDBOX":
+            if event.get("environment") != "SANDBOX":
                 return 403
-            if event.get("store") != "APP_STORE" and kind not in ("TEST", "TRANSFER"):
+            if event.get("app_id") == self.app:
+                store, path, plans = "APP_STORE", self.path, PLANS
+            elif self.play_app and event.get("app_id") == self.play_app:
+                store, path, plans = "PLAY_STORE", self.play_path, PLAY_PLANS
+            else:
                 return 403
-            facts = {"type": kind if kind in EVENTS else "OTHER"}
+            if event.get("store") != store and not (
+                event.get("store") is None and kind in ("TEST", "TRANSFER")
+            ):
+                return 403
+            facts = {"type": kind if kind in EVENTS else "OTHER", "store": event.get("store")}
             for field in ("transaction_id", "original_transaction_id", "app_user_id",
                           "original_app_user_id"):
                 facts[field] = self.tag(event.get(field))
             for field in ("aliases", "transferred_from", "transferred_to"):
                 facts[field] = [self.tag(v) for v in event.get(field) or [] if self.tag(v)]
             for field in ("product_id", "new_product_id"):
-                facts[field] = PLANS.get(event.get(field))
+                value = event.get(field)
+                facts[field] = plans.get(value)
+                if store == "PLAY_STORE" and value is not None:
+                    facts[field + "_mapped"] = value in plans
+                    if value in plans:
+                        facts[field + "_base_plan"] = "monthly"
             facts["entitlements"] = [v for v in event.get("entitlement_ids") or []
                                      if v in PLANS.values()]
             for field in ("event_timestamp_ms", "purchased_at_ms", "expiration_at_ms",
-                          "grace_period_expiration_at_ms", "renewal_number"):
+                          "grace_period_expiration_at_ms", "auto_resume_at_ms", "renewal_number"):
                 if type(event.get(field)) is int:
                     facts[field] = event[field]
             for field in ("is_family_share", "is_trial_conversion"):
@@ -121,7 +148,7 @@ class Probe:
         except (KeyError, ValueError, TypeError, RecursionError):
             return 400
         envelope = self.tag("delivery:" + expected.hex())
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with closing(sqlite3.connect(path)) as db, db:
             fresh = db.execute(
                 "INSERT INTO observations VALUES (?,?,?) ON CONFLICT(id) DO NOTHING",
                 (event_id, now, json.dumps(facts))).rowcount == 1
@@ -189,7 +216,8 @@ def create():
     return Probe(folder / "sandbox.sqlite3", os.environ["PROBE_RC_APP_ID"],
                  os.environ["PROBE_AUTHORIZATION"], os.environ["PROBE_HMAC"],
                  os.environ["PROBE_EVIDENCE_KEY"],
-                 fail_initial_for=os.environ.get("PROBE_FAIL_INITIAL_FOR"))
+                 fail_initial_for=os.environ.get("PROBE_FAIL_INITIAL_FOR"),
+                 play_app_id=os.environ.get("PROBE_PLAY_APP_ID"))
 
 
 if __name__ == "__main__":
