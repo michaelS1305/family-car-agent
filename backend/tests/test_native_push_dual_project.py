@@ -171,7 +171,10 @@ class DualProjectTests(unittest.TestCase):
             finally:
                 await supervisor.close()
             self.assertEqual(supervisor.seconds,20)
-        with patch.dict(os.environ,environment(),clear=True): asyncio.run(check())
+        env = environment()
+        if os.name == 'nt':
+            env['SystemRoot'] = os.environ['SystemRoot']  # required for child Winsock initialization
+        with patch.dict(os.environ,env,clear=True): asyncio.run(check())
         with patch.dict(os.environ,{**environment(),'NATIVE_PUSH_ENABLED':'true'},clear=True), \
                 patch('native_push_worker.run_once') as run, patch('native_push_cleanup.cleanup'), \
                 patch('native_push_process.ChildConnections'), patch('native_push_fcm.Fcm') as provider:
