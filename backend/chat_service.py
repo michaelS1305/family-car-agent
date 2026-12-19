@@ -383,7 +383,7 @@ def _finalize_request(chat_request_id, lease_token, current_user, response, *, a
     assistant = response["assistant_message"]
     with pool.connection() as conn:
         with conn.transaction():
-            require_user(conn, current_user.user_id)
+            ad_auth = require_user(conn, current_user.user_id)
             owned = conn.execute(
                 """
                 SELECT id
@@ -438,7 +438,7 @@ def _finalize_request(chat_request_id, lease_token, current_user, response, *, a
                 raise ChatLeaseLostError()
             if ad_eligible:
                 from chat_ads import stamp_completed
-                stamp_completed(conn, current_user, chat_request_id)
+                stamp_completed(conn, current_user, chat_request_id, auth_id=ad_auth)
             _check_finalization_deadline(conn, chat_request_id)
     if ad_eligible:
         from chat_ads import synchronize

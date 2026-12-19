@@ -34,7 +34,11 @@ Repository integrations include Supabase/PostgreSQL/Auth, OpenAI, Firebase/FCM/A
 
 ## Capability state in source
 
-The [StoreKit sandbox probe](tools/rc_probe/README.md) is a separate Development-only tool. It is outside both the shipping app and the Backend. Its observations grant no FCA permissions or benefits.
+The [billing storage contract](backend/BILLING_SCHEMA.md) defines an additive, disabled schema and backward-compatible advertising epochs. It does not activate purchases or change Free access. Deployment requires separate verification. The [internal ledger](backend/billing_ledger.py) supports on-demand billing identities and versioned store histories without a public endpoint. The [local resolver](backend/billing_entitlements.py) evaluates verified access and ad holds independently. [Family commands](backend/billing_family.py) manage allocation periods, payer approval and verified transitions. [Personal AI limits](backend/AI_QUOTA_PRESENTATION.md) support optional entitlement-aware admission and display, disabled by default. [Ad suppression](backend/CHAT_ADS.md) has a separate default-off gate and uses per-user generations. The [billing lifecycle guards](backend/BILLING_SCHEMA.md#membership-and-deletion) integrate membership and deletion at the database boundary. [Personal notifications](backend/NATIVE_PUSH.md#personal-billing-notifications) use the existing queue behind independent opt-ins.
+
+The [StoreKit sandbox probe](tools/rc_probe/README.md) and [Android billing probe](tools/rc_probe/android/README.md) are standalone Development tools outside the shipping apps and Backend. The receiver can route signed Sandbox events from both stores into separate evidence databases. Observations grant no FCA permissions or benefits.
+
+The probe distinguishes device entitlement state from webhook delivery. Its standalone receiver checks authorization, the signature over the timestamp and raw body, and the sandbox app context. It keeps filtered observations keyed by pseudonymous event ID and records authenticated deliveries separately. A renewal can establish continuity with other observed renewals even when the initial purchase notification is missing. A device entitlement alone cannot establish webhook coverage.
 
 | Capability | Implementation state and boundary |
 |---|---|

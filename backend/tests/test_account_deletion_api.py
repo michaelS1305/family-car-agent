@@ -53,6 +53,8 @@ class DeletionApiTests(unittest.TestCase):
             with patch.object(self.api.deletion, service, return_value=result) as call:
                 response = self.client.get('/api/account/deletion'+endpoint, params={'user_id':'other'})
                 self.assertEqual(response.json(),result)
+                if endpoint == '/preview':
+                    self.assertEqual(response.headers['X-FCA-Deletion-Store-Billing'],'cancel-separately')
                 self.assertEqual(response.headers['Link'], self.api.APPLE_HELP_LINK)
                 call.assert_called_once_with(self.api.pool,self.subject)
 

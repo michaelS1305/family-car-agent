@@ -18,13 +18,25 @@ Scope: this repository. Owner instructions for the current task determine author
 - Do not change external-service settings, run paid provider calls or test live services without approval.
 - Never rerun already-applied migrations. Check the execution record and compatibility prerequisites; source filenames are not proof of live schema state.
 - Preserve owner-local changes and ignored material, including local artwork and legal drafts. Do not reset, delete or overwrite unrelated work.
-- Stay within scope. Avoid unnecessary refactoring, dependencies, services and parallel mechanisms; prefer simple, stable, maintainable solutions.
+- Stay within approved scope. Apply [proportionate design](#proportionate-design) across the project.
 - Preserve compatibility between Backend, database, Android, iOS and website. Respect the documented permission, idempotency, recovery and consent boundaries.
 - Before authorized staging/commit, inspect exact paths and the staged diff. Never force-add `WORK_STATUS.md`, legal drafts, local artwork, credentials or private operational records. Broad staging is not permission to include them.
 
+## Proportionate design
+
+- Choose the simplest solution that meets approved requirements. Reuse suitable infrastructure. Require demonstrated need for extra layers, services, dependencies, abstractions or mechanisms. Avoid speculative design for unapproved features.
+- Weigh maintenance cost, code complexity and resource use. Justify duplicate logic or safeguards. Preserve justified defense in depth, security, reliability, atomicity, consistency, performance and test quality.
+- Require evidence of benefit before rewriting or optimizing. Never set artificial reduction targets for lines, files or components.
+
 ## Verification
 
-Match tests to the change and affected consumers. Do not alter assertions merely to get green results. Investigate failures and distinguish product regressions, pre-existing failures and test-environment limitations.
+This is a permanent definition of done across Backend, database, Android, iOS, website, smart agent, integrations and infrastructure. Scale effort to risk, complexity and affected consumers. Judge tests by the defects they can expose and business rules they cover. Test counts and green runs alone cannot establish correctness.
+
+- Derive expected outcomes independently from approved requirements, policy and contracts. Challenge existing tests, fixtures and assertions for shared implementation assumptions.
+- Exercise realistic user journeys and state transitions. Include applicable successes, negative cases, boundaries, authorization, concurrent operations, duplicates, partial failures, recovery and unexpected event ordering.
+- Prefer proportionate integration with real components where feasible. Never mock away the behavior under test. For critical mechanisms perform focused mutation testing or controlled fault injection in isolation. Verify failures for the intended reasons, report surviving faults and remove temporary changes.
+- Never weaken assertions, change expectations to accommodate defects, hide failures or skip tests to obtain a pass. Investigate failures and distinguish product regressions, pre-existing failures and environment limitations. Within authorization fix the root cause and add a regression test. Otherwise report and request the required decision.
+- Distinguish unit, integration and simulation results from physical and live verification. State assumptions, coverage limitations, untested scenarios and unresolved findings.
 
 Report local/static, synthetic PostgreSQL, CI, simulator, physical and live-provider checks separately. State counts and which tests passed, failed, skipped or were not run. A local implementation is not a release or live verification. Do not declare completion while acceptance conditions remain unmet.
 

@@ -64,6 +64,8 @@ class Confirmation(BaseModel):
 @router.get('/preview')
 def preview(response: Response, identity: AuthenticatedSupabaseUser = Depends(get_deletion_identity)):
     response.headers['Link'] = APPLE_HELP_LINK
+    # Universal advisory, never discloses purchase history or requires billing tables.
+    response.headers['X-FCA-Deletion-Store-Billing'] = 'cancel-separately'
     return deletion.preview(pool, identity.auth_user_id)
 
 

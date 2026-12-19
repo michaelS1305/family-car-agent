@@ -43,10 +43,11 @@ def require_user(conn, user_id):
     ).fetchone()
     if not state or not state[0] or state[1] or not state[2]:
         raise IdentityUnavailable()
+    return row[0]
 
 
 def require_request(conn, request_id):
     row = conn.execute('SELECT user_id FROM chat_requests WHERE id = %s', (request_id,)).fetchone()
     if not row:
         raise IdentityUnavailable()
-    require_user(conn, row[0])
+    return row[0], require_user(conn, row[0])

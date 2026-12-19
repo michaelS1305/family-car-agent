@@ -11,6 +11,14 @@ The self-only API uses verified Supabase JWT subjects, never browser-selected ID
   returns `status` (`draining`, `auth_pending`, or already `completed`).
 - `GET /api/account/deletion`: those statuses, or `not_requested`.
 
+Preview also returns the advisory header `X-FCA-Deletion-Store-Billing: cancel-separately`.
+Clients can warn that account deletion does not cancel store subscriptions.
+The header is unconditional and conveys no subscription status. The response
+body and confirmation requirements are unchanged. With [billing lifecycle
+guards](backend/BILLING_SCHEMA.md#membership-and-deletion), local cleanup
+detaches user references and preserves valid family access and evidence.
+This does not establish deletion of provider or store data.
+
 Confirmation inserts the durable job under an exclusive identity advisory lock.
 Normal authenticated access checks both Auth existence and absence of a job.
 Writes and provider admission take a shared identity lock and recheck the gate

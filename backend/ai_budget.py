@@ -1,5 +1,6 @@
 """Atomic inference reservations on the existing admission transaction."""
 import json
+import os
 import logging
 from ai_usage import PRICING_VERSION, INPUT_RATE, READ_RATE, WRITE_RATE, OUTPUT_RATE, usage
 from agent_diagnostics import event
@@ -41,34 +42,75 @@ def reservation(kwargs):
     return 2 * ((len(raw) + 4096) * WRITE_RATE + 2048 * OUTPUT_RATE)
 
 
-def reserve(conn, environment, request_id, token, call_id, amount):
+def _billing_enabled():
+    return os.getenv('FCA_BILLING_QUOTAS_ENABLED') == '1'
+
+
+def reserve(conn, environment, request_id, token, call_id, amount, *, principal=None):
     policy = conn.execute('''SELECT enabled,monthly_budget_nano,daily_messages,monthly_messages
         FROM ai_budget_policies WHERE environment=%s FOR UPDATE''', (environment,)).fetchone()
     if not policy or not policy[0]:
         raise BudgetUnavailable('AI_POLICY_UNAVAILABLE')
     row = conn.execute('''SELECT user_id FROM chat_requests
         WHERE id=%s AND lease_token=%s AND status='processing' FOR UPDATE''', (request_id, token)).fetchone()
-    if not row:
+    # The locked attempt must still belong to the identity whose consent was checked.
+    if not row or (principal is not None and principal[0] != row[0]):
         raise BudgetUnavailable('AI_ATTEMPT_UNAVAILABLE')
     user = row[0]
     day, month = conn.execute("SELECT (clock_timestamp() AT TIME ZONE 'UTC')::date, date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC')::date").fetchone()
     prior = conn.execute('''SELECT quota_day,quota_month FROM ai_provider_calls
         WHERE environment=%s AND chat_request_id=%s AND state<>'cancelled' ORDER BY created_at LIMIT 1''', (environment, request_id)).fetchone()
+    needs_plus = False
     if not prior:
         counts = quota_usage(conn, environment, user, day, month)
-        if counts[0] >= policy[2] or counts[1] >= policy[3]:
+        needs_plus = counts[0] >= policy[2] or counts[1] >= policy[3]
+        if needs_plus and not _billing_enabled():
             raise BudgetUnavailable('AI_USER_QUOTA_EXCEEDED')
     conn.execute('INSERT INTO ai_budget_periods(environment,month) VALUES(%s,%s) ON CONFLICT DO NOTHING', (environment, month))
-    settled = conn.execute('SELECT settled_nano FROM ai_budget_periods WHERE environment=%s AND month=%s', (environment, month)).fetchone()[0]
-    held = conn.execute("SELECT COALESCE(sum(reserved_nano),0) FROM ai_provider_calls WHERE environment=%s AND state IN ('reserved','dispatched','unknown')", (environment,)).fetchone()[0]
+    # One snapshot while holding the policy lock. Holds span all months.
+    settled, held = conn.execute("""
+        SELECT p.settled_nano, (SELECT COALESCE(sum(c.reserved_nano),0)
+            FROM ai_provider_calls c WHERE c.environment=p.environment
+            AND c.state IN ('reserved','dispatched','unknown'))
+        FROM ai_budget_periods p WHERE p.environment=%s AND p.month=%s
+    """, (environment, month)).fetchone()
     if settled + held + amount > policy[1]:
         raise BudgetUnavailable('AI_BUDGET_EXHAUSTED')
-    conn.execute('''INSERT INTO ai_provider_calls
+    insert = '''INSERT INTO ai_provider_calls
         (call_id,environment,chat_request_id,user_id,attempt_token,budget_month,quota_day,quota_month,reserved_nano,pricing_version,
-         input_rate,read_rate,write_rate,output_rate)
-        VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
-        (call_id, environment, request_id, user, token, month, *(prior or (day, month)), amount, PRICING_VERSION,
-         INPUT_RATE,READ_RATE,WRITE_RATE,OUTPUT_RATE))
+         input_rate,read_rate,write_rate,output_rate)'''
+    args = (call_id, environment, request_id, user, token, month, *(prior or (day, month)),
+            amount, PRICING_VERSION, INPUT_RATE, READ_RATE, WRITE_RATE, OUTPUT_RATE)
+    values = ','.join(['%s'] * len(args))
+    if not needs_plus:
+        conn.execute(insert + ' VALUES(' + values + ')', args)
+        return
+
+    from psycopg import Error
+    from deletion_gate import IdentityUnavailable
+    try:
+        _reserve_plus(conn, environment, user, principal, policy, counts, day, insert, values, args)
+    except (Error, IdentityUnavailable) as exc:
+        # Leave the failed transaction for the caller to roll back. No fallback
+        # reservation or provider dispatch on a concurrent update or DB failure.
+        raise BudgetUnavailable('AI_POLICY_UNAVAILABLE') from exc
+
+
+def _reserve_plus(conn, environment, user, principal, policy, counts, day, insert, values, args):
+    from billing_entitlements import QUOTA_SQL, fence_quota_sources, quota_params
+    if not principal or principal[0] != user or not principal[1]:
+        raise BudgetUnavailable('AI_ATTEMPT_UNAVAILABLE')
+    fence_quota_sources(conn, user, principal[1], environment)
+    # Recheck the UTC window and expiry at admission, after any budget waits.
+    result = conn.execute(insert + ' SELECT ' + values + ' FROM (' + QUOTA_SQL + """
+        ) q WHERE q.until_at>clock_timestamp()
+        AND (clock_timestamp() AT TIME ZONE 'UTC')::date=%s
+        AND greatest(q.daily_messages,%s)>%s AND greatest(q.monthly_messages,%s)>%s
+        RETURNING call_id""",
+        args + quota_params(user, principal[1], environment)
+        + (day, policy[2], counts[0], policy[3], counts[1]))
+    if not result.fetchone():
+        raise BudgetUnavailable('AI_USER_QUOTA_EXCEEDED')
 
 
 def dispatched(pool, call_id):
@@ -159,9 +201,29 @@ def quota_status(pool, user):
     with pool.connection() as conn:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
         scope(conn,user)
-        row=conn.execute("SELECT daily_messages,monthly_messages,clock_timestamp() AT TIME ZONE 'UTC' FROM ai_budget_policies WHERE environment=%s",(environment,)).fetchone()
-        if not row: raise BudgetUnavailable('AI_POLICY_UNAVAILABLE')
-        daily,monthly,now=row
+        if _billing_enabled():
+            from billing_entitlements import QUOTA_SQL, quota_params
+            from psycopg import Error
+            if not user.auth_user_id:
+                raise BudgetUnavailable('AI_POLICY_UNAVAILABLE')
+            try:
+                params = quota_params(user.user_id, user.auth_user_id, environment, display=True)
+                limits = conn.execute(
+                    "SELECT p.daily_messages,p.monthly_messages,q.* FROM public.ai_budget_policies p "
+                    "CROSS JOIN (" + QUOTA_SQL + ") q WHERE p.environment=%s",
+                    params + (environment,),
+                ).fetchone()
+            except Error as exc:
+                raise BudgetUnavailable('AI_POLICY_UNAVAILABLE') from exc
+            if not limits:
+                raise BudgetUnavailable('AI_POLICY_UNAVAILABLE')
+            daily, monthly, plus_daily, plus_monthly, until, now = limits
+            if until is not None:
+                daily, monthly = max(daily, plus_daily), max(monthly, plus_monthly)
+        else:
+            row=conn.execute("SELECT daily_messages,monthly_messages,clock_timestamp() AT TIME ZONE 'UTC' FROM ai_budget_policies WHERE environment=%s",(environment,)).fetchone()
+            if not row: raise BudgetUnavailable('AI_POLICY_UNAVAILABLE')
+            daily,monthly,now=row
         day_used,month_used=quota_usage(conn,environment,user.user_id,now.date(),now.date().replace(day=1))
         now=now.replace(tzinfo=timezone.utc)
         tomorrow=(now+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)

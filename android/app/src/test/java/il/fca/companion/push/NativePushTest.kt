@@ -16,6 +16,24 @@ import java.util.UUID
 @Config(sdk = [36], application = Application::class)
 class NativePushTest {
     private fun ref() = UUID.randomUUID().toString()
+
+    @Test fun accountHintUsesPrivateInboxAndDeduplicates() {
+        val f = Fixture()
+        f.engine.run()
+        val event = JSONObject().put("event_ref", ref()).put("type", "billing_request")
+            .put("occurred_at", Instant.ofEpochMilli(f.now).toString())
+            .put("expires_at", Instant.ofEpochMilli(f.now + 60000).toString())
+        f.override = { _, path, _ -> if (path.endsWith("/account-events?expected_generation=2")) f.page(event) else null }
+        val hint = mapOf("kind" to "account_refresh", "version" to "1")
+        assertFalse(f.engine.receive(hint + ("name" to "private")))
+        repeat(2) {
+            assertTrue(f.engine.receive(hint))
+            f.engine.run()
+        }
+        assertEquals("billing_request", f.shown.single().type)
+        assertNull(PushEvent.account(event.put("extra", "private"), f.now))
+        assertNull(PushEvent.parse(event, f.now))
+    }
     private class Fixture {
         var now = 1_800_000_000_000L
         var owner: String? = "account-a"

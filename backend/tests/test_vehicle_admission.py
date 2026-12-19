@@ -1,6 +1,6 @@
 """Real PostgreSQL admission tests in a disposable, uniquely named local schema."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import os
@@ -67,7 +67,8 @@ class VehicleAdmissionPostgresTests(unittest.TestCase):
 
     @contextmanager
     def connection(self):
-        with self.pg.connect(self.dsn, connect_timeout=3) as conn:
+        # Deferred FK failure during commit must still close the test connection.
+        with closing(self.pg.connect(self.dsn, connect_timeout=3)) as conn, conn:
             conn.execute(self.sql.SQL("SET search_path TO {},pg_catalog").format(self.sql.Identifier(self.schema)))
             conn.execute("SET statement_timeout='10s'")
             conn.commit()

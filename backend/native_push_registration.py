@@ -20,7 +20,9 @@ def scope(conn, user):
     require_auth(conn, user.auth_user_id)
     # Separate namespace; serialize same-owner quotas, confirmations and revokes.
     conn.execute('SELECT pg_advisory_xact_lock(1178814544,%s)', (user.user_id,))
-    if not conn.execute('SELECT 1 FROM users WHERE id=%s AND auth_user_id=%s AND family_id=%s FOR SHARE',
+    from billing_notifications import enabled
+    family = 'family_id IS NOT DISTINCT FROM %s' if enabled() else 'family_id=%s'
+    if not conn.execute('SELECT 1 FROM users WHERE id=%s AND auth_user_id=%s AND '+family+' FOR SHARE',
                         (user.user_id, user.auth_user_id, user.family_id)).fetchone():
         raise IdentityUnavailable()
 

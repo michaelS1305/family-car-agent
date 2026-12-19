@@ -16,6 +16,8 @@ Android flavor (`dev` / `prod`) selects identity independently of debug/release.
 | `SUPABASE_URL` | Environment's public service URL; must match trusted component identity | `backend/auth_service.py`, component validators |
 | `SUPABASE_SERVICE_ROLE_KEY` | Server-only privileged key required for hard Auth deletion | `backend/account_deletion.py` |
 | `FCA_ENVIRONMENT`, `OPENAI_API_KEY` | Explicit inference environment and server-only provider credential | `backend/environment.py`, `ai_service.py` |
+| `FCA_BILLING_QUOTAS_ENABLED` | Optional backend gate. Off by default. Requires verified billing schema and separately enabled limits. | [Quota contract](../backend/AI_QUOTA_PRESENTATION.md) |
+| `FCA_BILLING_ADS_ENABLED` | Optional backend gate. Only 1 enables suppression checks. Default off. Requires verified billing schema and a coordinated policy transition. | [Ad contract](../backend/CHAT_ADS.md) |
 | `SMART_AGENT_ENABLED` | Structured-agent activation gate; do not infer live state | `backend/chat_service.py`, `agent_api.py` |
 | `FCA_CHAT_RECOVERY_V2` | History/recovery/content cleanup activation; requires matching schema and clients | `backend/chat_recovery.py` |
 | `DELETION_RECEIPTS_ENABLED` | Durable deletion receipt feature gate | `backend/deletion_receipts.py` |
@@ -29,6 +31,8 @@ AI quota and monetary policies are DB-managed, not documented deployment default
 ### Native Push
 
 Common names: `NATIVE_PUSH_ENABLED`, `NATIVE_PUSH_REMINDERS_ENABLED`, `NATIVE_PUSH_ENVIRONMENT`, `NATIVE_PUSH_ANDROID_PACKAGE`, and optional bounded cleanup setting `NATIVE_PUSH_CLEANUP_BATCH`.
+
+Personal [billing notifications](../backend/NATIVE_PUSH.md#personal-billing-notifications) require `FCA_BILLING_NOTIFICATIONS_ENABLED=1` on API and worker at startup and `billing_plus_limits.notifications_enabled` in the same environment. Both default off. Verify the notification migration before activation.
 
 Development credential cohort: `NATIVE_PUSH_PROJECT`, `NATIVE_PUSH_CREDENTIALS_FILE`, `NATIVE_PUSH_KEY_ID`, `NATIVE_PUSH_ENCRYPTION_KEY`, `NATIVE_PUSH_FINGERPRINT_KEY`.
 

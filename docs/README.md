@@ -36,6 +36,7 @@ Start with [DEVELOPMENT](DEVELOPMENT.md), [RELEASE](RELEASE.md) and [ENVIRONMENT
 | [backend/AI_QUOTA_PRESENTATION.md](../backend/AI_QUOTA_PRESENTATION.md) | Current contract / component guide — Personal AI quota presentation |
 | [backend/APPLE_CREDENTIALS.md](../backend/APPLE_CREDENTIALS.md) | Current contract / component guide — Native Apple credential capture |
 | [backend/APPLE_REVOCATION.md](../backend/APPLE_REVOCATION.md) | Current contract / component guide — Stage 2 — Development account deletion |
+| [backend/BILLING_SCHEMA.md](../backend/BILLING_SCHEMA.md) | Storage contract and isolated verification — disabled billing foundation |
 | [backend/CHAT_ADS.md](../backend/CHAT_ADS.md) | Current contract / component guide — Chat ads control plane — phase 1 |
 | [backend/CHAT_HISTORY_RECOVERY.md](../backend/CHAT_HISTORY_RECOVERY.md) | Current contract / component guide — Chat history, recovery and content retention |
 | [backend/CHAT_SAFE_RETRY.md](../backend/CHAT_SAFE_RETRY.md) | Current contract / component guide — Explicit safe retry |
