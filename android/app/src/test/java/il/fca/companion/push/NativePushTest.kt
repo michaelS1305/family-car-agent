@@ -18,7 +18,7 @@ class NativePushTest {
     private fun ref() = UUID.randomUUID().toString()
 
     @Test fun accountHintUsesPrivateInboxAndDeduplicates() {
-        val f = Fixture()
+        val f = Fixture(accountInbox = true)
         f.engine.run()
         val event = JSONObject().put("event_ref", ref()).put("type", "billing_request")
             .put("occurred_at", Instant.ofEpochMilli(f.now).toString())
@@ -34,7 +34,72 @@ class NativePushTest {
         assertNull(PushEvent.account(event.put("extra", "private"), f.now))
         assertNull(PushEvent.parse(event, f.now))
     }
-    private class Fixture {
+    @Test fun freeIgnoresDuplicateAccountHintsAcrossAccountSwitch() {
+        val f = Fixture()
+        f.engine.run()
+        val hint = mapOf("kind" to "account_refresh", "version" to "1")
+        repeat(2) { assertFalse(f.engine.receive(hint)) }
+        assertFalse(f.saved.has("accountWake"))
+        f.saved.put("accountWake", ref())
+        f.restart()
+        f.engine.invalidate()
+        f.owner = "account-b"
+        f.engine.activate("account-b", 2)
+        assertFalse(f.engine.receive(hint))
+        f.override = { _, path, _ -> if (path.contains("/events?")) f.page(f.event()) else null }
+        f.engine.run()
+        assertEquals("account-b", f.requests.last().first)
+        assertEquals("vehicle_taken", f.shown.single().type)
+        assertTrue(f.requests.none { it.second.contains("/account-events?") })
+    }
+
+    @Test fun staleHintCannotBlockVehicleAfterRestartAndReregistration() {
+        val f = Fixture()
+        f.engine.run()
+        val cleared = f.cleared
+        f.saved.put("accountWake", ref())
+        f.restart()
+        f.override = { _, path, _ -> when {
+            path.contains("/account-events?") -> throw HttpFailure(403)
+            path.contains("/events?") -> f.page(f.event())
+            else -> null
+        } }
+        f.engine.run()
+        assertEquals("vehicle_taken", f.shown.single().type)
+        assertTrue(f.saved.getBoolean("registered"))
+        assertEquals(cleared, f.cleared)
+        assertFalse(f.saved.has("accountWake"))
+        f.restart()
+        f.now += 301000
+        f.token = "rotated-test-token"
+        f.expected = 2L
+        f.engine.run()
+        assertEquals(3L, f.saved.getLong("generation"))
+        assertEquals(listOf("vehicle_taken", "vehicle_taken"), f.shown.map { it.type })
+        assertTrue(f.requests.none { it.second.contains("/account-events?") })
+    }
+
+    @Test fun accountDenialDoesNotInvalidateVehicleRegistration() {
+        for (status in listOf(401, 403)) {
+            val f = Fixture(accountInbox = true)
+            f.engine.run()
+            val cleared = f.cleared
+            assertTrue(f.engine.receive(mapOf("kind" to "account_refresh", "version" to "1")))
+            f.override = { _, path, _ -> when {
+                path.contains("/account-events?") -> throw HttpFailure(status)
+                path.contains("/events?") -> f.page(f.event())
+                else -> null
+            } }
+            f.engine.run()
+            assertEquals(1, f.requests.count { it.second.contains("/account-events?") })
+            assertEquals("vehicle_taken", f.shown.single().type)
+            assertEquals(cleared, f.cleared)
+            assertTrue(f.saved.getBoolean("registered"))
+            assertFalse(f.saved.has("accountWake"))
+        }
+    }
+
+    private class Fixture(private val accountInbox: Boolean = false) {
         var now = 1_800_000_000_000L
         var owner: String? = "account-a"
         var saved = JSONObject()
@@ -66,7 +131,7 @@ class NativePushTest {
                         path.endsWith("/revoke") -> JSONObject().put("code", "REVOKED")
                         else -> page()
                     }
-                }, { token }, { deleted++ }, { event -> if (allowed) shown.add(event); allowed }, { cleared++ }, { now })
+                }, { token }, { deleted++ }, { event -> if (allowed) shown.add(event); allowed }, { cleared++ }, { now }, accountInbox)
         }
         fun page(vararg events: JSONObject) = JSONObject().put("items", JSONArray(events.toList())).put("has_more", false)
         fun event(type: String = "vehicle_taken", expiry: Long = now + 60_000) = JSONObject()

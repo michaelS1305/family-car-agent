@@ -22,7 +22,9 @@ internal class PushEngine(
     private val deleteToken: () -> Unit,
     private val display: (PushEvent) -> Boolean,
     private val clearNotifications: () -> Unit,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    // Free does not consume account hints. Only protocol tests opt in.
+    private val accountInbox: Boolean = false
 ) {
     private val gate = Any()
     private val drain = ReentrantLock()
@@ -69,6 +71,7 @@ internal class PushEngine(
     fun receive(data: Map<String, String>): Boolean = synchronized(gate) {
         if (identity() != state.optString("owner") || state.optString("owner").isEmpty()) return false
         if (data == mapOf("kind" to "account_refresh", "version" to "1")) {
+            if (!accountInbox) return false
             state.put("wake", state.optLong("wake") + 1).put("accountWake", id())
             persist()
             return true
@@ -212,8 +215,17 @@ internal class PushEngine(
                 return true
             }
             if (s.has("accountWake")) {
-                val path = "$PUSH_ROOT/installations/${s.getString("ref")}/account-events?expected_generation=${s.getLong("generation")}"
-                if (!show(call(s.getString("owner"), path, "GET", null), PushEvent.Companion::account)) return true
+                if (accountInbox) {
+                    val path = "$PUSH_ROOT/installations/${s.getString("ref")}/account-events?expected_generation=${s.getLong("generation")}"
+                    val page = try {
+                        call(s.getString("owner"), path, "GET", null)
+                    } catch (e: HttpFailure) {
+                        // Account denial does not revoke vehicle access. The vehicle API checks it separately.
+                        if (e.status !in setOf(401, 403)) throw e
+                        null
+                    }
+                    if (page != null && !show(page, PushEvent.Companion::account)) return true
+                }
                 change(s) {
                     if (state.optString("accountWake") == s.optString("accountWake")) state.remove("accountWake")
                 }
