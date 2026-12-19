@@ -52,6 +52,31 @@ Legacy Web Push: `WEB_PUSH_ENABLED`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `V
 
 `FCA_JOIN_ADDRESS_DIAGNOSTICS` and hosting-provided `RENDER_EXTERNAL_HOSTNAME` participate in guarded diagnostics. Do not enable diagnostics or copy their output into public docs as part of normal setup. Benchmark-provider keys used by `geocoding_benchmark.py` are not core app prerequisites.
 
+The optional [RevenueCat V2 reader](../backend/BILLING_SCHEMA.md#revenuecat-v2-evidence-boundary) uses deployment-specific project, product and server secret settings only when explicitly constructed. Never reuse probe credentials or include a V2 secret in a client.
+
+The [RevenueCat receipt endpoint](../backend/BILLING_SCHEMA.md#revenuecat-webhook-receipt)
+defaults off. Only `FCA_BILLING_WEBHOOKS_ENABLED=1` registers it at startup.
+Under the deployment's RevenueCat prefix set `PROJECT_ID`, `APP_STORE_APP_ID`
+and/or `PLAY_STORE_APP_ID`, `WEBHOOK_AUTHORIZATION` (complete header value)
+and `WEBHOOK_SIGNING_SECRET`. Use separate random server credentials for each
+integration, independent of the REST key. Verify the project/app mapping in
+the provider dashboard before activation. Do not enable until storage,
+downstream processing and recovery are ready.
+
+The existing backend recovery cycle picks up [Billing events and due sources](../backend/BILLING_SCHEMA.md#event-processing-and-reconciliation)
+only with `FCA_BILLING_PROCESSING_ENABLED=1` at startup. Default off.
+Keep disabled until the scoped V2 catalog, credentials, trusted purchase
+operations, subscription mappings and lifecycle integrations have been verified.
+The receipt flag controls ingestion independently. Disabling processing on
+restart retains pending receipts and source schedules. No separate worker.
+
+Register the [private Billing API](../backend/BILLING_API.md) only with
+`FCA_BILLING_API_ENABLED=1` at startup. Sales additionally require
+`FCA_BILLING_SALES_ENABLED=1`, the webhook and processing flags and an
+enabled product. Default off. Stop sales independently of account management,
+receipt processing, entitlement enforcement and deletion. Never disable those
+obligations merely because new purchases are closed.
+
 ## Mobile public runtime configuration
 
 Android ignored `fca.dev.properties` / `fca.prod.properties` follow their `.example` files: `FCA_BASE_URL`, `SUPABASE_URL`, `OAUTH_CALLBACK_URI`, `SUPABASE_PUBLISHABLE_KEY`, and applicable `MAPS_API_KEY`. Process overrides are `FCA_ANDROID_DEV_MAPS_API_KEY` / `FCA_ANDROID_PROD_MAPS_API_KEY`. Firebase configuration is flavor-specific `google-services.json`. These are client configuration, not permission to embed server credentials.

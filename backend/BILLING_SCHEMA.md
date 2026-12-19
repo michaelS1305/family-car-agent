@@ -213,6 +213,149 @@ the predicate. Historical family periods cannot cap a personal grant. A verified
 transaction cannot simultaneously carry a revocation time. Revalidate backing
 evidence even on identical snapshot retries.
 
+## RevenueCat V2 evidence boundary
+
+[revenuecat_adapter.py](revenuecat_adapter.py) is an internal read-only client.
+No route, background job or commercial feature calls it yet. See the official
+[customer resources](https://www.revenuecat.com/docs/api-v2/customer/resources),
+[subscription model](https://www.revenuecat.com/docs/api-v2/subscription-data-model)
+and [transaction history](https://www.revenuecat.com/docs/api-v2/subscription-transactions).
+
+1. Inside the existing Ledger scope, use a trusted provider UUID from
+   Ledger.identity or an already established subscription. The account reader
+   loads the existing chain and one transaction anchor per source. Build the
+   client with RevenueCat.from_catalog. The read includes historical products
+   even if sales are disabled. Sales authorization remains a separate decision.
+2. Release the database connection before awaiting read. Only independently
+   verified store evidence may supply a new anchor. Never derive one from an
+   alias, transfer, restore, client assertion or the latest store identifier.
+   Detached payers can only reconcile existing chains. Replacements with
+   independently proven roots remain separate. Ambiguous continuity or a
+   changed provider reference needs reconciliation.
+3. Treat results as observations. A missing snapshot requires additional
+   evidence, including for grace, payment issues, pending changes and adjusted
+   ends. Preserve adjusted dates for review. Never infer revocation from a
+   shortened period alone. A missing page, conflict or failure invalidates the
+   entire read. Pagination is not an atomic provider snapshot.
+4. Recheck ownership, identity, lease, version, terminal transactions and
+   authorization in a fresh transaction before applying any evidence. Do not
+   revoke access from an empty list. No response bodies or credentials belong
+   in logs. Keep HTTP debug tracing off.
+
+Only the selected FCA_ENVIRONMENT is used. Under FCA_REVENUECAT_DEVELOPMENT_
+or FCA_REVENUECAT_PRODUCTION_ configure PROJECT_ID, V2_SECRET (server-only
+customer_information:subscriptions:read) and PRODUCT_IDS (JSON mapping from
+local product UUID to project-specific RevenueCat product ID). Keep one
+unambiguous base plan per Google SKU. Supply distinct projects and credentials
+through deployment configuration only. No credentials are required at startup.
+
+One attempt per page, 100 requested rows, at most 16 pages total across both
+endpoints, 512 KiB per page and 12 seconds per read. No redirect or automatic
+retry. Defer rate limits to the caller. Oversized histories need explicit
+review, never truncation. Use test_revenuecat_adapter with synthetic HTTP
+and test_billing_ledger with a disposable PostgreSQL fixture.
+
+## RevenueCat webhook receipt
+
+[POST /api/billing/revenuecat/webhook](revenuecat_webhook.py) is registered
+only with the explicit [deployment opt-in](../docs/ENVIRONMENTS.md#backend-runtime).
+Verify Authorization and the V1 [signature](https://www.revenuecat.com/docs/integrations/webhooks)
+over timestamp, dot and original body bytes before parsing JSON. Limit requests
+to 256 KiB and five seconds of body reading, with a five-minute signing-time
+window and a fixed-window admission limit of 60 requests per process per second.
+These limits do not cover proxy header time or provide distributed rate limiting.
+Keep request bodies, credentials and query strings out of access tracing.
+
+One integration per deployment, with a dedicated key and store-specific app
+allowlist. V1 does not guarantee a project field. Check it when present and
+require the explicit store, app and environment to agree. Reject incomplete
+scope (including a temporary grant missing its environment) without storage.
+Never infer scope from the URL or an app alone. Recheck this decision before
+enabling live delivery. TEST is terminal with empty facts. Unrecognized or
+unattributable events with a valid scope enter review. A provider identity in
+facts is a candidate only. No automatic ownership or entitlement change occurs.
+
+At READ COMMITTED, a first insert creates an event and its first delivery
+together. On conflict a fresh statement sees the committed winner. Identical
+signed envelopes increment a counter, new signed envelopes add deliveries.
+Contradictory facts are recorded as conflicts (409), without replacing the
+original. Pending, retry or leased work moves to review and loses its lease.
+Already processed work is not undone. Check conflicting deliveries and lease
+ownership before downstream effects. No successful acknowledgement precedes
+commit. A storage failure or lost reply requires safe redelivery.
+
+Use test_billing_webhook with a fresh fca_webhooks_synthetic database and
+the same isolation as the other Billing tests. Never use real credentials.
+Disabling the route requires a restart and does not delete stored receipts.
+
+## Event processing and reconciliation
+
+[Billing processing](billing_processing.py) runs only with the separate
+[processing flag](../docs/ENVIRONMENTS.md#backend-runtime). Committed deliveries
+signal the next existing recovery tick. Its receipt sweep also recovers missed
+signals and abandoned leases on idle servers. A pass handles at most one due
+source and four events, with at most one pass running per process.
+
+1. Claim due work with a 30-second lease and SKIP LOCKED. Capture account,
+   intent and source versions. Release the database connection.
+2. Use verified local receipts for matching duplicates, bounded signed grace
+   and natural expiry. A scoped temporary grant can only hold ads until the
+   earlier of its end or 24 hours after the original event. It cannot raise quotas.
+3. Otherwise obtain complete V2 evidence. Fetch transaction pages only for the
+   pinned subscription when known. Discovery requires unambiguous matching
+   across the customer's returned chains. An initial binding requires one
+   trusted pending purchase. When `provider_reference` is empty, a signed
+   INITIAL_PURCHASE or the recovery check below can nominate the first
+   transaction. Match complete V2 history, product, identity and time against the locked
+   intent before storing the reference. Never accept a client assertion, alias or transfer as
+   that proof. Unproven replacements and ownership conflicts require review.
+4. Recheck the lease, identity, ownership, versions, receipts and dates under
+   locks. Apply the Ledger and family transitions, including trigger-driven
+   notification and ad changes, and finish the lease in the same transaction.
+   Delivery order does not set entitlement priority. A processed event with
+   conflicting redelivery retains its evidence and schedules its linked source.
+5. Recheck at paid or grace expiry. A locally observed expiry also schedules
+   a check for a missing renewal. Event retries start at five seconds with
+   exponential delay capped at 15 minutes, respecting longer Retry-After.
+   After eight failed attempts route the event to review. Scheduled source
+   checks defer transient failures five minutes and unresolved evidence one
+   hour. Review conflicts before any manual correction. Never log payloads.
+
+### Recovery of store operations
+
+When no source is due, the existing scheduled pass can claim one unbound
+purchase after five minutes of inactivity. The operation version and update
+time fence the claim. Release the connection before reading V2. Require
+one unbound chain in the intended store, matching current and historical
+payer, original start at or after preparation, unique first transaction,
+matching initial and current product and no known anchor collision.
+Revalidate under locks within 30 seconds. Never synthesize a webhook.
+
+Five minutes is the minimum interval between discovery claims. The version
+ceiling allows at most eight reads and other revisions can reduce that count.
+A missing receipt at exhaustion or a rate limit beyond the interval parks
+the purchase for review. A later signed initial event can resolve missing
+evidence with V2. An unconfirmed plan change after the grace for store
+handoff, a conflicting restore or ambiguous ownership requires review.
+
+Restrict review to authorized support using existing records. Verify the
+requester and environment, compare operation ID, revision, store, account,
+source and verified evidence. Record a minimal audit reference. Do not
+disclose other members, credentials or raw receipts. Escalate conflicting
+evidence without changing ownership or benefits. No new administrative
+endpoint or automatic release of unresolved checkout is provided.
+
+Run the processing and recovery cases via test_billing_notifications with the isolated
+notices database. They exercise real PostgreSQL and simulated V2 transport.
+The restart case requires loopback at 127.0.0.1, the disposable
+`fca_notices_synthetic` database and permission to spawn two local Python
+processes. It waits for the actual 30-second event lease. The HTTP test
+server stays up while the processing interpreter exits during the simulated
+provider read. A fresh processor must respect the active lease, reclaim
+after expiry and commit exactly once despite redelivery and closed sales.
+The separate commit-loss case interrupts the final database reply after
+successful purchase discovery. Neither case verifies a hosted failover.
+
 ## Verification and rollback
 
 Use a fresh network-isolated PostgreSQL 17 cluster with a disposable local owner
