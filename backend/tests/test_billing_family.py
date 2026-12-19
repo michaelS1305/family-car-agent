@@ -101,12 +101,38 @@ class FamilyTests(BillingFixture):
         tx,snap = self.receipt(cap,seconds)
         return self.change(snap,tx=tx,renewal=True)
 
+    def renew_after_actions(self, cap, member):
+        """End a synthetic paid cycle only after its business actions finish.
+
+        Keep the receipt, allocation and operation dates aligned. No change to
+        the DB clock, seat choices, approval decisions or renewal implementation.
+        Deadline and real-time expiry tests still use wait_end directly.
+        """
+        state = self.state()
+        sid, end = state.subscription_id, state.snapshot.until
+        self.assertIsNone(state.snapshot.scheduled_product)
+        self.assertTrue(self.grant(member).plus)
+        with self.c.transaction():
+            boundary = self.c.execute('SELECT clock_timestamp()').fetchone()[0]
+            self.assertLess(boundary, end)
+            for query in (
+                "UPDATE billing_transactions SET expires_at=%s WHERE subscription_id=%s AND expires_at=%s",
+                "UPDATE billing_periods SET ends_at=%s WHERE subscription_id=%s AND ends_at=%s AND status='open'",
+                "UPDATE billing_subscriptions SET access_until=%s WHERE id=%s AND access_until=%s",
+            ):
+                self.assertEqual(self.c.execute(query,(boundary,sid,end)).rowcount,1)
+            self.c.execute("""UPDATE billing_operations SET effective_at=%s,
+                expires_at=least(created_at+interval '24 hours',%s)
+                WHERE subscription_id=%s AND effective_at=%s""",(boundary,boundary,sid,end))
+        self.assertFalse(self.grant(member).plus)
+        return self.renew(cap)
+
     def members(self):
         return [r[0] for r in self.c.execute("""SELECT user_id FROM billing_seats x JOIN billing_periods p
             ON p.id=x.period_id WHERE p.status='open' ORDER BY x.allocation_order""")]
 
     def test_three_periods(self):
-        self.start(seconds=1)
+        self.start()
         self.request([4,2,3])
         self.assertFalse(self.grant(1).plus)
         self.c.execute("UPDATE users SET family_id=20 WHERE id=2")
@@ -118,28 +144,29 @@ class FamilyTests(BillingFixture):
         self.sync()
         self.assertTrue(self.grant(2).plus)
         self.c.execute("UPDATE users SET family_id=NULL WHERE id=3")
-        self.renew(3,1)
+        self.renew_after_actions(3,2)
         self.assertEqual(self.members(),[4,2])
         self.request([6])
         self.request([7,6,2],'next_period')
         self.assertFalse(self.grant(7).plus)
-        self.renew(3)
+        self.renew_after_actions(3,2)
         self.assertEqual(self.members(),[7,6,2])
         self.assertFalse(self.grant(4).plus)
         self.assertTrue(self.grant(7).plus)
 
     def test_upgrade_external_downgrade(self):
-        self.start(seconds=1)
+        self.start()
         self.request([4,2,3])
         old = self.grant(4).grants[0]
         self.c.execute("UPDATE families SET created_by_user_id=7 WHERE id=10")
         self.c.execute("UPDATE users SET family_id=NULL WHERE id=1")
-        tx,snap = self.receipt(5,1.2)
+        tx,snap = self.receipt(5)
         self.change(snap,tx=tx)
         self.assertEqual(self.grant(4).grants[0].period_id,old.period_id)
         self.assertEqual(self.members(),[4,2,3])
         self.request([7,6],actor=7)
-        self.renew(3)
+        self.assertTrue(self.grant(7).plus)
+        self.renew_after_actions(3,4)
         self.assertEqual(self.members(),[4,2,3])
         self.assertFalse(self.grant(7).plus)
 
@@ -209,7 +236,7 @@ class FamilyTests(BillingFixture):
             self.change(grace)
 
     def test_delete_member_payer_family(self):
-        self.start(seconds=1)
+        self.start()
         self.request([2,3,4])
         self.c.execute('DELETE FROM users WHERE id=3')
         with self.assertRaises(Conflict):
@@ -217,7 +244,7 @@ class FamilyTests(BillingFixture):
         self.c.execute("""UPDATE families SET created_by_user_id=2 WHERE id=10;
                         DELETE FROM chat_requests WHERE user_id=1; DELETE FROM users WHERE id=1""")
         self.assertTrue(self.grant(2).plus)
-        self.renew(3)
+        self.renew_after_actions(3,2)
         self.assertEqual(self.members(),[2,4])
         self.c.execute('UPDATE users SET family_id=NULL; DELETE FROM families WHERE id=10')
         self.assertEqual(self.state().ownership,'orphaned')
@@ -251,16 +278,18 @@ class FamilyTests(BillingFixture):
         self.assertFalse(self.grant(1).plus)
 
     def test_schedule_cancel_and_later_external_change(self):
-        s=self.start(5,1.6)
+        s=self.start(5)
         self.request([3,4,6,7,8])
         op=self.request([8,7,6],'change',3)
-        self.approve(op)
-        self.approve(op,dispatch=True)
+        self.assertEqual(self.approve(op),'authorized')
+        self.assertEqual(self.approve(op,dispatch=True),'store_pending')
         scheduled=replace(s.snapshot,renewal='scheduled_change',scheduled_product=self.products[3],
                           effective_at=s.snapshot.until,verified_at=self.c.execute('SELECT now()').fetchone()[0])
         self.change(scheduled,operation=op)
         self.change(replace(s.snapshot,verified_at=self.c.execute('SELECT now()').fetchone()[0]))
-        self.renew(3)
+        self.assertEqual(self.c.execute("SELECT review_reason FROM billing_operations WHERE id=%s",
+                                        (op,)).fetchone()[0],'schedule_superseded')
+        self.renew_after_actions(3,3)
         self.assertEqual(self.members(),[3,4,6])
 
     def test_duplicate_and_late_upgrade(self):

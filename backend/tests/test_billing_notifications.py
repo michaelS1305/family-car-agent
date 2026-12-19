@@ -17,9 +17,12 @@ from identity import AuthenticatedSupabaseUser
 from tests.test_native_push import CONFIG
 import test_billing_lifecycle as life
 from test_billing_schema import ROOT
+from test_billing_processing import ProcessingCases
+from test_billing_api import ApiCases
+from test_billing_recovery import RecoveryCases
 
 
-class Notices(life.Lifecycle):
+class Notices(RecoveryCases, ApiCases, ProcessingCases, life.Lifecycle):
     database = 'fca_notices_synthetic'
 
     @classmethod

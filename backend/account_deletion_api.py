@@ -1,5 +1,6 @@
 """Self-only deletion endpoints and a restart-safe, bounded recovery loop."""
 import asyncio
+import os
 import time
 from contextlib import asynccontextmanager
 from typing import Literal
@@ -147,12 +148,17 @@ async def _recover(stop, *, clock=time.monotonic):
     # committed, drained batch earns the idle interval; errors/full batches
     # remain due on the next normal pass, without an unbounded drain loop.
     receipts_due = budget_due = float('-inf')
+    billing = None
+    if os.getenv('FCA_BILLING_PROCESSING_ENABLED') == '1':
+        from billing_processing import Maintenance
+        billing = Maintenance(pool)
     while not stop.is_set():
         try:
             await asyncio.to_thread(deletion.run_due, pool, stop.is_set)
         except Exception:
             deletion._log('worker_retry')
-        if clock() >= receipts_due:
+        sweep = clock() >= receipts_due
+        if sweep:
             try:
                 if await asyncio.to_thread(receipts.expire, pool):
                     receipts_due = clock() + 60
@@ -165,10 +171,14 @@ async def _recover(stop, *, clock=time.monotonic):
                 budget_due = clock() + 300
         from chat_recovery import maintain as maintain_chat
         await asyncio.to_thread(maintain_chat, pool)
+        if billing:
+            billing.tick(sweep)
         try:
             await asyncio.wait_for(stop.wait(), timeout=5)
         except TimeoutError:
             pass
+    if billing:
+        await billing.close()
 
 
 @asynccontextmanager

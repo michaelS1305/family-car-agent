@@ -37,7 +37,8 @@ class BillingFixture(unittest.TestCase):
         if cls.database not in ('fca_billing_synthetic', 'fca_ledger_synthetic',
                                 'fca_entitlement_synthetic', 'fca_journey_synthetic',
                                 'fca_family_synthetic', 'fca_quota_synthetic', 'fca_ads_billing_synthetic',
-                                'fca_lifecycle_synthetic', 'fca_notices_synthetic'):
+                                'fca_lifecycle_synthetic', 'fca_notices_synthetic',
+                                'fca_webhooks_synthetic'):
             raise RuntimeError('Disposable database required')
         cls.dsn = DSN.replace('fca_billing_synthetic', cls.database)
         c = cls.c = psycopg.connect(cls.dsn, autocommit=True)

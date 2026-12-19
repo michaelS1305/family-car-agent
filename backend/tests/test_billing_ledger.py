@@ -203,6 +203,47 @@ class LedgerTests(BillingFixture):
             with self.assertRaises(RuntimeError):
                 Ledger(c, 'development').identity(1, self.auth, create=True)
 
+    def test_revenuecat_detached_scope_and_ownership_fence(self):
+        import asyncio
+        import json
+        import httpx
+        import revenuecat_adapter as rc
+        from test_revenuecat_adapter import settings, sample, page
+
+        self.c.execute('INSERT INTO users(id) VALUES(101)')
+        auth = self.c.execute('SELECT auth_user_id FROM users WHERE id=101').fetchone()[0]
+        self.c.execute('INSERT INTO auth.users VALUES(%s)', (auth,))
+        config = settings()
+        config['FCA_REVENUECAT_DEVELOPMENT_PRODUCT_IDS'] = json.dumps({str(self.apple): 'prodA'})
+        with self.session() as ledger:
+            payer = ledger.identity(101, auth, create=True)
+            owner = rc.account(ledger, payer)
+            client = rc.RevenueCat.from_catalog(ledger, environ=config)
+        source = Source('sandbox', 'app_store', 'stable', payer)
+        sub, txs = sample(payer)
+
+        def serve(req):
+            self.assertTrue(ledger.conn.closed)
+            return page(req, [sub] if req.url.path.endswith('/subscriptions') else txs)
+
+        result, = asyncio.run(client.read(owner, verified_new=(rc.Anchor(source, 'subA.0'),),
+                                           transport=httpx.MockTransport(serve)))
+        with self.session() as ledger:
+            ledger.record(result.source, result.purchases[0])
+        other = replace(source, provider_user_id=self.create())
+        with self.assertRaises(Conflict), self.session() as ledger:
+            ledger.record(other, result.purchases[0])
+        self.c.execute('DELETE FROM users WHERE id=101')
+        with self.session() as ledger:
+            owner = rc.account(ledger, payer)
+        self.assertTrue(owner.detached)
+        self.assertEqual(owner.anchors, (rc.Anchor(source, 'subA.0'),))
+        result, = asyncio.run(client.read(owner, transport=httpx.MockTransport(serve)))
+        with self.session() as ledger:
+            self.assertIsNotNone(ledger.recover_purchase(source, result.purchases[0]))
+        with self.assertRaises(Conflict), self.session() as ledger:
+            ledger.record(replace(source, chain='new'), replace(result.purchases[0], transaction='new'))
+
     def test_deleted_payer(self):
         self.c.execute('INSERT INTO users(id) VALUES(100)')
         auth = self.c.execute('SELECT auth_user_id FROM users WHERE id=100').fetchone()[0]

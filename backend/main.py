@@ -145,6 +145,13 @@ app.include_router(agent_router)
 app.include_router(chat_ads_router)
 from ai_consent_api import router as ai_consent_router
 app.include_router(ai_consent_router)
+if os.getenv("FCA_BILLING_API_ENABLED") == "1":
+    from billing_api import PrivateBilling, router as billing_router
+    app.include_router(billing_router)
+    app.add_middleware(PrivateBilling)
+if os.getenv("FCA_BILLING_WEBHOOKS_ENABLED") == "1":
+    from revenuecat_webhook import router as revenuecat_webhook_router
+    app.include_router(revenuecat_webhook_router)
 from account_deletion_api import DeletionProtocolMiddleware
 app.add_middleware(DeletionProtocolMiddleware)
 

@@ -112,7 +112,9 @@ class FamilyBilling:
         # The verified adapter supplies the original operation, never a client-selected family.
         intent = self.db.execute("""UPDATE billing_operations o SET status='completed',
             version=o.version+1,updated_at=clock_timestamp() FROM billing_subscriptions s
-            WHERE o.id=%s AND o.operation_type='purchase' AND o.status IN ('store_pending','verifying')
+            WHERE o.id=%s AND (o.operation_type='purchase' OR
+              (o.operation_type='change' AND o.subscription_id=s.id AND o.approved_at IS NOT NULL))
+              AND o.status IN ('store_pending','verifying')
               AND s.id=%s AND o.billing_account_id=s.billing_account_id AND o.store=s.store
               AND o.family_id=%s AND o.initiator_user_id=%s AND o.target_product_id=s.product_id
               AND o.created_at<=%s AND (o.subscription_id IS NULL OR o.subscription_id=s.id)
@@ -222,12 +224,41 @@ class FamilyBilling:
             self.db.execute("UPDATE billing_operations SET status='completed' WHERE id=%s",(op,))
         return op
 
+    def personal_change(self,key,version,actor,family,token,target):
+        """Bind a proposed personal upgrade to the payer's managed family."""
+        self._lock(actor)
+        self._payer(key,actor)
+        s=self._state(key)
+        if self._manager(family)!=actor[0] or s.family_id or s.ownership!='bound':
+            raise Conflict()
+        digest=sha256(repr((s.subscription_id,actor[0],family,version,target)).encode()).digest()
+        prior=self.db.execute("""SELECT id,request_fingerprint FROM billing_operations
+            WHERE billing_account_id=(SELECT billing_account_id FROM billing_subscriptions WHERE id=%s)
+            AND idempotency_key=%s""",(s.subscription_id,token)).fetchone()
+        if prior:
+            if prior[1]!=digest:
+                raise Conflict()
+            return prior[0]
+        if (s.version!=version or self._capacity(key,target)<=1 or s.snapshot.access!='active'
+                or s.snapshot.until<=self._now() or self.db.execute("""SELECT 1 FROM billing_subscriptions
+                    WHERE family_id=%s AND access_status IN ('active','grace')""",(family,)).fetchone()):
+            raise Conflict()
+        version=self._bump(s.subscription_id)
+        return self.db.execute("""INSERT INTO billing_operations(environment,store_environment,store,
+            operation_type,initiator_user_id,billing_account_id,family_id,subscription_id,target_product_id,
+            idempotency_key,request_fingerprint,source_version,status,created_at,effective_at,expires_at)
+            SELECT environment,store_environment,store,'change',%s,billing_account_id,%s,id,%s,%s,%s,%s,
+                'awaiting_payer',statement_timestamp(),access_until,
+                least(statement_timestamp()+interval '24 hours',access_until)
+            FROM billing_subscriptions WHERE id=%s RETURNING id""",
+            (actor[0],family,target,token,digest,version,s.subscription_id)).fetchone()[0]
+
     def approve(self, key, actor, op, *, dispatch=False):
         """Recheck both parties before authorization and before handing off to the store."""
         self._lock(actor)
         self._payer(key,actor)
         s = self._state(key)
-        row = self.db.execute("""SELECT status,expires_at,initiator_user_id,source_version
+        row = self.db.execute("""SELECT status,expires_at,initiator_user_id,source_version,family_id
             FROM billing_operations WHERE id=%s AND subscription_id=%s AND operation_type='change'
             FOR UPDATE""",(op,s.subscription_id)).fetchone()
         if row and row[0] == 'cancelled':
@@ -235,11 +266,11 @@ class FamilyBilling:
             return 'cancelled'
         if not row or row[0] not in ('awaiting_payer','authorized'):
             raise Conflict()
-        status,expiry,manager,version = row
+        status,expiry,manager,version,requested_family = row
         now = self._now()
         if expiry<=now:
             result = 'expired'
-        elif (version!=s.version or not manager or manager!=self._manager(s.family_id)
+        elif (version!=s.version or not manager or manager!=self._manager(s.family_id or requested_family)
               or s.ownership!='bound' or s.snapshot.access not in ('active','grace')):
             result = 'cancelled'
         elif dispatch:
@@ -260,7 +291,7 @@ class FamilyBilling:
         self._lock(actor)
         self._payer(key,actor)
         s = self._state(key)
-        manager = self._manager(s.family_id)
+        manager = self._manager(s.family_id) if s.family_id else actor[0]
         row = self.db.execute("""UPDATE billing_operations SET status='cancelled',
               review_reason='payer_declined',version=version+1,updated_at=clock_timestamp()
             WHERE id=%s AND subscription_id=%s AND operation_type='change'
@@ -297,7 +328,7 @@ class FamilyBilling:
         end = snapshot.grace_until if snapshot.access=='grace' else snapshot.until
         if operation:
             matched = self.db.execute("""SELECT target_product_id FROM billing_operations
-                WHERE id=%s AND subscription_id=%s AND status='store_pending'
+                WHERE id=%s AND subscription_id=%s AND status IN ('store_pending','verifying')
                 AND operation_type='change' FOR UPDATE""",(operation,sid)).fetchone()
             if not matched or matched[0]!=(snapshot.scheduled_product or snapshot.product_id):
                 raise Conflict()
