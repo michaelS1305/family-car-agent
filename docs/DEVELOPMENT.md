@@ -1,5 +1,7 @@
 # Local development and verification
 
+Apply [proportionate design](../AGENTS.md#proportionate-design) throughout development and the [project-wide verification criteria](../AGENTS.md#verification) before declaring any component complete.
+
 Scope: repository implementation reviewed on 2026-12-11. This is not evidence of live configuration or a release authorization. Start from the repository root. Keep credentials, device exports and legal working drafts outside Git.
 
 ## Prerequisites and component entry points

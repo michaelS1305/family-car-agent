@@ -34,6 +34,17 @@ Repository integrations include Supabase/PostgreSQL/Auth, OpenAI, Firebase/FCM/A
 
 ## Capability state in source
 
+The [billing storage contract](backend/BILLING_SCHEMA.md) defines an additive, disabled schema and backward-compatible advertising epochs. It does not activate purchases or change Free access. Deployment requires separate verification. The [internal ledger](backend/billing_ledger.py) supports on-demand billing identities and versioned store histories without a public endpoint. The [local resolver](backend/billing_entitlements.py) evaluates verified access and ad holds independently. [Family commands](backend/billing_family.py) manage allocation periods, payer approval and verified transitions. [Personal AI limits](backend/AI_QUOTA_PRESENTATION.md) support optional entitlement-aware admission and display, disabled by default. [Ad suppression](backend/CHAT_ADS.md) has a separate default-off gate and uses per-user generations. The [billing lifecycle guards](backend/BILLING_SCHEMA.md#membership-and-deletion) integrate membership and deletion at the database boundary. [Personal notifications](backend/NATIVE_PUSH.md#personal-billing-notifications) use the existing queue behind independent opt-ins.
+
+The [private Billing API](backend/BILLING_API.md) provides shared Android and iOS contracts for status, catalog, SDK identity, purchase intent, restore, payer decisions and family seats. Registration and sales are separate opt-ins. The internal [RevenueCat V2 reader](backend/BILLING_SCHEMA.md#revenuecat-v2-evidence-boundary) matches subscription history to existing billing identities and independently verified transaction evidence outside request transactions. The reader cannot grant access. [Store recovery](backend/BILLING_SCHEMA.md#recovery-of-store-operations) reuses scheduled processing for interrupted purchases and retains unresolved evidence for review.
+
+The [RevenueCat webhook receiver](backend/BILLING_SCHEMA.md#revenuecat-webhook-receipt) is separately disabled by default. It authenticates and persists receipts without performing business processing or calling providers.
+The independently gated [event processor](backend/BILLING_SCHEMA.md#event-processing-and-reconciliation) uses the existing recovery cycle. It validates local evidence or consults RevenueCat outside the database before committing Ledger, family and notification changes together.
+
+The [StoreKit sandbox probe](tools/rc_probe/README.md) and [Android billing probe](tools/rc_probe/android/README.md) are standalone Development tools outside the shipping apps and Backend. The receiver can route signed Sandbox events from both stores into separate evidence databases. Observations grant no FCA permissions or benefits.
+
+The probe distinguishes device entitlement state from webhook delivery. Its standalone receiver checks authorization, the signature over the timestamp and raw body, and the sandbox app context. It keeps filtered observations keyed by pseudonymous event ID and records authenticated deliveries separately. A renewal can establish continuity with other observed renewals even when the initial purchase notification is missing. A device entitlement alone cannot establish webhook coverage.
+
 | Capability | Implementation state and boundary |
 |---|---|
 | Accounts, families and vehicles | Implemented with authenticated family scope, onboarding legal acceptance, vehicle metadata and lifecycle controls |
@@ -48,6 +59,22 @@ Repository integrations include Supabase/PostgreSQL/Auth, OpenAI, Firebase/FCM/A
 | Public store links | To be added when destinations are available and approved; current source does not establish store availability |
 
 No live flag, migration state, consent-provider setting, installed binary or deployment SHA was inspected for this overview. Do not infer live enablement from implementation. Internal proposals and unapproved commercial roadmap items are not public capability commitments.
+
+## Project roadmap
+
+The sequence below describes work areas and release gates. Local verification
+does not establish store availability or production readiness.
+
+1. Advertising infrastructure
+2. Resource and cost optimization
+3. Performance and user experience
+4. FCA Plus subscriptions and cross-platform integration
+5. Monitoring and operations, including billing recovery and reconciliation
+6. Project-wide review, cleanup and simplification after dependency checks
+7. CI/CD, build and release workflows, including verified reuse of signed artifacts for manual TestFlight uploads
+8. Security and privacy
+9. Store preparation
+10. Final acceptance across devices, services and website download links
 
 ## Decisions and invariants to preserve
 

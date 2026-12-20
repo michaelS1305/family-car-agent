@@ -1,7 +1,7 @@
 """Execute the UNMODIFIED deployment SQL in a fresh localhost PostgreSQL database."""
 import os
 import unittest
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,7 +54,9 @@ class ActualReceiptMigrationTests(unittest.TestCase):
             conn.execute(path.read_text(encoding='utf-8')) # Exact bytes/content; no schema replacement.
     @contextmanager
     def connection(self):
-        with psycopg.connect(self.dsn) as conn: yield conn
+        # A deferred constraint may raise from __exit__ during commit.
+        with closing(psycopg.connect(self.dsn)) as conn, conn:
+            yield conn
     def query(self,statement,values=()):
         with self.connection() as conn:
             result=conn.execute(statement,values)

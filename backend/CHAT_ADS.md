@@ -5,6 +5,43 @@ quotas. Both canonical environments are seeded **off**. Mobile integration and
 commercial activation require a separate release/approval. No ages, birth dates,
 login scopes, or subscription records are introduced.
 
+## Optional billing integration
+
+`FCA_BILLING_ADS_ENABLED=1` requires the verified [billing schema](BILLING_SCHEMA.md).
+Default off. Keep this gate consistent across processes. To switch modes, turn
+ad serving off with a new policy version first, drain old instances, then use a
+fresh policy version and effective time before serving. The gate never enables
+serving by itself. Already issued client permits retain their original short TTL.
+
+With integration enabled the [local entitlement query](billing_entitlements.py)
+checks the fenced identity in the caller's transaction. Verified personal or
+allocated family access, including verified grace, suppresses opportunities.
+A non-renewing grant lasts through its verified interval. Multiple grants combine
+by existence. Pending alone confers nothing. Only trusted backend code may call
+`record_hold` with a scoped finite absolute uncertainty deadline. Repeated
+reads never extend it. The future provider adapter must supply that deadline.
+An unavailable decision yields no ad permit. No provider request is involved.
+
+Billing writes affecting a current source, receipt, seat or period advance a
+per-user generation under the state lock when policy mode is not off. This
+conservative invalidation may skip a candidate at a source change. It grants
+nothing. Hold extensions also invalidate old opportunities. Generation numbers
+are opaque and may advance several times within one transaction. Stamping reads
+the generation without locking state, checks both creation and completion,
+and excludes chats crossing a boundary. Sync locks state before a fresh decision
+and resets only cycle progress on a new generation. Prior stamped work still
+counts once toward lifetime totals. Claim requires that same generation and
+rechecks membership under a shared user lock before taking the state lock.
+With billing integration enabled, an empty sync skips only the final state
+update when both generation and policy version are unchanged. Claim still
+uses the fresh eligibility decision, including suppression and nonzero epochs.
+A change committed first fences the permit. A writer waiting behind a claim
+cannot rescind an already committed permit. Membership writers must synchronize
+seats in their own transaction.
+
+Run [integration tests](tests/test_billing_ads.py) in a fresh isolated PostgreSQL
+17 database named `fca_ads_billing_synthetic` using the billing test opt-in.
+
 ## State and consistency
 
 `ad_policies`: environment (`development` / `production`), mode (`off`, `test`,

@@ -12,8 +12,13 @@ from unittest.mock import AsyncMock, Mock, patch
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from native_push_process import Supervisor, _encode, _decode
+from native_push_process import PASS_SECONDS, Supervisor, _encode, _decode
 from tests.native_push_process_support import command
+
+
+def after_ready(body):
+    # The first round proves IPC readiness without performing the side effect.
+    return "if not hasattr(pool, 'ready'):\n    pool.ready = True\n    return 0\n" + body
 
 
 class PersistentTests(unittest.IsolatedAsyncioTestCase):
@@ -23,10 +28,13 @@ class PersistentTests(unittest.IsolatedAsyncioTestCase):
         return supervisor
 
     async def test_reuses_pid_and_old_watchdog_cannot_end_new_round(self):
-        supervisor = await self.make('import time; time.sleep(.05); return 0', seconds=.7)
+        supervisor = await self.make(after_ready('import time; time.sleep(.05); return 0'), seconds=PASS_SECONDS)
         stop = asyncio.Event()
         self.assertEqual(await supervisor.run(stop), 'complete')
         pid = supervisor.child.pid
+        supervisor.seconds = .7
+        self.assertEqual(await supervisor.run(stop), 'complete')
+        self.assertEqual(supervisor.child.pid, pid)
         # Cross several earlier deadlines while issuing distinct rounds.
         for _ in range(18):
             self.assertEqual(await supervisor.run(stop), 'complete')
@@ -73,8 +81,11 @@ return 0"""
     async def test_lost_done_does_not_replay_side_effect(self):
         with tempfile.TemporaryDirectory() as directory:
             marker = Path(directory)/'effects'
-            body = f"from pathlib import Path; import time; Path({str(marker)!r}).write_text('one'); time.sleep(60); return 0"
-            supervisor = await self.make(body, seconds=.6)
+            body = f"import time\nwith open({str(marker)!r}, 'a') as f:\n    f.write('one')\ntime.sleep(60)\nreturn 0"
+            supervisor = await self.make(after_ready(body), seconds=PASS_SECONDS)
+            self.assertEqual(await supervisor.run(asyncio.Event()), 'complete')
+            self.assertFalse(marker.exists())
+            supervisor.seconds = .6
             self.assertEqual(await supervisor.run(asyncio.Event()), 'uncertain')
             self.assertEqual(marker.read_text(), 'one')
             self.assertIsNone(supervisor.child)
@@ -146,16 +157,30 @@ done={'type':'DONE','generation':run['generation'],'round':run['round'],'result'
         self.assertNotEqual(first.child.pid, second.child.pid)
         self.assertNotEqual(first._generation, second._generation)
 
+    async def test_elapsed_startup_deadline_terminates_without_run(self):
+        env = {**os.environ, '_FCA_PUSH_GENERATION':'expired',
+               '_FCA_PUSH_START_DEADLINE':str(time.monotonic())}
+        child = await asyncio.create_subprocess_exec(*command(), stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
+        try:
+            self.assertEqual(await asyncio.wait_for(child.wait(), PASS_SECONDS), 124)
+        finally:
+            child.stdin.close()
+
     async def test_independent_watchdog_without_parent_supervision(self):
         generation = 'synthetic'
-        deadline = time.monotonic() + .5
-        env = {**os.environ, '_FCA_PUSH_GENERATION': generation, '_FCA_PUSH_START_DEADLINE': str(deadline)}
+        # Use the normal startup budget. Measure the blocked RUN only once
+        # the interpreter is ready, independently of import and spawn cost.
+        env = {**os.environ, '_FCA_PUSH_GENERATION': generation,
+               '_FCA_PUSH_START_DEADLINE': str(time.monotonic() + PASS_SECONDS)}
         child = await asyncio.create_subprocess_exec(*command('import time;time.sleep(60);return 0'),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=env)
         self.assertEqual(_decode(await child.stdout.readline())['type'], 'READY')
+        deadline = time.monotonic() + .5
         child.stdin.write(_encode({'type':'RUN','generation':generation,'round':1,'deadline':deadline,'diagnostics':{}}))
         await child.stdin.drain()
         self.assertEqual(await asyncio.wait_for(child.wait(),2),124)
+        self.assertGreaterEqual(time.monotonic(), deadline)
         child.stdin.close()
 
     async def test_duplicate_run_is_terminal_no_queue(self):
@@ -295,7 +320,10 @@ return 0"""
 
     async def test_database_stall_rolls_back_and_releases_locks(self):
         body = f"with pool.connection() as conn:\n    conn.execute('INSERT INTO {self.table} VALUES(1,pg_backend_pid())')\n    conn.execute('SELECT pg_sleep(60)')\nreturn 0"
-        supervisor = self.supervisor(body, seconds=.8)
+        supervisor = self.supervisor(after_ready(body), seconds=PASS_SECONDS)
+        self.assertEqual(await supervisor.run(asyncio.Event()), 'complete')
+        self.assertEqual(self.db.execute(f'SELECT count(*) FROM {self.table}').fetchone()[0],0)
+        supervisor.seconds = .8
         self.assertEqual(await supervisor.run(asyncio.Event()), 'uncertain')
         self.assertEqual(self.db.execute(f'SELECT count(*) FROM {self.table}').fetchone()[0],0)
         with self.db.transaction():
@@ -306,7 +334,10 @@ return 0"""
 
     async def test_committed_effect_lost_done_not_replayed(self):
         body = self.insert().replace('return 0','import time\ntime.sleep(60)\nreturn 0')
-        supervisor = self.supervisor(body, seconds=.8)
+        supervisor = self.supervisor(after_ready(body), seconds=PASS_SECONDS)
+        self.assertEqual(await supervisor.run(asyncio.Event()), 'complete')
+        self.assertEqual(self.db.execute(f'SELECT count(*) FROM {self.table}').fetchone()[0],0)
+        supervisor.seconds = .8
         self.assertEqual(await supervisor.run(asyncio.Event()), 'uncertain')
         self.assertEqual(self.db.execute(f'SELECT count(*) FROM {self.table}').fetchone()[0],1)
 

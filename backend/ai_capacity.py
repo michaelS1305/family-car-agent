@@ -30,11 +30,10 @@ def acquire(pool, request_id, token, environment, amount):
     permit_id = str(uuid4())
     with pool.connection() as conn:
         with conn.transaction():
-            require_request(conn, request_id)
+            principal = require_request(conn, request_id)
             # Consistent order: identity fence, budget policy/request, capacity policy.
-            user=conn.execute('SELECT user_id FROM chat_requests WHERE id=%s',(request_id,)).fetchone()
-            ai_consent.require(conn,user[0])
-            ai_budget.reserve(conn, environment, request_id, token, permit_id, amount)
+            ai_consent.require(conn, principal[0])
+            ai_budget.reserve(conn, environment, request_id, token, permit_id, amount, principal=principal)
             ai_budget.cleanup(conn)
             policy = conn.execute(
                 "SELECT max_concurrency FROM ai_capacity_policies "

@@ -63,6 +63,11 @@ A safe rollout requires a reviewed prerequisite list, preflight, backup/recovery
 | [2026120901_ai_consent.sql](2026120901_ai_consent.sql) | Schema/data migration | ai consent |
 | [2026120902_return_evidence_minimization.sql](2026120902_return_evidence_minimization.sql) | Schema/data migration | return evidence minimization |
 | [2026120902_return_evidence_minimization_verify.sql](2026120902_return_evidence_minimization_verify.sql) | Read-only verification | return evidence minimization verify |
+| [2026121801_billing_preflight.sql](2026121801_billing_preflight.sql) | Read-only prerequisite checks | [Explicit session target required](../../backend/BILLING_SCHEMA.md) |
+| [2026121801_billing.sql](2026121801_billing.sql) | Additive migration | Disabled billing storage and advertising epochs after chat ads |
+| [2026121801_billing_postflight.sql](2026121801_billing_postflight.sql) | Read-only verification | Immediately after first application, before provisioning |
+| [2026121802_billing_lifecycle.sql](2026121802_billing_lifecycle.sql) | Additive migration | After verified billing storage, before sales. Same explicit environment. [Lifecycle contract](../../backend/BILLING_SCHEMA.md) |
+| [2026121803_billing_notifications.sql](2026121803_billing_notifications.sql) | Additive migration | Requires lifecycle and native push reminders. Verify environment and existing event constraint first. [Delivery contract](../../backend/NATIVE_PUSH.md#personal-billing-notifications) |
 
 ## Feature-specific procedures
 

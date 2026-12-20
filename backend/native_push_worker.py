@@ -16,6 +16,7 @@ from native_push_outbox import enabled, wakeup
 from native_push_registration import ERASE
 from native_push_security import Config, ConfigurationError, token_context, nonce_context
 import native_push_reminders as reminders
+import billing_notifications as billing
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ def delivery_payload(pool, config, claim):
             "AND " + reminders.eligibility() + " AND NOT EXISTS (SELECT 1 FROM account_deletion_jobs j "
             "WHERE j.auth_user_id IN (u.auth_user_id,actor.auth_user_id))", (*claim,config.project)).fetchone()
         if not row:
-            return None
+            return billing.payload(conn,config,claim) if billing.enabled() else None
         if row[2] == 'ios':
             from native_push_ios import alert
             detail = (",e.scheduled_for,(r.end_time::timestamp AT TIME ZONE 'Asia/Jerusalem'),m.description"
@@ -97,13 +98,15 @@ def delivery_payload(pool, config, claim):
 def finish_delivery(pool, claim, result):
     with _transaction(pool) as conn:
         _limits(conn)
+        personal = (",e.billing_recipient=d.recipient_user_id AND billing_push_allowed(e)"
+                    if billing.enabled() else ",false")
         row = conn.execute("SELECT d.installation_ref,d.installation_generation,d.attempt_count,e.expires_at,"
             "i.generation,i.status,u.family_id,e.family_id,u.id,e.actor_user_id,"
             + reminders.eligibility() + ",EXISTS(SELECT 1 FROM users actor JOIN auth.users a ON a.id=actor.auth_user_id "
             "JOIN auth.users recipient ON recipient.id=u.auth_user_id "
             "WHERE actor.id=e.actor_user_id AND actor.family_id=e.family_id AND NOT EXISTS "
             "(SELECT 1 FROM account_deletion_jobs j WHERE j.auth_user_id IN (u.auth_user_id,actor.auth_user_id))) "
-            "FROM native_push_deliveries d JOIN native_push_events e USING(event_ref) "
+            + personal + " FROM native_push_deliveries d JOIN native_push_events e USING(event_ref) "
             "JOIN native_push_installations i USING(installation_ref) JOIN users u ON u.id=d.recipient_user_id "
             "WHERE d.delivery_ref=%s AND d.lease_token=%s AND d.status='leased' AND d.lease_until>clock_timestamp() "
             "FOR UPDATE OF i,d", claim).fetchone()
@@ -113,7 +116,7 @@ def finish_delivery(pool, claim, result):
         code = result.code
         if row[1] != row[4] or row[5] != 'active':
             code = 'generation_changed'
-        elif row[6] != row[7] or not row[10] or not row[11]:
+        elif not row[12] and (row[6] != row[7] or not row[10] or not row[11]):
             code = 'identity_unavailable'
         elif row[3] <= now:
             code = 'expired'
@@ -162,7 +165,8 @@ def challenge_pass(pool, config, provider):
             "WHERE c.status='pending' AND c.expires_at>clock_timestamp()+interval '1 second' "
             "AND c.next_attempt_at<=clock_timestamp() AND (c.lease_until IS NULL OR c.lease_until<=clock_timestamp()) "
             "AND c.send_attempts<3 AND i.generation=c.expected_generation AND i.provider_project=%s "
-            "AND u.family_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_deletion_jobs j WHERE j.auth_user_id=u.auth_user_id) "
+            + ("" if billing.enabled() else "AND u.family_id IS NOT NULL ") +
+                "AND NOT EXISTS (SELECT 1 FROM account_deletion_jobs j WHERE j.auth_user_id=u.auth_user_id) "
             "ORDER BY c.next_attempt_at,c.challenge_ref LIMIT 1 FOR UPDATE OF c SKIP LOCKED", (config.project,)).fetchone()
         if not row:
             return False
@@ -186,7 +190,8 @@ def challenge_pass(pool, config, provider):
                 "JOIN auth.users a ON a.id=u.auth_user_id WHERE c.challenge_ref=%s AND c.lease_token=%s "
                 "AND c.status='pending' AND c.expires_at>clock_timestamp() AND c.lease_until>clock_timestamp() "
                 "AND i.generation=c.expected_generation AND i.user_id=c.user_id AND i.provider_project=%s "
-                "AND u.family_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM account_deletion_jobs j WHERE j.auth_user_id=u.auth_user_id)",
+                + ("" if billing.enabled() else "AND u.family_id IS NOT NULL ") +
+                "AND NOT EXISTS (SELECT 1 FROM account_deletion_jobs j WHERE j.auth_user_id=u.auth_user_id)",
                 (row[0],lease,config.project)).fetchone()
         if valid:
             stage = 'fcm_request_response'

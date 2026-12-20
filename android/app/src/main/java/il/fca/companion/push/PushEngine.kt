@@ -22,7 +22,9 @@ internal class PushEngine(
     private val deleteToken: () -> Unit,
     private val display: (PushEvent) -> Boolean,
     private val clearNotifications: () -> Unit,
-    private val clock: () -> Long = System::currentTimeMillis
+    private val clock: () -> Long = System::currentTimeMillis,
+    // Free does not consume account hints. Only protocol tests opt in.
+    private val accountInbox: Boolean = false
 ) {
     private val gate = Any()
     private val drain = ReentrantLock()
@@ -68,6 +70,12 @@ internal class PushEngine(
     }
     fun receive(data: Map<String, String>): Boolean = synchronized(gate) {
         if (identity() != state.optString("owner") || state.optString("owner").isEmpty()) return false
+        if (data == mapOf("kind" to "account_refresh", "version" to "1")) {
+            if (!accountInbox) return false
+            state.put("wake", state.optLong("wake") + 1).put("accountWake", id())
+            persist()
+            return true
+        }
         if (refreshSignal(data)) {
             state.put("wake", state.optLong("wake") + 1); persist(); return true
         }
@@ -189,17 +197,13 @@ internal class PushEngine(
                 s = snapshot()
             }
             if (!s.optBoolean("registered") || stopped()) return true
-            var cursor: String? = null
-            val cursors = mutableSetOf<String>()
-            repeat(4) {
-                if (stopped() || !synchronized(gate) { current(s) }) return true
-                val page = call(s.getString("owner"), eventsPath(s.getString("ref"), s.getLong("generation"), cursor), "GET", null)
+            fun show(page: JSONObject, parse: (JSONObject, Long) -> PushEvent?): Boolean {
                 val items = page.getJSONArray("items")
                 require(items.length() <= 20)
                 for (i in 0 until items.length()) {
-                    val event = PushEvent.parse(items.getJSONObject(i), clock()) ?: continue
+                    val event = parse(items.getJSONObject(i), clock()) ?: continue
                     synchronized(gate) {
-                        if (!current(s) || stopped()) return true
+                        if (!current(s) || stopped()) return false
                         val seen = state.optJSONObject("seen") ?: JSONObject()
                         seen.keys().asSequence().toList().filter { seen.optLong(it) <= clock() }.forEach(seen::remove)
                         if (!seen.has(event.ref) && event.expires > clock() && display(event)) {
@@ -208,6 +212,30 @@ internal class PushEngine(
                         state.put("seen", seen); persist()
                     }
                 }
+                return true
+            }
+            if (s.has("accountWake")) {
+                if (accountInbox) {
+                    val path = "$PUSH_ROOT/installations/${s.getString("ref")}/account-events?expected_generation=${s.getLong("generation")}"
+                    val page = try {
+                        call(s.getString("owner"), path, "GET", null)
+                    } catch (e: HttpFailure) {
+                        // Account denial does not revoke vehicle access. The vehicle API checks it separately.
+                        if (e.status !in setOf(401, 403)) throw e
+                        null
+                    }
+                    if (page != null && !show(page, PushEvent.Companion::account)) return true
+                }
+                change(s) {
+                    if (state.optString("accountWake") == s.optString("accountWake")) state.remove("accountWake")
+                }
+            }
+            var cursor: String? = null
+            val cursors = mutableSetOf<String>()
+            repeat(4) {
+                if (stopped() || !synchronized(gate) { current(s) }) return true
+                val page = call(s.getString("owner"), eventsPath(s.getString("ref"), s.getLong("generation"), cursor), "GET", null)
+                if (!show(page, PushEvent.Companion::parse)) return true
                 if (!page.getBoolean("has_more")) return true
                 cursor = page.getString("next_cursor")
                 require(validRef(cursor!!) && cursors.add(cursor!!))

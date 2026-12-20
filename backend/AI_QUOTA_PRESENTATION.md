@@ -1,6 +1,37 @@
 # Personal AI quota presentation
 
-Local implementation only; no policy, migration, provider, live-service or accounting changes.
+## Optional entitlement-aware limits
+
+The server switch `FCA_BILLING_QUOTAS_ENABLED` defaults to off. Only the exact
+string `1` opts in. Leave it off unless separately approved after schema and
+role verification. With the switch off, admission and display never query
+billing objects. The separate database policy controls benefits once the
+integration is enabled. Its disabled state alone does not disable SQL reads.
+
+Use the [central resolver](billing_entitlements.py) and existing personal usage
+windows. Each dimension uses the greater of its Free limit and the one enabled,
+verified Plus limit. There is no stacking, reset, family counter or temporary
+quota grant. A paid period or verified grace can qualify. Neither a pending
+purchase nor uncertainty qualifies on its own. Expiry immediately restores
+Free limits on the next decision. Retries keep their original quota windows
+and still pass the monetary budget gate.
+
+Within Free limits admission requires no billing lookup. Beyond Free, reuse
+the fenced identity, connection and budget transaction. Take nonwaiting shared
+locks on the member and relevant ledger sources before the final statement.
+A conflict blocks admission through the existing temporary failure path.
+The conditional reservation INSERT evaluates current policy and entitlement
+together, with a final UTC day and expiry check. Ledger writers must lock the
+source before changing its receipts or allocations. The displayed snapshot
+uses the existing repeatable-read transaction and never authorizes a later send.
+With billing enabled, display reads the base policy and the shared entitlement
+query in one statement. Missing policy or missing identity evidence makes the
+display unavailable. Admission checks consent for the fenced principal and
+compares that principal with the locked attempt owner even within Free limits.
+
+[Integration tests](tests/test_billing_quota.py) require a fresh isolated
+PostgreSQL 17 database named fca_quota_synthetic with the same opt-in as
+[the billing fixture](BILLING_SCHEMA.md). Limits in tests are synthetic.
 
 ## Source and API
 Authenticated `GET /api/chat/agent/usage`, Cache-Control: no-store. Identity/family deletion fences are reused. The canonical FCA_ENVIRONMENT resolves the DB policy. Missing policy or invalid environment returns 503 AI_USAGE_UNAVAILABLE, never another environment's data.

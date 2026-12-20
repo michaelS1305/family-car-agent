@@ -496,3 +496,44 @@ This records the initial schema/client cutover, not current activation status. U
    token rotation, repeated login/logout, offline logout/reconnect/relaunch,
    account switching, expired refresh sessions, and the double-failure retry UI.
    Ensure no secrets appear in diagnostics. Run Android Dev regression separately.
+
+## Personal billing notifications
+
+Apply the [notification migration](../supabase/manual_migrations/2026121803_billing_notifications.sql)
+once after lifecycle and native reminders with the verified billing environment.
+Keep both [activation controls](../docs/ENVIRONMENTS.md) off until release review.
+Verify the private worker role, native event constraint, RLS and function ACLs.
+Use a fresh isolated fca_notices_synthetic database with the [billing test
+opt-in](BILLING_SCHEMA.md) for test_billing_notifications.py.
+
+A database trigger queues requests for the linked payer even outside the
+family. Approval, decline, cancellation and expiration target the initiating
+manager while authorized. A scheduled reduction targets the manager and
+members projected to lose Plus. Send a second notice at 24 hours remaining
+only if that boundary is still future. The manager receives a plan notice.
+
+Only the payer receives billing problem, grace and recovery details. Normal
+renewal is silent. Verified expiration targets the payer and, for family
+plans, the current manager. A current-period refund or revocation targets the
+payer. In either loss case, notify other affected members only of their own
+lost benefit. Deduplicate overlapping roles. Recheck alternate grants before
+dispatch and authenticated refresh. The adapter must update the ledger with
+verified, ordered state, including explicit expiration and current receipt
+termination. A clock-only loss of access does not trigger a database write.
+Future authenticated Billing screens must read subscriptions, operations,
+periods and effective grants directly, even when no push was delivered.
+
+An updated selection retargets pending notices. Each notice has at most five
+minutes from its due time. Only active installations at enqueue are included.
+Existing leases, retry limits and uncertain-transport rules apply. Queue writes
+roll back with the transaction. Network delivery follows commit and cannot
+undo billing. A notification already dispatched cannot be recalled.
+
+With the gate enabled, installation ownership can survive departure. Vehicle
+reads still require family access. Android account_refresh prompts authenticated
+GET /api/native-push/installations/{installation_ref}/account-events with
+expected_generation. It returns up to 20 current personal references, kinds and
+time bounds after rechecking ownership and eligibility. Older clients may
+ignore the hint. iOS uses a generic alert with the existing installation binding.
+Neither payload authorizes a change. Opening any protected view and submitting
+any action require fresh server authorization. No billing action links are issued.

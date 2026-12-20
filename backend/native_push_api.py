@@ -5,7 +5,8 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response, Query
 from pydantic import BaseModel, ConfigDict, Field, UUID4
 
-from auth_service import get_current_user
+from auth_service import get_current_user, get_authenticated_supabase_user
+import billing_notifications
 from identity import CurrentUser
 from native_push_outbox import enabled, wakeup
 from native_push_security import Config, ConfigurationError, InstallationUnavailable, for_platform, for_installation
@@ -83,15 +84,28 @@ def owned_operation(conn, user, config, installation_ref, operation, *, inbox=Fa
     return operation(selected)
 
 
+def _installation_owner(identity=Depends(get_authenticated_supabase_user)):
+    # Only installation management may outlive membership. The vehicle inbox
+    # still requires get_current_user and its existing family-scoped checks.
+    from auth_service import lookup_internal_user
+    row = lookup_internal_user(identity.auth_user_id)
+    if not row:
+        raise HTTPException(403, detail={'code':'NATIVE_PUSH_ACCESS_DENIED'})
+    return CurrentUser(row[0],row[1],row[2],auth_user_id=identity.auth_user_id)
+
+
+_owner = _installation_owner if billing_notifications.enabled() else get_current_user
+
+
 @router.post('/registrations',status_code=202)
-def begin(body: Begin, response: Response, user: CurrentUser=Depends(get_current_user),
+def begin(body: Begin, response: Response, user: CurrentUser=Depends(_owner),
           config=Depends(configuration), pool=Depends(vehicle_pool)):
     response.headers['Cache-Control']='no-store'
     return run(pool,lambda conn:registration.begin(conn,user,for_platform(config,body.platform),**body.model_dump()))
 
 
 @router.post('/installations/{installation_ref}/confirm')
-def confirm(installation_ref: UUID, body: Confirm, response: Response, user: CurrentUser=Depends(get_current_user),
+def confirm(installation_ref: UUID, body: Confirm, response: Response, user: CurrentUser=Depends(_owner),
             config=Depends(configuration), pool=Depends(vehicle_pool)):
     response.headers['Cache-Control']='no-store'
     return run(pool,lambda conn:owned_operation(conn,user,config,installation_ref,
@@ -99,11 +113,21 @@ def confirm(installation_ref: UUID, body: Confirm, response: Response, user: Cur
 
 
 @router.post('/installations/{installation_ref}/revoke')
-def revoke(installation_ref: UUID, body: Revoke, response: Response,user: CurrentUser=Depends(get_current_user),
+def revoke(installation_ref: UUID, body: Revoke, response: Response,user: CurrentUser=Depends(_owner),
            config=Depends(configuration),pool=Depends(vehicle_pool)):
     response.headers['Cache-Control']='no-store'
     return run(pool,lambda conn:owned_operation(conn,user,config,installation_ref,
         lambda selected:registration.revoke(conn,user,selected,installation_ref,body.expected_generation)))
+
+
+@router.get('/installations/{installation_ref}/account-events')
+def account_events(installation_ref: UUID, response: Response,
+                   expected_generation: int = Query(ge=1, lt=9223372036854775807),
+                   identity=Depends(get_authenticated_supabase_user),
+                   config=Depends(configuration), pool=Depends(vehicle_pool)):
+    response.headers['Cache-Control'] = 'no-store'
+    return run(pool,lambda conn:billing_notifications.inbox(
+        conn,identity,config,installation_ref,expected_generation))
 
 
 @router.get('/installations/{installation_ref}/events')
@@ -117,7 +141,7 @@ def events(installation_ref: UUID, response: Response,
 
 @router.post('/ios/installations/{installation_ref}/prepare')
 def prepare_ios(installation_ref: UUID4, body: CancellationAuthority, response: Response,
-                user: CurrentUser=Depends(get_current_user),
+                user: CurrentUser=Depends(_owner),
                 config=Depends(configuration), pool=Depends(vehicle_pool)):
     response.headers['Cache-Control']='no-store'
     return run(pool,lambda conn:revocation.prepare(conn,user,for_platform(config,"ios"),installation_ref,body.secret))

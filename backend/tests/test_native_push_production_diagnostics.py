@@ -194,7 +194,10 @@ class PassDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(await task, expected)
                 summary.assert_called_once_with(reason)
             await supervisor.close()
-        with patch.dict(os.environ, ENV, clear=True):
+        env = ENV.copy()
+        if os.name == 'nt':
+            env['SystemRoot'] = os.environ['SystemRoot']  # required for child Winsock initialization
+        with patch.dict(os.environ, env, clear=True):
             for values in [(0, False, 'complete', 'completed'), (1, False, 'failed', 'child_failed'),
                            (124, False, 'uncertain', 'deadline'), (0, True, 'uncertain', 'shutdown')]:
                 asyncio.run(check(*values))

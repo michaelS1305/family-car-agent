@@ -13,6 +13,11 @@ See [readiness](PRODUCTION_READINESS.md) and [ENVIRONMENTS](../docs/ENVIRONMENTS
 Auto-init, analytics collection and notification delegation are disabled. Explicit
 token retrieval follows authenticated entry. Android uses data-only FCM refresh
 hints; do not substitute server notification payloads to bypass background limits.
+
+The Free client ignores `account_refresh` and discards previously saved
+`accountWake` hints on a registered pass without fetching account events.
+Vehicle events retain their own authorization and generation checks. An account
+inbox denial must never revoke a vehicle registration.
 Production shares the server's Production Native Push cohort with iOS, behind the
 historically named `NATIVE_PUSH_IOS_PROD_*` inputs. Do not test Production tokens
 against Development or migrate registrations by rewriting their project identity.

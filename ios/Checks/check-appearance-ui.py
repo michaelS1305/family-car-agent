@@ -3,9 +3,76 @@ from pathlib import Path
 import re
 
 root = Path(__file__).resolve().parents[1] / 'Sources/FamilyCarAgent'
-views = {str(p.relative_to(root)).replace('\\', '/'): p.read_text(encoding='utf-8')
-         for p in root.rglob('*.swift') if re.search(r': (?:View|UIViewRepresentable|ViewModifier|ButtonStyle)\b', p.read_text(encoding='utf-8'))}
-assert len(views) == 21, 'Review newly added views for appearance coverage'
+# Reviewed declarations, including multiple components in one file. Review styling
+# before updating this inventory, even when the number of files stays the same.
+reviewed = {
+    'Ads/ChatNativeAdCard.swift': 'ChatNativeAdCard',
+    'AppAsset.swift': 'AppAssetImage FCAWordmarkBlend',
+    'AuthenticatedAppShell.swift': 'AppModeBar AuthenticatedAppShell ModeBarGlass',
+    'Booking/BookingCenterPreview.swift': 'BookingCenterPreview',
+    'Booking/BookingForms.swift': 'BookingCapsuleStyle BookingForms',
+    'Chat/ChatScreen.swift': 'AIConsentControls AIConsentDialog ChatScreen ChatWaitingDots',
+    'ContentView.swift': 'BootstrapLoadingView ContentView',
+    'Dashboard/DashboardScreen.swift': 'DashboardDestinationPlaceholder DashboardScreen DashboardWheel',
+    'Dashboard/FirstVehicleSetupDialog.swift': 'FirstVehicleSetupDialog',
+    'EntryLegalDocument.swift': 'PublicWebsiteLinks',
+    'EntryScreens.swift': 'AppleProviderButton EntryBackHeader EntryImage IntroScreen LoginScreen OnboardingPlaceholder',
+    'Errors/AppErrorDialog.swift': 'AppErrorDialog ErrorPrimaryButtonStyle',
+    'Family/FamilyScreen.swift': 'FamilyScreen FamilyShareSheet',
+    'FamilyNameScreen.swift': 'FamilyNameScreen',
+    'History/HistoryScreen.swift': 'HistoryCard HistoryScreen',
+    'OnboardingScreens.swift': 'OnboardingAction OnboardingField OnboardingStepsScreen OnboardingSuccessScreen',
+    'Settings/SettingsScreen.swift': 'SettingsCard SettingsDeletionNotice SettingsRowIcon SettingsScreen',
+    'Vehicles/AddVehicleScreen.swift': 'AddVehicleScreen',
+    'Vehicles/LicensePlateField.swift': 'LicensePlateField PlateInput PlateSupportLink',
+    'Vehicles/VehicleConnectionSetupView.swift': 'VehicleConnectionSetupView',
+    'Vehicles/VehicleDetailsScreen.swift': 'MaintenanceActionStyle VehicleDetailsEditor VehicleDetailsScreen',
+    'Vehicles/VehiclesScreen.swift': 'VehiclesAppearance VehiclesHeader VehiclesScreen',
+    'VerifiedAddressPreview.swift': 'CandidateMap ReadOnlyMap VerifiedAddressPreview',
+}
+sources = {p: p.read_text(encoding='utf-8') for p in root.rglob('*.swift')}
+component = re.compile(
+    r'\b(?:struct|class|enum|extension)\s+(\w+)[^:{\n]*\s*:\s*'
+    r'(?:(?:[\w.]+)\s*,\s*)*(?:SwiftUI\.)?(?:View|UIViewRepresentable|UIViewControllerRepresentable|ViewModifier|ButtonStyle)\b'
+)
+views = {}
+for path, source in sources.items():
+    name = path.relative_to(root).as_posix()
+    found = sorted(component.findall(source))
+    if re.search(r':\s*(?:View|UIViewRepresentable|ViewModifier|ButtonStyle)\b', source):
+        assert found, (name, 'unrecognized view declaration')
+    if found:
+        assert found == reviewed.get(name, '').split(), (name, 'review appearance', found, reviewed.get(name))
+        views[name] = source
+assert views.keys() == reviewed.keys(), reviewed.keys() - views.keys()
+
+# System inherits the device preference. Both explicit choices propagate from the root.
+appearance = sources[root / 'Appearance/AppAppearance.swift']
+for mode, scheme in [('system', 'nil'), ('light', '.light'), ('dark', '.dark')]:
+    assert f'case .{mode}: return {scheme}' in appearance, mode
+
+card = views['Ads/ChatNativeAdCard.swift']
+assert r'@Environment(\.colorScheme) private var colorScheme' in card
+update = card.split('func updateUIView(', 1)[1].split('func sizeThatFits(', 1)[0]
+style = 'view.overrideUserInterfaceStyle = colorScheme == .dark ? .dark : .light'
+border = 'view.layer.borderColor = UIColor(ChatStyle.border).resolvedColor(with: view.traitCollection).cgColor'
+assert style in update and border in update
+assert update.index(style) < update.index(border)
+assert card.count('overrideUserInterfaceStyle') == 1
+for binding in ('view.backgroundColor = UIColor(FCAColors.color(.surface))',
+                'view.labels.forEach { $0.textColor = UIColor(ChatStyle.ink) }',
+                'view.cta.backgroundColor = UIColor(ChatStyle.selected)',
+                'view.cta.setTitleColor(UIColor(ChatStyle.ink), for: .normal)'):
+    assert binding in update, binding
+
+plate = views['Vehicles/LicensePlateField.swift']
+assert 'UITextField()' in plate and '.stroke(ChatStyle.border)' in plate
+assert '.foregroundStyle(FCAColors.color(.error))' in plate
+# UIKit text and placeholder inherit the effective traits, including System changes.
+assert 'overrideUserInterfaceStyle' not in plate
+assert not re.search(r'\.(?:textColor|backgroundColor|attributedPlaceholder|tintColor)\s*=', plate)
+assert not re.search(r'\.(?:foregroundColor|foregroundStyle|background|tint)\(\s*(?:Color)?\.(white|black)\b', plate)
+
 # Public URL failures use a native alert, inheriting the root appearance.
 assert '.alert("לא ניתן לפתוח את הקישור"' in views['EntryLegalDocument.swift']
 assert '.preferredColorScheme' not in views['EntryLegalDocument.swift']
@@ -65,14 +132,12 @@ assert '.id(colorScheme)' in entry and 'button.addTarget(context.coordinator' in
 assert 'context.environment.colorScheme == .dark ? .dark : .light' in views['VerifiedAddressPreview.swift']
 
 # Only the root sets a presentation preference. Sheets/forms/dialogs inherit it.
-sources = {p: p.read_text(encoding='utf-8') for p in root.rglob('*.swift')}
 assert [p.name for p, text in sources.items() if '.preferredColorScheme(' in text] == ['FamilyCarAgentApp.swift']
 assert not any('UIUserInterfaceStyle' in p.read_text(encoding='utf-8') for p in (root.parents[1] / 'Config').glob('*.plist'))
 assert '@StateObject private var model = EntryModel()' in views['ContentView.swift']
 assert 'NavigationStack(path: $navigation.path)' in shell
 assert '.presentationDetents([peek, .large], selection: $detent)' in booking
 assert '.presentationDragIndicator(.visible)' in booking
-print('PASS: root-only appearance, shared preference and accessible selector; 21 adaptive view files, inherited sheets, unchanged navigation and branding')
 
 # Explicit monochrome control opt-in, never a global image recolor.
 assert 'var monochromeControl = false' in asset
@@ -89,3 +154,4 @@ invitation = views["Dashboard/FirstVehicleSetupDialog.swift"]
 for role in ["dialog", "text", "selection", "border"]:
     assert f"FCAColors.color(.{role})" in invitation
 assert "ErrorPrimaryButtonStyle()" in invitation
+print(f'PASS: {len(views)} reviewed view files, root appearance and adaptive component wiring (static)')
