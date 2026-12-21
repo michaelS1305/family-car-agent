@@ -125,7 +125,7 @@ class Supervisor:
                 except ProcessLookupError:
                     pass
 
-    async def run(self, stop):
+    async def run(self, stop, *, urgent=False):
         if self.quarantined or self._running or stop.is_set():
             return 'stopped'
         self._running = True
@@ -158,7 +158,7 @@ class Supervisor:
                 if ready != {'type': 'READY', 'generation': self._generation}:
                     raise ValueError('IPC ready')
             self._round += 1
-            command = {'type': 'RUN', 'generation': self._generation, 'round': self._round,
+            command = {'type': 'WAKE' if urgent else 'RUN', 'generation': self._generation, 'round': self._round,
                        'deadline': deadline, 'diagnostics': {k: env[k] for k in DIAGNOSTICS if k in env}}
             self.child.stdin.write(_encode(command))
             await self._bounded(self.child.stdin.drain(), deadline, stop)
@@ -192,6 +192,30 @@ class ChildConnections:
     """One lazy connection owned by the child, with independent transactions."""
     def __init__(self):
         self._conn = None
+        self.urgent = False
+        self.drain = False
+        self.next_full = 0.0
+
+    def idle(self, project):
+        from native_push_reminders import work_possible
+        from psycopg import DataError
+        from psycopg.pq import TransactionStatus
+
+        conn = self._conn
+        if self.urgent or self.drain or conn is None or time.monotonic() >= self.next_full:
+            return False
+        # A single read-only statement. Never commit another operation's work.
+        if conn.info.transaction_status != TransactionStatus.IDLE:
+            raise RuntimeError('Push connection not idle')
+        conn.autocommit = True
+        try:
+            return not work_possible(conn, project)
+        except DataError:
+            # A malformed reminder must not block independent vehicle deliveries.
+            return False
+        finally:
+            if not conn.closed:
+                conn.autocommit = False
 
     def close(self):
         conn, self._conn = self._conn, None
@@ -234,8 +258,13 @@ def child_pass(platform="android", *, pool=None):
         provider = Fcm(config)
         if pool is None:
             pool = ChildConnections()
-        run_once(pool, config, provider)
-        cleanup(pool)
+        if pool.idle(config.project):
+            return 0
+        active = run_once(pool, config, provider)
+        full_batch = cleanup(pool)
+        pool.drain = active or full_batch
+        if time.monotonic() >= pool.next_full:
+            pool.next_full = time.monotonic() + 120
         return 0
     except Exception:
         # Never serialize child exception/connection/provider content to parent.
@@ -297,7 +326,7 @@ def serve(run_pass=None):
                         condition.notify_all()
                         return
                     if set(command) != {'type', 'generation', 'round', 'deadline', 'diagnostics'} or \
-                            command['type'] != 'RUN' or command['generation'] != generation or \
+                            command['type'] not in ('RUN', 'WAKE') or command['generation'] != generation or \
                             type(command['round']) is not int or command['round'] != state['round'] + 1 or \
                             state['busy'] or state['stop']:
                         raise ValueError('IPC command')
@@ -335,6 +364,7 @@ def serve(run_pass=None):
             try:
                 # stdout is reserved for IPC; incidental library output remains private.
                 with redirect_stdout(sys.stderr):
+                    pool.urgent = command['type'] == 'WAKE'
                     result = run_pass(pool)
                 if pool._conn is not None:
                     from psycopg.pq import TransactionStatus

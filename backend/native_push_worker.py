@@ -247,7 +247,7 @@ def run_once(pool, config, provider):
         # Independent transaction: no business write or existing vehicle outbox
         # is rolled back. Next durable poll can retry; never log source contents.
         log.error('native_push_reminder_schedule_failed')
-    challenge_pass(pool,config,provider)
+    challenged = challenge_pass(pool,config,provider)
     claim = claim_delivery(pool,config.project)
     if claim:
         try:
@@ -264,13 +264,15 @@ def run_once(pool, config, provider):
             "AND d.status IN ('pending','leased','retry_wait')) LIMIT 100 FOR UPDATE OF e SKIP LOCKED) "
             "UPDATE native_push_events SET status=CASE WHEN expires_at<=clock_timestamp() THEN 'expired' ELSE 'complete' END "
             "WHERE event_ref IN (SELECT event_ref FROM done)")
+    return bool(claim or challenged)
 
 
 async def _loop(supervisor, stop):
     while not stop.is_set():
+        urgent = wakeup.is_set()
         wakeup.clear()
         try:
-            outcome = await supervisor.run(stop)
+            outcome = await supervisor.run(stop, urgent=urgent)
             if outcome in ('failed', 'uncertain'):
                 log.error('native_push_worker_pass_' + outcome)
             if supervisor.quarantined:

@@ -129,13 +129,24 @@ heartbeat and no change to the general Backend pool.
 Composes with the account-deletion lifespan. The existing serial loop retains
 its five-second idle interval and post-commit wakeup hints. Each pass handles at
 most one challenge and one delivery, with the original reminders, claims,
-finalization and cleanup ordering. SQL, leases, retries and cleanup batches are
-unchanged. Idle passes with reminders enabled retain 24 explicit commands and
-five transactions. Configuration and FCM are created/closed per pass; OAuth
+finalization and cleanup ordering. A wakeup requests one full pass (WAKE).
+On ordinary RUNs the child checks the durable queue even if a hint was lost.
+A single read on the idle connection checks unfinished work and, when enabled,
+the same reminder candidates used by the scheduler. The read runs in its own
+implicit transaction and restores the connection mode. A positive result only
+requests the normal locked processing path. Invalid date data falls back to
+that path so unrelated deliveries can proceed. Future retries and active leases
+can conservatively trigger full passes even before their due time.
+
+Startup, reconnect, a preceding claim or challenge, a full history deletion
+batch and the first pass at or beyond the 120-second monotonic deadline all
+bypass the read. The deadline bounds deferred inactive history cleanup during
+healthy polling. Expiry, pending work and uncertain lease handling remain on
+the fast path. No new timer is started. Configuration and FCM are created/closed per pass. OAuth
 state is not retained between passes. A changed parent environment retires the
 old child before starting another, preventing stale environment configuration.
 
-The bounded pipe protocol uses READY, RUN, DONE and STOP, a child-generation ID
+The bounded pipe protocol uses READY, RUN/WAKE, DONE and STOP, a child-generation ID
 and a separate increasing round ID. There is one active RUN and no work queue.
 A monotonic 20-second deadline includes startup, READY, IPC, database/provider
 work, finalization and cleanup. A separate child control reader detects parent
@@ -175,7 +186,7 @@ connection tests document the executable contract. Tests use local subprocesses
 and disposable loopback PostgreSQL, not live push providers. Render subprocess
 support, total web-worker memory, pooler idle/disconnect behavior and termination
 grace require deployment verification. An accelerated local soak does not
-replace a continuous one-hour local stability run before release. The completed
+replace a continuous one-hour local stability run before release. The earlier pre-optimization
 local run covered 3,601 seconds and 711 passes with zero failures, one child
 and one DB connection, with no resource leaks observed. Monitor Production for
 a full 24 hours after deployment; local results do not replace live monitoring.

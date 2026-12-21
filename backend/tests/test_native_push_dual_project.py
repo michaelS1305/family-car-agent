@@ -177,7 +177,7 @@ class DualProjectTests(unittest.TestCase):
         with patch.dict(os.environ,env,clear=True): asyncio.run(check())
         with patch.dict(os.environ,{**environment(),'NATIVE_PUSH_ENABLED':'true'},clear=True), \
                 patch('native_push_worker.run_once') as run, patch('native_push_cleanup.cleanup'), \
-                patch('native_push_process.ChildConnections'), patch('native_push_fcm.Fcm') as provider:
+                patch('native_push_fcm.Fcm') as provider:
             self.assertEqual(child_pass('ios'),0)
             self.assertEqual(run.call_args.args[1],Config.load('ios'))
             self.assertEqual(provider.call_args.args[0],Config.load('ios'))
