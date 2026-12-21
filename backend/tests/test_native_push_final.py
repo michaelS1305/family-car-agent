@@ -178,6 +178,20 @@ class InboxTests(unittest.TestCase):
         cleanup(self)
         self.assertEqual(self.query('SELECT status,generation FROM native_push_installations WHERE installation_ref=%s',(self.installation,)),[('revoked',3)])
 
+    def test_full_history_batch_requests_another_pass(self):
+        self.produce()
+        for _ in range(2):
+            claim = worker.claim_delivery(self, fixture.CONFIG.project)
+            worker.finish_delivery(self, claim, Result('transport_uncertain'))
+        self.age_event(8)
+        self.query("UPDATE native_push_deliveries SET created_at=clock_timestamp()-interval '10 days',"
+                   "updated_at=clock_timestamp()-interval '8 days'")
+        with patch.dict(os.environ, {'NATIVE_PUSH_CLEANUP_BATCH':'1'}):
+            self.assertTrue(cleanup(self))
+            self.assertTrue(cleanup(self))
+            self.assertFalse(cleanup(self))
+        self.assertEqual(self.query('SELECT count(*) FROM native_push_events'), [(0,)])
+
     def test_cleanup_batch_and_concurrency(self):
         from concurrent.futures import ThreadPoolExecutor
         self.produce(); self.produce()

@@ -27,6 +27,16 @@ class PersistentTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(supervisor.close)
         return supervisor
 
+    async def test_commit_hint_is_consumed_for_one_pass_only(self):
+        supervisor = await self.make('''
+i = getattr(pool, "calls", 0)
+assert pool.urgent == (i == 1)
+pool.calls = i + 1
+return 0''')
+        stop = asyncio.Event()
+        for urgent in (False, True, False):
+            self.assertEqual(await supervisor.run(stop, urgent=urgent), 'complete')
+
     async def test_reuses_pid_and_old_watchdog_cannot_end_new_round(self):
         supervisor = await self.make(after_ready('import time; time.sleep(.05); return 0'), seconds=PASS_SECONDS)
         stop = asyncio.Event()

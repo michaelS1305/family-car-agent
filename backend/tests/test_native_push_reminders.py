@@ -76,6 +76,38 @@ class ReminderTests(unittest.TestCase):
         with self.connection() as conn:
             return refresh.events(conn,self.users[user],CONFIG,installation or self.installation,generation)['items']
 
+    def test_poll_recovers_committed_reminder_without_process_hint(self):
+        def possible(project=CONFIG.project):
+            with self.connection() as conn:
+                return reminders.work_possible(conn, project)
+
+        self.reservation(90)
+        self.assertFalse(possible())
+        with self.connection() as writer:
+            writer.execute("UPDATE reservations SET start_time="
+                           "((clock_timestamp()+interval '5 minutes') AT TIME ZONE 'Asia/Jerusalem')::text")
+            self.assertFalse(possible())
+        self.assertFalse(possible('another-project'))
+        self.assertTrue(possible())
+        self.query("INSERT INTO account_deletion_jobs SELECT auth_user_id FROM users WHERE id=1")
+        self.assertFalse(possible())
+        self.query("DELETE FROM account_deletion_jobs")
+        self.assertTrue(possible())
+        with patch.dict(os.environ, {'NATIVE_PUSH_REMINDERS_ENABLED':'false'}):
+            self.assertFalse(possible())
+        self.schedule()
+        with patch.dict(os.environ, {'NATIVE_PUSH_REMINDERS_ENABLED':'false'}):
+            self.assertTrue(possible())
+        claim = worker.claim_delivery(self, CONFIG.project)
+        worker.finish_delivery(self, claim, Result('rate_limited', 70))
+        self.assertTrue(possible())
+        self.assertIsNone(worker.claim_delivery(self, CONFIG.project))
+
+    def test_pending_registration_alone_requires_full_pass(self):
+        self.begin(2)
+        with self.connection() as conn:
+            self.assertTrue(reminders.work_possible(conn, CONFIG.project))
+
     def test_late_created_and_normal_due_only_once_concurrently(self):
         self.reservation(59); self.reservation(1); self.reservation(61); self.reservation(-1)
         with ThreadPoolExecutor(max_workers=4) as executor:

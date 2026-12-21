@@ -37,6 +37,43 @@ def eligibility():
     return ELIGIBLE if enabled() else "d.recipient_user_id<>e.actor_user_id"
 
 
+# Each occurrence key has its own unique index. Exactly one source UUID
+# is non-null per reminder. Keep the indexed columns bare for both probes.
+# Poll and schedule share this candidate set. Only schedule locks and writes.
+_CANDIDATES = " ".join("""
+    FROM (
+        SELECT 'reservation_reminder' kind,r.reservation_ref rr,NULL::uuid mr,r.user_id u,r.vehicle_id v,x.family_id fam,
+            r.start_time::timestamp AT TIME ZONE 'Asia/Jerusalem' t
+        FROM reservations r JOIN vehicles x ON x.id=r.vehicle_id WHERE r.status='active' AND x.retired_at IS NULL
+        UNION ALL
+        SELECT 'maintenance_reminder',NULL,m.maintenance_ref,f.created_by_user_id,m.vehicle_id,x.family_id,
+            m.scheduled_date::timestamp AT TIME ZONE 'Asia/Jerusalem'
+        FROM vehicle_maintenance m JOIN vehicles x ON x.id=m.vehicle_id
+        JOIN families f ON f.id=x.family_id
+        WHERE x.retired_at IS NULL AND NOT m.completed AND (m.scheduled_date-1+time '09:00') AT TIME ZONE 'Asia/Jerusalem'<=statement_timestamp()
+    ) s JOIN users a ON a.id=s.u AND a.family_id=s.fam
+    JOIN auth.users h ON h.id=a.auth_user_id
+    WHERE s.t>statement_timestamp()
+    AND (s.kind='maintenance_reminder' OR s.t<=statement_timestamp()+interval '1 hour')
+    AND NOT EXISTS(SELECT FROM account_deletion_jobs WHERE auth_user_id=a.auth_user_id)
+    AND EXISTS(SELECT FROM native_push_installations WHERE user_id=s.u AND status='active' AND provider_project=%s)
+    AND NOT EXISTS(SELECT FROM native_push_events WHERE reservation_ref=s.rr
+        AND scheduled_for=s.t AND actor_user_id=s.u AND vehicle_id=s.v
+        UNION ALL SELECT FROM native_push_events WHERE maintenance_ref=s.mr
+        AND scheduled_for=s.t AND actor_user_id=s.u AND vehicle_id=s.v)
+""".split())
+
+_QUEUE = ("SELECT EXISTS(SELECT FROM native_push_registration_challenges WHERE status='pending')"
+          " OR EXISTS(SELECT FROM native_push_events WHERE status='pending')"
+          " OR EXISTS(SELECT FROM native_push_deliveries WHERE status IN ('pending','leased','retry_wait'))")
+
+
+def work_possible(conn, project):
+    if not enabled():
+        return conn.execute(_QUEUE).fetchone()[0]
+    return conn.execute(_QUEUE + " OR EXISTS(SELECT " + _CANDIDATES + ")", (project,)).fetchone()[0]
+
+
 def schedule(pool, project):
     if not enabled():
         return
@@ -46,32 +83,9 @@ def schedule(pool, project):
         # Bounded, nonblocking single producer pass. Delivery workers remain concurrent.
         if not conn.execute('SELECT pg_try_advisory_xact_lock(1178686280)').fetchone()[0]:
             return
-        sources = conn.execute("""
-            WITH sources AS (
-              SELECT 'reservation_reminder' AS kind,r.reservation_ref AS ref,r.user_id AS recipient,
-                v.id AS vehicle,v.family_id,
-                r.start_time::timestamp AT TIME ZONE 'Asia/Jerusalem' AS scheduled,
-                (r.start_time::timestamp AT TIME ZONE 'Asia/Jerusalem')-interval '1 hour' AS due
-              FROM reservations r JOIN vehicles v ON v.id=r.vehicle_id
-              WHERE r.status='active' AND v.retired_at IS NULL
-              UNION ALL
-              SELECT 'maintenance_reminder',m.maintenance_ref,f.created_by_user_id,v.id,v.family_id,
-                m.scheduled_date::timestamp AT TIME ZONE 'Asia/Jerusalem',
-                (m.scheduled_date-1+time '09:00') AT TIME ZONE 'Asia/Jerusalem'
-              FROM vehicle_maintenance m JOIN vehicles v ON v.id=m.vehicle_id
-              JOIN families f ON f.id=v.family_id WHERE NOT m.completed AND v.retired_at IS NULL
-            ) SELECT s.kind,s.ref,s.recipient,s.vehicle,s.family_id,s.scheduled
-            FROM sources s JOIN users u ON u.id=s.recipient AND u.family_id=s.family_id
-            JOIN auth.users a ON a.id=u.auth_user_id
-            WHERE s.due<=statement_timestamp() AND s.scheduled>statement_timestamp()
-              AND NOT EXISTS (SELECT 1 FROM account_deletion_jobs j WHERE j.auth_user_id=u.auth_user_id)
-              AND EXISTS (SELECT 1 FROM native_push_installations i WHERE i.user_id=s.recipient
-                AND i.status='active' AND i.provider_project=%s)
-              AND NOT EXISTS (SELECT 1 FROM native_push_events e WHERE e.event_type=s.kind
-                AND COALESCE(e.reservation_ref,e.maintenance_ref)=s.ref
-                AND e.scheduled_for=s.scheduled AND e.actor_user_id=s.recipient AND e.vehicle_id=s.vehicle)
-            ORDER BY s.scheduled,s.ref LIMIT 50
-            """, (project,)).fetchall()
+        sources = conn.execute(
+            "SELECT s.kind,coalesce(s.rr,s.mr),s.u,s.v,s.fam,s.t " + _CANDIDATES +
+            " ORDER BY s.t,coalesce(s.rr,s.mr) LIMIT 50", (project,)).fetchall()
         for kind, ref, recipient, vehicle, family, scheduled in sources:
             event = uuid4()
             key = ('native_push_events_reservation_occurrence_key' if kind=='reservation_reminder'

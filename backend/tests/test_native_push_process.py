@@ -20,6 +20,40 @@ class ConnectionTests(unittest.TestCase):
         conn.info.transaction_status = TransactionStatus.IDLE
         return conn
 
+    def test_idle_read_bypass_backup_and_error_boundaries(self):
+        import psycopg
+        pool = ChildConnections()
+        conn = self.connection()
+        conn.autocommit = False
+        with patch('native_push_process.time.monotonic', return_value=120), \
+                patch('native_push_reminders.work_possible', return_value=False) as possible:
+            self.assertFalse(pool.idle('test'))
+            pool._conn = conn
+            pool.next_full = 120
+            self.assertFalse(pool.idle('test'))
+            pool.next_full = 121
+            pool.urgent = True
+            self.assertFalse(pool.idle('test'))
+            pool.urgent = False
+            pool.drain = True
+            self.assertFalse(pool.idle('test'))
+            possible.assert_not_called()
+            pool.drain = False
+            self.assertTrue(pool.idle('test'))
+            possible.assert_called_once_with(conn, 'test')
+            self.assertFalse(conn.autocommit)
+            possible.side_effect = psycopg.DataError('bad date')
+            self.assertFalse(pool.idle('test'))
+            self.assertFalse(conn.autocommit)
+            possible.side_effect = psycopg.OperationalError('lost')
+            with self.assertRaises(psycopg.OperationalError):
+                pool.idle('test')
+            self.assertFalse(conn.autocommit)
+            conn.info.transaction_status = psycopg.pq.TransactionStatus.INTRANS
+            with self.assertRaises(RuntimeError):
+                pool.idle('test')
+            conn.commit.assert_not_called()
+
     def test_lazy_connection_reused_with_separate_transactions_and_closed_once(self):
         conn = self.connection()
         with patch.dict(os.environ, {'DATABASE_URL': 'synthetic'}), \
@@ -68,12 +102,13 @@ class ConnectionTests(unittest.TestCase):
         for stage in ('success', 'worker', 'cleanup'):
             with self.subTest(stage=stage), patch('native_push_outbox.enabled', return_value=True), \
                     patch('native_push_security.Config.load'), patch('native_push_fcm.Fcm') as provider, \
-                    patch('native_push_process.ChildConnections') as connections, \
+                    patch.object(ChildConnections, 'close') as close, \
                     patch('native_push_worker.run_once') as run, patch('native_push_cleanup.cleanup') as cleanup:
                 if stage == 'worker': run.side_effect = RuntimeError('synthetic')
                 if stage == 'cleanup': cleanup.side_effect = RuntimeError('synthetic')
                 self.assertEqual(child_pass(), 0 if stage == 'success' else 1)
-                connections.return_value.close.assert_called_once_with()
+                run.assert_called_once()
+                close.assert_called_once_with()
                 provider.return_value.close.assert_called_once_with()
                 if stage == 'worker': cleanup.assert_not_called()
 
