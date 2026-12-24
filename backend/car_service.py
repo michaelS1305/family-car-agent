@@ -1,3 +1,4 @@
+import operational_checks
 from database import (
     CarTransitionBusyError,
     admit_car_transition_request,
@@ -80,6 +81,7 @@ def _apply(shortcut_token, acquisition_id, *, disconnect=False):
     if result.kind not in ('accepted', 'retry') or result.admission_outcome != 'accepted':
         raise CarTransitionError('CARPLAY_EVENT_REJECTED',
                                  'לא ניתן להשלים את הפעולה בבטחה.', 409, 1)
+    operational_checks.transition(result)
     return result, event_id, event_time
 
 

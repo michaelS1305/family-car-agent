@@ -1,3 +1,4 @@
+import operational_checks
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -175,6 +176,7 @@ def cancel_reservation_for_current_user(
 
 def _raise_for_result(result):
     if result.get("success"):
+        operational_checks.observed("reservation")
         return
     if result.get('code') in {'VEHICLE_REQUIRED', 'RESERVATION_AMBIGUOUS', 'VEHICLE_NOT_FOUND_OR_UNAVAILABLE'}:
         raise ReservationCenterError(result['code'], result['message'],

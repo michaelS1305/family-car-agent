@@ -1,4 +1,5 @@
 """Self-only deletion endpoints and a restart-safe, bounded recovery loop."""
+import operational_checks
 import asyncio
 import os
 import time
@@ -161,11 +162,13 @@ async def _recover(stop, *, clock=time.monotonic):
         sweep = clock() >= receipts_due
         if sweep:
             try:
-                if await asyncio.to_thread(receipts.expire, pool):
+                drained = await asyncio.to_thread(receipts.expire, pool)
+                operational_checks.observed('pool')
+                if drained:
                     receipts_due = clock() + 60
             except Exception:
+                operational_checks.observed('pool', False)
                 deletion._log('worker_retry')
-        # Independent bounded financial retention; never changes deletion decisions.
         # Reuse this maintenance pass. No analytics query on ordinary idle ticks.
         if time.time() >= analytics_after and os.getenv("FCA_ENVIRONMENT") in ("development", "production"):
             from product_analytics import maintain as summarize

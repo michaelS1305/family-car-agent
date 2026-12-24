@@ -292,6 +292,7 @@ def load_main_module(environment=None):
         with patch.dict(
             sys.modules,
             {
+                "operational_checks": stub_module("operational_checks", router=Mock()),
                 "product_summary": stub_module("product_summary", router=Mock()),
                 "account_deletion_api": stub_module("account_deletion_api", router=Mock(), deletion_lifespan=Mock(),
                     DeletionProtocolMiddleware=type("DeletionProtocolMiddleware", (), {})),
