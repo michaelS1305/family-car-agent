@@ -292,6 +292,7 @@ def load_main_module(environment=None):
         with patch.dict(
             sys.modules,
             {
+                "product_summary": stub_module("product_summary", router=Mock()),
                 "account_deletion_api": stub_module("account_deletion_api", router=Mock(), deletion_lifespan=Mock(),
                     DeletionProtocolMiddleware=type("DeletionProtocolMiddleware", (), {})),
                 "apple_credentials_api": stub_module("apple_credentials_api", router=Mock()),

@@ -148,6 +148,7 @@ async def _recover(stop, *, clock=time.monotonic):
     # committed, drained batch earns the idle interval; errors/full batches
     # remain due on the next normal pass, without an unbounded drain loop.
     receipts_due = budget_due = float('-inf')
+    analytics_after = 0
     billing = None
     if os.getenv('FCA_BILLING_PROCESSING_ENABLED') == '1':
         from billing_processing import Maintenance
@@ -165,6 +166,12 @@ async def _recover(stop, *, clock=time.monotonic):
             except Exception:
                 deletion._log('worker_retry')
         # Independent bounded financial retention; never changes deletion decisions.
+        # Reuse this maintenance pass. No analytics query on ordinary idle ticks.
+        if time.time() >= analytics_after and os.getenv("FCA_ENVIRONMENT") in ("development", "production"):
+            from product_analytics import maintain as summarize
+            now = time.time()
+            analytics_after = ((int(now) // 86400 + 1) * 86400
+                               if await asyncio.to_thread(summarize, pool) else now + 300)
         from ai_budget import maintain
         if clock() >= budget_due:
             if await asyncio.to_thread(maintain, pool):

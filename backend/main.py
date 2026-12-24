@@ -1,4 +1,5 @@
 import os
+from product_summary import router as product_summary_router
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -138,6 +139,7 @@ async def app_lifespan(app):
 
 
 app = FastAPI(lifespan=app_lifespan)
+app.include_router(product_summary_router)
 app.include_router(deletion_router)
 app.include_router(apple_credentials_router)
 app.include_router(vehicle_router)
