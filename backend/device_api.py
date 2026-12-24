@@ -1,4 +1,5 @@
 """JWT-authenticated native installation/binding/event surface."""
+import operational_checks
 from typing import Literal
 from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -67,6 +68,7 @@ def run(pool, response, operation):
             # Refusal records must commit before the public HTTP error is raised.
             if isinstance(result, return_recovery.Refusal):
                 raise VehicleIdentityError(result.code, result.message, result.status_code)
+            operational_checks.transition(result)
             return result
         except IdentityUnavailable:
             raise HTTPException(403, detail={'code': 'IDENTITY_UNAVAILABLE', 'message': 'Identity unavailable'}) from None
