@@ -1,4 +1,5 @@
 import os
+import operational_checks
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -134,6 +135,7 @@ async def app_lifespan(app):
 
 
 app = FastAPI(lifespan=app_lifespan)
+app.include_router(operational_checks.router)
 app.include_router(deletion_router)
 app.include_router(apple_credentials_router)
 app.include_router(vehicle_router)
