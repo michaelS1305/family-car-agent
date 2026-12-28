@@ -323,3 +323,48 @@ class Analytics(unittest.TestCase):
             self.assertEqual(a.vehicle_intent(value),'unknown')
         for value in ('handover','vehicle_switch','current_state_reconciliation'):
             self.assertEqual(a.vehicle_intent(value),'automatic')
+
+    def test_business_snapshot(self):
+        from product_summary import summary
+        for _ in range(18):
+            self.f.person(self.f.family)
+        self.cohort(6)
+        self.q("update fca_analytics.product_user_day set chats=2 where day_utc=current_date-1")
+        self.assertTrue(a.maintain(self))
+        x = summary(self,'development')
+        self.assertEqual(x['v'],2)
+        m = x['metrics']
+        self.assertEqual(len(m),22)
+        self.assertEqual(m['users1'],5)
+        self.assertEqual(m['chats'],10)
+        self.assertEqual(m['families1'],'suppressed')
+        self.assertEqual(m['users7'],'suppressed')
+        self.assertEqual(m['daily_hit'],'suppressed')
+        self.q("update fca_analytics.product_user_day set chats=4")
+        self.assertTrue(a.maintain(self))
+        self.assertEqual(summary(self,'development'),x)
+
+    def test_fixed_month_and_quota(self):
+        import datetime
+        for _ in range(18):
+            self.f.person(self.f.family)
+        day = datetime.date(2026, 1, 31)
+        self.q("update fca_analytics.product_day set day_utc='2025-12-01',cohort='2025-12-01'")
+        self.q("""insert into fca_analytics.product_day(day_utc,metric,cohort,value,complete)
+            select %s,metric,%s,20,true from unnest(array['scope.accounts','scope.families',
+            'scope.vehicles']) metric""",(day,day))
+        self.q("""insert into fca_analytics.product_user_day(account_id,day_utc,chats,daily_hit,families)
+            select id,%s,2,r<=5,array[1] from (select id,row_number() over(order by id) r
+            from users) u where r<=10""",(day,))
+        self.q("""insert into ai_provider_calls select 'development',account_id,n,%s,%s,s
+            from fca_analytics.product_user_day cross join (values(1,'done'),(1,'done'),
+            (2,'cancelled')) x(n,s)""",(day,day.replace(day=1)))
+        with self.connection() as c:
+            a._roll(c, day, datetime.date(2025,12,1))
+            a._freeze_business(c, day, 'development')
+        m = dict(self.q("""select metric,value from fca_analytics.product_day
+            where metric like 'scope.biz.%'"""))
+        self.assertEqual(m['scope.biz.usersMonth'],10)
+        self.assertIsNone(m['scope.biz.familiesMonth'])
+        self.assertEqual(m['scope.biz.usage'],10)
+        self.assertEqual(m['scope.biz.daily_hit'],5)

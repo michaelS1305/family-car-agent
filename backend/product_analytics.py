@@ -128,6 +128,98 @@ def _roll(conn, day, start):
         _put(conn, day, 'internal.'+name, value, day_complete)
 
 
+
+def _freeze_business(conn, day, env):
+    """Immutable closed-day publication. NULL complete means withheld."""
+    facts = dict(conn.execute("""
+        SELECT metric,value FROM fca_analytics.product_day
+        WHERE day_utc=%s AND cohort=day_utc AND complete
+    """, (day,)).fetchall())
+    first, chat_users, created, changed, cancelled = conn.execute("""
+        SELECT count(*) FILTER(WHERE first_activation),count(*) FILTER(WHERE chats>0),
+               count(*) FILTER(WHERE created>0),count(*) FILTER(WHERE changed>0),count(*) FILTER(WHERE cancelled>0)
+        FROM fca_analytics.product_user_day WHERE day_utc=%s
+    """, (day,)).fetchone()
+    calls, consumers = conn.execute("""
+        SELECT count(DISTINCT (user_id,chat_request_id)),count(DISTINCT user_id)
+        FROM public.ai_provider_calls WHERE environment=%s AND quota_day=%s
+          AND user_id IS NOT NULL AND chat_request_id IS NOT NULL AND state<>'cancelled'
+    """, (env, day)).fetchone()
+    out = {}
+    def publish(key, n, population, *, valid=True, subjects=None, minimum=5):
+        # Round down AFTER testing the real numerator and complement.
+        size = n if subjects is None else subjects
+        safe = (valid and size is not None and population is not None
+                and population >= max(10, minimum) and 5 <= size <= population - 5)
+        out[key] = (n // 5 * 5 if safe else None, valid and n is not None)
+
+    full = 'confirmed.users.1' in facts
+    accounts = facts.get('scope.accounts')
+    for group, total in [('users', accounts), ('families', facts.get('scope.families')),
+                         ('vehicles', facts.get('scope.vehicles'))]:
+        last = None
+        for days in (1, 7, 30):
+            n = facts.get(f'confirmed.{group}.{days}')
+            publish(group+str(days), n, total, valid=n is not None)
+            if last is not None and n is not None and n-last < 5:
+                out[group+str(days)] = (None, True)
+            if n is not None and out[group+str(days)][0] is not None:
+                last = n
+    publish('new', facts.get('new.users', 0), accounts, valid=full)
+    active = facts.get('confirmed.users.1')
+    publish('first', first, active, valid=full)
+    for key, people in zip(('created','changed','cancelled','chats'), (created, changed, cancelled, chat_users)):
+        publish(key, facts.get('internal.'+key), accounts, valid=full,
+                subjects=people)
+    publish('usage', calls, accounts, valid=full, subjects=consumers)
+    for key in ('daily_hit','monthly_hit'):
+        publish(key, facts.get('internal.'+key), consumers, valid=full, minimum=10)
+
+    # A rolling 30-day window is not a calendar denominator.
+    month = day.replace(day=1)
+    calendar = (day + timedelta(days=1)).day == 1 and not conn.execute("""
+        SELECT FROM fca_analytics.product_day
+        WHERE (metric LIKE 'start.%%' AND day_utc >= %s)
+        OR (metric IN ('gap','missing') AND day_utc BETWEEN %s AND %s)
+        LIMIT 1
+    """, (month, month, day)).fetchone()
+    users = families = None
+    if calendar:
+        users, families = conn.execute(f"""
+            WITH a AS MATERIALIZED (SELECT account_id,families
+                FROM fca_analytics.product_user_day WHERE day_utc BETWEEN %s AND %s AND {ACTIVE})
+            SELECT count(DISTINCT account_id),
+                   (SELECT count(DISTINCT x) FROM a CROSS JOIN LATERAL unnest(families) x)
+            FROM a
+        """, (month, day)).fetchone()
+    for group, value, total in [('users', users, accounts),
+                                ('families', families, facts.get('scope.families'))]:
+        key = group+'Month'
+        publish(key, value, total, valid=calendar)
+        rolling = facts.get('confirmed.'+group+'.30')
+        if calendar and rolling is not None and 0 < abs(value-rolling) < 5:
+            out[key] = (None, True)
+    drivers = dict(conn.execute("""
+        SELECT e.event_type,count(DISTINCT e.user_id) FROM public.vehicle_events e
+        WHERE e.received_at >= %s AND e.received_at < %s::date+1
+          AND e.admission_outcome='accepted' AND EXISTS (
+            SELECT FROM public.vehicle_driver_sessions v WHERE v.user_id=e.user_id
+            AND v.vehicle_id=e.vehicle_id AND v.family_id=e.family_id AND
+            ((e.event_type='take' AND v.start_event_id=e.event_id) OR
+             (e.event_type='return' AND v.end_event_id=e.event_id AND v.end_reason='return')))
+        GROUP BY e.event_type
+    """, (day, day)).fetchall())
+    for key in ('take','return'):
+        n = facts.get('canonical.'+key)
+        publish(key, n, accounts, valid=full and n is not None, subjects=drivers.get(key, 0))
+    conn.execute("""
+        INSERT INTO fca_analytics.product_day(day_utc,metric,cohort,value,complete)
+        SELECT %s,'scope.biz.'||k,%s,n,ok
+        FROM unnest(%s::text[],%s::bigint[],%s::boolean[]) AS t(k,n,ok)
+        ON CONFLICT DO NOTHING
+    """, (day, day, list(out), [v for v, _ in out.values()], [ok for _, ok in out.values()]))
+
+
 def close_days(conn, env):
     conn.execute("SET LOCAL TIME ZONE 'UTC'")
     if not conn.execute("SELECT pg_try_advisory_xact_lock(%s)", (LOCK,)).fetchone()[0]:
@@ -150,7 +242,7 @@ def close_days(conn, env):
     # Capture the current inventory once, never reconstruct historical totals
     # from today's survivors. Store the actual measurement instant.
     if today - timedelta(days=1) > start:
-        conn.execute('''INSERT INTO fca_analytics.product_day(day_utc,metric,cohort,value,complete)
+        snapshot = conn.execute('''INSERT INTO fca_analytics.product_day(day_utc,metric,cohort,value,complete)
             SELECT current_date-1,'scope.'||k,current_date-1,v,true
             FROM (VALUES ('accounts',(SELECT count(*) FROM public.users WHERE auth_user_id IS NOT NULL)),
                          ('families',(SELECT count(*) FROM public.families)),
@@ -166,6 +258,8 @@ def close_days(conn, env):
         _roll(conn, day, start)
         _retention(conn, day, start)
         _put(conn, day, 'closed', None, day > start)
+    if day > start and snapshot.rowcount == 4:
+        _freeze_business(conn, day, env)
     return True
 
 

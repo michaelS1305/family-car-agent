@@ -38,10 +38,19 @@ def summary(pool, env):
         r = released_retention(conn, day)
         state = {'published':'observed','withheld':'suppressed','partial':'partial'}[r.pop('status')]
         # A closed inventory snapshot is distinct from complete human activity.
-        return dict(v=1, environment=env, day=day.isoformat(), at=scope['scope.at'],
+        result = dict(v=1, environment=env, day=day.isoformat(), at=scope['scope.at'],
                     scope={k:scope['scope.'+k] for k in ('accounts','families','vehicles')},
                     activity='partial', activation='partial', features='suppressed',
                     quota='suppressed', retention=dict(status=state, **r))
+
+        metrics = {k: (n if n is not None else 'suppressed' if ok else 'partial')
+                   for k, n, ok in conn.execute("""
+            SELECT substr(metric,11),value,complete FROM fca_analytics.product_day
+            WHERE day_utc=%s AND cohort=day_utc AND metric LIKE 'scope.biz.%%'
+        """, (day,)).fetchall()}
+        if metrics:
+            result.update(v=2, metrics=metrics)
+        return result
 
 
 @router.get('/internal/v1/product-summary')
