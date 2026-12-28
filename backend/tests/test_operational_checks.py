@@ -2,7 +2,7 @@ import os
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -74,3 +74,28 @@ class Readiness(unittest.TestCase):
             os.environ['FCA_ENVIRONMENT']='production'
             self.assertEqual(get('d').status_code,403)
             self.assertEqual(get('p').status_code,200)
+
+    def test_dev_only_and_redaction(self):
+        from unittest.mock import MagicMock
+        p=MagicMock()
+        ref='z'*20
+        p.conninfo='postgresql://postgres.'+ref+':TEST_PRIVATE@aws-0-x.pooler.supabase.com:5432/postgres'
+        with patch.dict(os.environ,clear=True):
+            ops.verify_dev_pool(p)
+            os.environ.update(FCA_ENVIRONMENT='production',FCA_DEV_ROLE_CHECK=ref+':20000:'+'a'*32)
+            ops.verify_dev_pool(p)
+            p.connection.assert_not_called()
+            os.environ['FCA_ENVIRONMENT']='development'
+            c=p.connection.return_value.__enter__.return_value
+            c.execute.return_value.fetchone.return_value=(True,)*8
+            with self.assertLogs('fca.startup') as logs:
+                ops.verify_dev_pool(p)
+                p.connection.assert_called_once()
+                self.assertEqual(c.execute.call_args_list[0].args[0],'SET TRANSACTION READ ONLY')
+                c.execute.side_effect=RuntimeError(p.conninfo)
+                with self.assertRaises(RuntimeError):ops.verify_dev_pool(p)
+                p.conninfo=p.conninfo.replace(ref,'w'*20)
+                with self.assertRaises(RuntimeError):ops.verify_dev_pool(p)
+                self.assertEqual(p.connection.call_count,2)
+            self.assertNotIn('TEST_PRIVATE',str(logs.output))
+            self.assertNotIn(ref,str(logs.output))

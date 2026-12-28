@@ -1,5 +1,6 @@
 import os
 import operational_checks
+from product_summary import router as product_summary_router
 from contextlib import asynccontextmanager
 from uuid import UUID
 
@@ -130,12 +131,16 @@ def _cors_allowed_origins() -> list[str]:
 
 @asynccontextmanager
 async def app_lifespan(app):
+    if os.getenv("FCA_DEV_ROLE_CHECK") and os.getenv("FCA_ENVIRONMENT") == "development":
+        from database import pool
+        operational_checks.verify_dev_pool(pool)
     async with deletion_lifespan(app), native_lifespan(app):
         yield
 
 
 app = FastAPI(lifespan=app_lifespan)
 app.include_router(operational_checks.router)
+app.include_router(product_summary_router)
 app.include_router(deletion_router)
 app.include_router(apple_credentials_router)
 app.include_router(vehicle_router)
