@@ -18,8 +18,7 @@ def _put(conn, day, metric, value, complete, cohort=None):
 
 
 def _retention(conn, day, start):
-    # Release one fixed vector, once, at D31. Every nonempty intersection
-    # across the three return windows must be safe, not just each ratio.
+    # Publish all return windows together once the entire cohort has matured.
     cohort = day - timedelta(days=30)
     if cohort <= start or conn.execute("""
         SELECT 1 FROM fca_analytics.product_day WHERE day_utc=%s
@@ -42,15 +41,12 @@ def _retention(conn, day, start):
     n = sum(k for _, k in rows)
     values = {f'd{d}': sum(k for mask, k in rows if mask & flag)
               for flag, d in ((1, 1), (2, 7), (4, 30))}
-    safe = (not gap and n >= 10 and all(k >= 5 for _, k in rows)
-            and all(min(k, n-k) >= 5 for k in values.values()))
-    # One INSERT for all four fields including permanent suppression.
     conn.execute("""
         INSERT INTO fca_analytics.product_day(day_utc,metric,cohort,value,complete)
         SELECT %s,'release.'||name,%s,v,%s
         FROM unnest(%s::text[],%s::bigint[]) AS r(name,v)
         """, (day, cohort, not gap, ['n', *values],
-              [n, *values.values()] if safe else [None]*4))
+              [n, *values.values()] if not gap else [None]*4))
 
 
 def vehicle_intent(end_reason):
@@ -130,50 +126,38 @@ def _roll(conn, day, start):
 
 
 def _freeze_business(conn, day, env):
-    """Immutable closed-day publication. NULL complete means withheld."""
+    """Freeze exact counts only when their source window is complete."""
     facts = dict(conn.execute("""
         SELECT metric,value FROM fca_analytics.product_day
         WHERE day_utc=%s AND cohort=day_utc AND complete
     """, (day,)).fetchall())
-    first, chat_users, created, changed, cancelled = conn.execute("""
-        SELECT count(*) FILTER(WHERE first_activation),count(*) FILTER(WHERE chats>0),
-               count(*) FILTER(WHERE created>0),count(*) FILTER(WHERE changed>0),count(*) FILTER(WHERE cancelled>0)
-        FROM fca_analytics.product_user_day WHERE day_utc=%s
-    """, (day,)).fetchone()
-    calls, consumers = conn.execute("""
-        SELECT count(DISTINCT (user_id,chat_request_id)),count(DISTINCT user_id)
+    first = conn.execute("""
+        SELECT count(*) FROM fca_analytics.product_user_day
+        WHERE day_utc=%s AND first_activation
+    """, (day,)).fetchone()[0]
+    calls = conn.execute("""
+        SELECT count(DISTINCT (user_id,chat_request_id))
         FROM public.ai_provider_calls WHERE environment=%s AND quota_day=%s
           AND user_id IS NOT NULL AND chat_request_id IS NOT NULL AND state<>'cancelled'
-    """, (env, day)).fetchone()
+    """, (env, day)).fetchone()[0]
     out = {}
-    def publish(key, n, population, *, valid=True, subjects=None, minimum=5):
-        # Round down AFTER testing the real numerator and complement.
-        size = n if subjects is None else subjects
-        safe = (valid and size is not None and population is not None
-                and population >= max(10, minimum) and 5 <= size <= population - 5)
-        out[key] = (n // 5 * 5 if safe else None, valid and n is not None)
+
+    def publish(key, value, valid=True):
+        ok = valid and value is not None
+        out[key] = (value if ok else None, ok)
 
     full = 'confirmed.users.1' in facts
-    accounts = facts.get('scope.accounts')
-    for group, total in [('users', accounts), ('families', facts.get('scope.families')),
-                         ('vehicles', facts.get('scope.vehicles'))]:
-        last = None
+    for group in ('users', 'families', 'vehicles'):
         for days in (1, 7, 30):
-            n = facts.get(f'confirmed.{group}.{days}')
-            publish(group+str(days), n, total, valid=n is not None)
-            if last is not None and n is not None and n-last < 5:
-                out[group+str(days)] = (None, True)
-            if n is not None and out[group+str(days)][0] is not None:
-                last = n
-    publish('new', facts.get('new.users', 0), accounts, valid=full)
-    active = facts.get('confirmed.users.1')
-    publish('first', first, active, valid=full)
-    for key, people in zip(('created','changed','cancelled','chats'), (created, changed, cancelled, chat_users)):
-        publish(key, facts.get('internal.'+key), accounts, valid=full,
-                subjects=people)
-    publish('usage', calls, accounts, valid=full, subjects=consumers)
-    for key in ('daily_hit','monthly_hit'):
-        publish(key, facts.get('internal.'+key), consumers, valid=full, minimum=10)
+            publish(group+str(days), facts.get(f'confirmed.{group}.{days}'))
+    # Profile creation is a sparse counter on covered days.
+    publish('new', facts.get('new.users', 0), full)
+    publish('first', first, full)
+    publish('usage', calls, full)
+    for key in ('created', 'changed', 'cancelled', 'chats', 'daily_hit', 'monthly_hit'):
+        publish(key, facts.get('internal.'+key), full)
+    for key in ('take', 'return'):
+        publish(key, facts.get('canonical.'+key), full)
 
     # A rolling 30-day window is not a calendar denominator.
     month = day.replace(day=1)
@@ -192,29 +176,11 @@ def _freeze_business(conn, day, env):
                    (SELECT count(DISTINCT x) FROM a CROSS JOIN LATERAL unnest(families) x)
             FROM a
         """, (month, day)).fetchone()
-    for group, value, total in [('users', users, accounts),
-                                ('families', families, facts.get('scope.families'))]:
-        key = group+'Month'
-        publish(key, value, total, valid=calendar)
-        rolling = facts.get('confirmed.'+group+'.30')
-        if calendar and rolling is not None and 0 < abs(value-rolling) < 5:
-            out[key] = (None, True)
-    drivers = dict(conn.execute("""
-        SELECT e.event_type,count(DISTINCT e.user_id) FROM public.vehicle_events e
-        WHERE e.received_at >= %s AND e.received_at < %s::date+1
-          AND e.admission_outcome='accepted' AND EXISTS (
-            SELECT FROM public.vehicle_driver_sessions v WHERE v.user_id=e.user_id
-            AND v.vehicle_id=e.vehicle_id AND v.family_id=e.family_id AND
-            ((e.event_type='take' AND v.start_event_id=e.event_id) OR
-             (e.event_type='return' AND v.end_event_id=e.event_id AND v.end_reason='return')))
-        GROUP BY e.event_type
-    """, (day, day)).fetchall())
-    for key in ('take','return'):
-        n = facts.get('canonical.'+key)
-        publish(key, n, accounts, valid=full and n is not None, subjects=drivers.get(key, 0))
+    publish('usersMonth', users, calendar)
+    publish('familiesMonth', families, calendar)
     conn.execute("""
         INSERT INTO fca_analytics.product_day(day_utc,metric,cohort,value,complete)
-        SELECT %s,'scope.biz.'||k,%s,n,ok
+        SELECT %s,'scope.exact.'||k,%s,n,ok
         FROM unnest(%s::text[],%s::bigint[],%s::boolean[]) AS t(k,n,ok)
         ON CONFLICT DO NOTHING
     """, (day, day, list(out), [v for v, _ in out.values()], [ok for _, ok in out.values()]))
@@ -270,10 +236,8 @@ def released_retention(conn, day):
         WHERE day_utc=%s AND cohort=%s::date-30 AND metric IN
         ('release.n','release.d1','release.d7','release.d30') AND complete
         """, (day, day)).fetchall())
-    if len(rows) != 4:
+    if len(rows) != 4 or any(x is None for x in rows.values()):
         return {'status': 'partial'}
-    if any(x is None for x in rows.values()):
-        return {'status': 'withheld'}
     return {'status': 'published', **{k.split('.')[1]: v for k, v in rows.items()}}
 
 

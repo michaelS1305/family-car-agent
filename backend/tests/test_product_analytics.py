@@ -119,7 +119,7 @@ class Analytics(unittest.TestCase):
             day=c.execute('select current_date-1').fetchone()[0]
             self.assertEqual(a.released_retention(c,day),dict(status='published',n=10,d1=5,d7=5,d30=5))
         self.assertEqual(self.q("""select count(*),count(value) from fca_analytics.product_day
-            where metric like 'release.%' and day_utc=current_date-2"""),[(4,0)])
+            where metric like 'release.%' and day_utc=current_date-2"""),[(4,4)])
         for change in ('delete from','update'):
             with self.assertRaises(self.f.psycopg.errors.RaiseException):
                 self.q(change+' fca_analytics.product_day '+('set value=1' if change=='update' else '')+
@@ -140,9 +140,9 @@ class Analytics(unittest.TestCase):
         self.assertFalse(self.q('select 1 from fca_analytics.product_user_day where day_utc<=current_date-33'))
         self.q('delete from fca_analytics.product_user_day where account_id=(select min(id) from users) and not first_activation')
         self.assertTrue(a.maintain(self))
-        self.assertEqual(self.q("select count(*),count(value) from fca_analytics.product_day where metric like 'release.%' and day_utc=current_date-1"),[(4,0)])
+        self.assertEqual(self.q("select count(*),count(value) from fca_analytics.product_day where metric like 'release.%' and day_utc=current_date-1"),[(4,4)])
 
-    def test_pattern_intersections_and_suppression(self):
+    def test_exact_pattern_intersections(self):
         for _ in range(22):
             self.f.person(self.f.family)
         self.cohort(0)
@@ -154,7 +154,7 @@ class Analytics(unittest.TestCase):
                    (d,[ids[i] for i in selected]))
         self.assertTrue(a.maintain(self))
         self.assertEqual(self.q("""select count(*),count(value) from fca_analytics.product_day
-            where metric like 'release.%' and day_utc=current_date-1"""),[(4,0)])
+            where metric like 'release.%' and day_utc=current_date-1"""),[(4,4)])
 
     def test_chat_replay_and_projection(self):
         f = self.f
@@ -332,14 +332,14 @@ class Analytics(unittest.TestCase):
         self.q("update fca_analytics.product_user_day set chats=2 where day_utc=current_date-1")
         self.assertTrue(a.maintain(self))
         x = summary(self,'development')
-        self.assertEqual(x['v'],2)
+        self.assertEqual(x['v'],3)
         m = x['metrics']
         self.assertEqual(len(m),22)
-        self.assertEqual(m['users1'],5)
-        self.assertEqual(m['chats'],10)
-        self.assertEqual(m['families1'],'suppressed')
-        self.assertEqual(m['users7'],'suppressed')
-        self.assertEqual(m['daily_hit'],'suppressed')
+        self.assertEqual(m['users1'],6)
+        self.assertEqual(m['chats'],12)
+        self.assertEqual(m['families1'],1)
+        self.assertEqual(m['users7'],6)
+        self.assertEqual(m['daily_hit'],0)
         self.q("update fca_analytics.product_user_day set chats=4")
         self.assertTrue(a.maintain(self))
         self.assertEqual(summary(self,'development'),x)
@@ -363,8 +363,106 @@ class Analytics(unittest.TestCase):
             a._roll(c, day, datetime.date(2025,12,1))
             a._freeze_business(c, day, 'development')
         m = dict(self.q("""select metric,value from fca_analytics.product_day
-            where metric like 'scope.biz.%'"""))
-        self.assertEqual(m['scope.biz.usersMonth'],10)
-        self.assertIsNone(m['scope.biz.familiesMonth'])
-        self.assertEqual(m['scope.biz.usage'],10)
-        self.assertEqual(m['scope.biz.daily_hit'],5)
+            where metric like 'scope.exact.%'"""))
+        self.assertEqual(m['scope.exact.usersMonth'],10)
+        self.assertEqual(m['scope.exact.familiesMonth'],1)
+        self.assertEqual(m['scope.exact.usage'],10)
+        self.assertEqual(m['scope.exact.daily_hit'],5)
+
+    def exact_population(self, n):
+        from product_summary import summary
+        for _ in range(max(0, n-2)):
+            self.f.person(self.f.family)
+        self.q("update users set auth_user_id=null where id not in (select id from users order by id limit %s)", (n,))
+        self.q("insert into fca_analytics.product_day values(current_date-3,'closed',current_date-3,null,true,1)")
+        self.q("""insert into fca_analytics.product_user_day(day_utc,account_id,chats,first_activation,families,vehicles)
+            select current_date-d,id,case when d=1 then 7 else 1 end,d=31,array[1],array[1]
+            from users cross join unnest(array[31,30,24,1]) d where auth_user_id is not null""")
+        self.assertTrue(a.maintain(self))
+        x = summary(self,'development')
+        self.assertEqual(x['scope']['accounts'], n)
+        self.assertEqual(x['retention'],dict(status='observed',n=n,d1=n,d7=n,d30=n))
+        m = x['metrics']
+        for window in ('1','7','30'):
+            self.assertEqual(m['users'+window],n)
+            self.assertEqual(m['families'+window],int(n>0))
+            self.assertEqual(m['vehicles'+window],int(n>0))
+        self.assertEqual(m['chats'],7*n)
+        for k in ('new','first','created','changed','cancelled','usage','daily_hit','monthly_hit','take','return'):
+            self.assertEqual(m[k],0,k)
+        for k in ('usersMonth','familiesMonth'):
+            self.assertEqual(m[k], (n if k=='usersMonth' else int(n>0))
+                             if self.q('select extract(day from current_date)=1')[0][0] else 'partial')
+        self.assertEqual(len(m),22)
+        with self.assertRaises(self.f.psycopg.errors.RaiseException):
+            self.q("update fca_analytics.product_day set value=12 where metric='scope.exact.chats'")
+
+    def test_zero_population(self):
+        self.exact_population(0)
+
+    def test_single_population(self):
+        self.exact_population(1)
+
+    def test_three_population(self):
+        self.exact_population(3)
+
+    def test_five_population(self):
+        self.exact_population(5)
+
+    def test_ten_population(self):
+        self.exact_population(10)
+
+    def test_preexisting_publication_is_not_reinterpreted(self):
+        from product_summary import summary
+        self.q("""insert into fca_analytics.product_day(day_utc,metric,cohort,value,complete)
+            select current_date-1,k,current_date-1,5,true from unnest(array[
+            'scope.at','scope.accounts','scope.families','scope.vehicles','scope.biz.users1']) k""")
+        self.assertTrue(a.maintain(self))
+        with self.assertRaises(ValueError):
+            summary(self,'development')
+        self.assertEqual(self.q("select value from fca_analytics.product_day where metric='scope.biz.users1'"),[(5,)])
+        self.assertFalse(self.q("select 1 from fca_analytics.product_day where metric like 'scope.exact.%'"))
+
+    def test_vehicle_exact_return_and_replay(self):
+        from product_summary import summary
+        self.f.vehicle()
+        args = (self.f.family, self.q('select id from vehicles')[0][0], self.f.creator[1])
+        take = None
+        for kind in ('take', 'return'):
+            event = self.q("""insert into vehicle_events
+                (event_id,family_id,vehicle_id,user_id,source,event_type,occurred_at,received_at,
+                 admission_outcome,take_event_id)
+                values(gen_random_uuid(),%s,%s,%s,'legacy_shortcut',%s,current_date-1,
+                       current_date-1,'accepted',%s) returning event_id""", (*args,kind,take))[0][0]
+            if kind == 'take':
+                take = event
+        self.q("""insert into vehicle_driver_sessions(session_ref,family_id,vehicle_id,user_id,
+            started_at,start_event_id,ended_at,end_event_id,end_reason)
+            values(gen_random_uuid(),%s,%s,%s,current_date-1,%s,current_date-1+interval '1 hour',%s,'return')""",
+            (*args,take,event))
+        for _ in range(2):
+            self.assertTrue(a.maintain(self))
+            m = summary(self,'development')['metrics']
+            self.assertEqual((m['take'],m['return'],m['first']),(1,1,0))
+
+    def test_booking_changes_once(self):
+        f = self.f
+        ref = f.create()['reservation_ref']
+        f.END = '2030-01-11T11:30:00'
+        self.assertTrue(f.update(ref)['success'])
+        self.q("update reservations set start_time=start_time")
+        self.assertTrue(f.cancel(ref)['success'])
+        self.assertEqual(self.q('select created,changed,cancelled from fca_analytics.product_user_day'),[(1,1,1)])
+
+    def test_year_boundary_rolling_and_calendar_differ(self):
+        from datetime import date
+        day = date(2026,12,31)
+        self.q("update fca_analytics.product_day set day_utc='2026-11-01',cohort='2026-11-01'")
+        self.q("""insert into fca_analytics.product_user_day(day_utc,account_id,chats,families)
+            select '2026-12-01',min(id),1,array[1] from users""")
+        with self.connection() as c:
+            a._roll(c,day,date(2026,11,1))
+            a._freeze_business(c,day,'development')
+        m = dict(self.q("select metric,value from fca_analytics.product_day where metric like 'scope.exact.%'"))
+        self.assertEqual((m['scope.exact.usersMonth'],m['scope.exact.users30']),(1,0))
+        self.assertEqual((m['scope.exact.familiesMonth'],m['scope.exact.families30']),(1,0))

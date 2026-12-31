@@ -9,6 +9,10 @@ from fastapi.responses import JSONResponse, Response
 from environment import resolve_environment
 from product_analytics import released_retention
 
+METRICS = ('users1 users7 users30 families1 families7 families30 vehicles1 vehicles7 vehicles30 '
+           'new first created changed cancelled chats usage daily_hit monthly_hit take return '
+           'usersMonth familiesMonth').split()
+
 router = APIRouter(include_in_schema=False)
 PRIVATE = {"Cache-Control": "private, no-store"}
 
@@ -36,21 +40,26 @@ def summary(pool, env):
         if len(scope) != 4 or None in scope.values():
             raise ValueError('incomplete')
         r = released_retention(conn, day)
-        state = {'published':'observed','withheld':'suppressed','partial':'partial'}[r.pop('status')]
-        # A closed inventory snapshot is distinct from complete human activity.
-        result = dict(v=1, environment=env, day=day.isoformat(), at=scope['scope.at'],
-                    scope={k:scope['scope.'+k] for k in ('accounts','families','vehicles')},
-                    activity='partial', activation='partial', features='suppressed',
-                    quota='suppressed', retention=dict(status=state, **r))
-
-        metrics = {k: (n if n is not None else 'suppressed' if ok else 'partial')
+        state = {'published': 'observed', 'partial': 'partial'}[r.pop('status')]
+        metrics = {k: n if ok and n is not None else 'partial'
                    for k, n, ok in conn.execute("""
-            SELECT substr(metric,11),value,complete FROM fca_analytics.product_day
-            WHERE day_utc=%s AND cohort=day_utc AND metric LIKE 'scope.biz.%%'
+            SELECT substr(metric,13),value,complete FROM fca_analytics.product_day
+            WHERE day_utc=%s AND cohort=day_utc AND metric LIKE 'scope.exact.%%'
         """, (day,)).fetchall()}
-        if metrics:
-            result.update(v=2, metrics=metrics)
-        return result
+        if metrics.keys() != set(METRICS):
+            raise ValueError('unavailable')
+
+        def coverage(keys):
+            return 'observed' if all(isinstance(metrics[k], int) for k in keys) else 'partial'
+
+        return dict(v=3, environment=env, day=day.isoformat(), at=scope['scope.at'],
+                    scope={k: scope['scope.'+k] for k in ('accounts', 'families', 'vehicles')},
+                    activity=coverage(('users1','users7','users30','families1','families7',
+                                       'families30','vehicles1','vehicles7','vehicles30')),
+                    activation=coverage(('first','new')),
+                    features=coverage(('created','changed','cancelled','chats','take','return')),
+                    quota=coverage(('usage','daily_hit','monthly_hit')),
+                    retention=dict(status=state, **r), metrics=metrics)
 
 
 @router.get('/internal/v1/product-summary')
