@@ -106,13 +106,13 @@ class RetryChecks(unittest.TestCase):
     def test_workflow_cache_and_commands(self):
         workflow = yaml.safe_load((ROOT / 'workflows/android.yml').read_text())
         steps = workflow['jobs']['android']['steps']
-        java = next(step for step in steps if step.get('uses') == 'actions/setup-java@v5')
+        java = next(step for step in steps if step.get('uses') == 'actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961')
         self.assertEqual(java['with']['cache'], 'gradle')
         self.assertEqual(java['with']['cache-dependency-path'].splitlines(), [
             'android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/gradle-daemon-jvm.properties', 'android/gradle/wrapper/gradle-wrapper.properties'])
         for flavor in ('Dev', 'Prod'):
-            step = next(step for step in steps if step.get('name') == f'{flavor} unit tests, lint and debug assembly')
-            self.assertEqual(step['run'], f'python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:test{flavor}DebugUnitTest :app:lint{flavor}Debug :app:assemble{flavor}Debug')
+            step = next(step for step in steps if step.get('name') == f'{flavor} unit tests and lint')
+            self.assertEqual(step['run'], f'python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:test{flavor}DebugUnitTest :app:lint{flavor}Debug')
 
 
 if __name__ == '__main__':

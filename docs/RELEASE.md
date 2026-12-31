@@ -16,13 +16,13 @@ Building an artifact, signing it, uploading it to a store and deploying a servic
 | `ios.yml` | Portable checks and simulator compilation, separately gated Dev/Prod IPA, optional automatic upload; `iOS required` aggregate |
 | `ios-dev-intel-experiment.yml` | Development-only Intel alternative; real eight-test UIKit gate before signed IPA |
 | `robolectric-cache.yml` | Manual preparation of the same verified dependency cache |
-| `ios-testflight-manual.yml` | Manual upload of an existing, explicitly pinned Production IPA |
+| `ios-testflight-manual.yml` | Manual upload of an existing, dynamically selected and verified Production IPA |
 
 The four principal workflows run on pushes/PRs for develop/main and support their defined manual inputs. Component scope controls validation and release separately. Unaffected jobs can skip only through the aggregate gate's explicit handling. Draft PR and signing conditions are defined in YAML. Required branch checks are external settings, not a promise made by a job name. See [CI internals](../.github/CI.md).
 
 ## Android distribution
 
-Validation includes Dev and Prod unit tests, lint and APK compilation. Development CI may restore approved public runtime/Firebase configuration; inspect the run before treating its APK as installable against a live Development service. Fixture-only artifacts are not physical acceptance builds.
+Android runs unit tests and lint for the target environment. Build Development APKs locally or by explicit develop dispatch. Production APK/AAB signing requires a release-relevant main push after validation.
 
 Production signing requires the workflow's trusted event/ref, release scope, `FCA_PROD_SIGN_ENABLED` and signing environment inputs. It produces signed APK/AAB artifacts; it does not publish to Google Play. Verify package/environment, certificate, source SHA and artifacts. Never regenerate an upload key as a build workaround. Configuration names are cataloged in [ENVIRONMENTS.md](ENVIRONMENTS.md).
 
@@ -30,23 +30,20 @@ Production signing requires the workflow's trusted event/ref, release scope, `FC
 
 - Regular validation: macOS 15 / Xcode 26.3; unsigned Simulator compilation plus the listed host checks.
 - Regular signed jobs: macOS 26 / Xcode 26.6. Dev and Production have separate configuration/signing inputs.
-- Intel experiment: macOS 26 Intel / Xcode 26.6; push trigger limited to develop and its own workflow path. A reviewed activation-comment change is an existing way to request a run, not permission to modify other workflows. `native_ad_ui_tests` must succeed before IPA creation.
+- Intel experiment: macOS 26 Intel / Xcode 26.6; manual dispatch only after the workflow is available on the default branch. Choose develop in Actions with FCA_DEV_SIGN_ENABLED enabled. No file change triggers it. native_ad_ui_tests must succeed before IPA creation.
 - Codemagic: manual Development only, Apple Silicon M2 / Xcode 26.6, maximum duration 45 minutes. Preflight validates four signing/Firebase inputs before tests/compilation; real UIKit tests precede signing. No automatic triggers or publishing are declared in `codemagic.yaml`; verify service-side settings too.
 
 Host CPU does not determine the installed app's architecture: the signed device artifact targets iPhone ARM64. Preserve signing reports, entitlement/profile checks and UIKit xcresult/summary artifacts. Read each workflow's upload/retention settings instead of relying on old artifact URLs.
 
 ## TestFlight: existing IPA, no rebuild
 
-The existing manual workflow has no source-selection inputs: its YAML pins the source run ID, artifact name and expected version/build. Before dispatch:
+The primary route is the first trusted main push attempt with affected iOS code, successful validation, signing and aggregate gate, and FCA_TESTFLIGHT_UPLOAD_ENABLED=true. Keep it disabled until environment protection and delivery acceptance are authorized. Disable before future uploads if uncertain. Never cancel an in-flight upload as a rollback.
 
-1. Identify the intended successful Production source run and exact artifact; verify source SHA, availability and expiry.
-2. Check App Store Connect for a previous upload of that version/build, including uncertain earlier attempts.
-3. Compare the workflow's pinned source and expected version/build. If different, obtain approval for the narrowly scoped workflow edit and its normal review/promotion process. This guide does not authorize editing it or triggering a build.
-4. Confirm the final workflow is available for dispatch at the intended ref and its environment credentials are configured.
-5. Dispatch only `Manual TestFlight Upload`. It downloads the existing IPA/report, validates the report flags, IPA checksum and embedded plist, then uploads with Apple's tool. It does not rebuild or re-sign.
-6. Retain the run result. Apple accepting an upload is not completion of TestFlight processing; verify processing separately.
-
-The optional automatic upload in `ios.yml` is a different, guarded path controlled by `FCA_TESTFLIGHT_UPLOAD_ENABLED` and event/attempt conditions. Do not enable it to repair a manual upload. Build numbers are allocated by the existing scripts/workflow; do not reset counters or rename an artifact to claim a new source SHA. See [TESTFLIGHT.md](../ios/TESTFLIGHT.md).
+1. For fallback run `python3 .github/verify_delivery.py list` with authenticated read-only GitHub CLI. Shortlist covers the last 30 successful main push runs. Check the seven-day expiry, exact source SHA and artifact, version from the signed app Info.plist, and build. No candidate means stop.
+2. Confirm automatic upload was skipped, no earlier attempt exists and App Store Connect has no such build or processing record. Uncertain delivery, missing history or expired artifacts require investigation.
+3. Repository owner only, dispatch Manual TestFlight Upload from main with source_run, artifact (numeric ID), sha (full), build, version and confirm. No source edit. This consumes the single attempt even on cancellation. The same producer run ID serializes both routes. The source must already be complete with automatic upload skipped. History lookup fails closed above 100 matching-period runs.
+4. Both routes validate the signed app, profile, build, report and digest before Apple credentials are used. Check upload receipt, processing and tester availability separately. Never retry an unknown result. No public distribution is requested.
+5. For recovery disable future automatic uploads and review a revert of CI changes through normal checks. Preserve counters, reports and uploaded builds. Never restore a retired upload target.
 
 ## Backend and Website deployment
 

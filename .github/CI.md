@@ -12,53 +12,24 @@ actual enforcement is a separate owner configuration.
 `.github/component_scope.py` emits independent validation/release decisions.
 Checkout fetches full history. PRs compare merge-base(base SHA, head SHA) to head;
 pushes compare before/after. Git's NUL-delimited diff includes both rename names,
-deletions and every file (no API truncation limit). Missing history, malformed
-input, manual dispatch and unknown paths conservatively require all components.
-Manual dispatch still respects the existing mobile input/branch/opt-in gates.
+deletions and every file (no API truncation limit). Missing history or malformed diffs block automated runs. Unknown paths select all validations but cannot justify signing by themselves. Review new release inputs before merging. Test and check scripts in ios/Checks, android/ci, Android unit tests and website tests alone do not request releases. Manual inputs remain subject to event and trust gates.
 
-| Changes | Validation | New release inputs |
+| Input | Validation | Potential mobile release |
 |---|---|---|
-| android/** | Android | Android |
-| ios/** | iOS | iOS |
-| website/** | Web | Web |
-| Backend tests/docs only | Backend | Backend (no deploy job) |
-| Contact implementation/tests | Backend + Web | Backend |
-| device_api.py or take_session_metadata.py | Backend + Android + iOS | Backend |
-| Other Backend implementation | Backend + all clients (conservative) | Backend |
-| supabase/** | Backend + Android + iOS | Backend/database (no deployment) |
-| assets/** | Android + iOS + Web | All asset consumers |
-| A component's workflow | That component | That component |
-| Android retry helper/tests | Android | None |
-| Dedicated manual TestFlight workflow only | Scope/policy/YAML checks | None |
-| Unknown/shared scope tooling/incomplete diff | All | All (conservative) |
+| Android, iOS or website source | Corresponding component | Corresponding app only |
+| Product analytics and summary modules or isolated backend tests | Backend | None |
+| Contact implementation/tests | Backend and Web | None |
+| Device API, take session metadata, Supabase | Backend and mobile consumers | None |
+| Other backend code | Backend and all clients | None |
+| Shared assets | Android, iOS, Web | Both apps |
+| Root guides, docs Markdown, backend Markdown, iOS TestFlight guide | Policy only | None |
+| Component workflows, Android CI helpers, shared classifier | Corresponding validation or all for shared policy | None |
+| Manual delivery workflow and upload helpers | Scope and delivery tests | None |
 
-All scope jobs run classifier and workflow-policy checks, including upload-only
-YAML/shell syntax. File rules are deliberately conservative, not an inferred
-semantic API compatibility guarantee. Extend exemptions only with reviewed
-consumer evidence. Website does not consume vehicle/session database tables.
+Cross-component resource and legal checks run on Linux for selected Android resource and consent changes. These are reviewed path rules. New consumers require review.
+PRs validate the candidate without release signing. Android tests and lint target the base environment. A develop push also checks Prod regression. APK assembly for Dev is manual only. The standard opt-in iOS Dev flow remains. The Intel experiment accepts only manual dispatch on develop with the Dev flag. Only PRs exclusively changing FCAColors.swift, AppAppearance.swift or ChatNativeAdCard.swift at the exact paths in component_scope.py omit the five offline recovery scripts. Every affected push retains them. Simulator compilation and core checks remain required. Changes to the dependency list require test review. Only obsolete runs of the same PR are cancelled. Push and PR evidence are separate because merge bases and trust differ.
 
-For a proven unaffected component, the always-running required job reports an
-explicit successful no-op and scope reasons. Affected validation must succeed;
-unexpected failure, cancellation or skipped validation fails. Production release
-requires successful signing; disabled opt-in or an untrusted source cannot count
-as successful signing. Validation-only shared Backend/database changes do not
-require unchanged mobile binaries to be rebuilt/signed.
-
-Development pushes and PRs use Development validation; main PRs/pushes use
-Production validation. Production signing remains limited to trusted internal
-**develop -> main** PRs, explicit develop manual inputs, and trusted main pushes.
-Android now also validates main pushes and signs there only when Android release
-inputs changed, using the same repository restriction as iOS and the existing
-`android-production` environment. Fork/feature PRs never gain signing secrets;
-if a main PR requires signing and is not trusted, the required gate fails.
-iOS Dev signing remains develop-only and only for changed release inputs.
-
-Automatic TestFlight upload retains its existing main-only opt-in, environment,
-artifact verification and successful-signing dependencies. Unaffected iOS has no
-signed artifact, so it cannot trigger automatic upload. The dedicated manual
-upload workflow, pinned artifact and all upload validations remain unchanged.
-No artifact is reused across different commits by this change. An affected app
-may still be built for both the PR merge candidate and the actual main commit.
+For each unaffected component the aggregate gate records N/A. Failed scope, or missing, cancelled or failed required validation blocks acceptance. A release-relevant main push requires successful Production signing with FCA_PROD_SIGN_ENABLED in the trusted repository. Protect main and develop with all four checks, require current PR bases and owner review of automation. Restrict Production and TestFlight environments to main and Dev credentials to develop. Remove duplicate repository credentials only after validating environment coverage and obtaining approval. See [delivery procedures](../docs/RELEASE.md).
 
 ## Android dependency reliability
 
@@ -108,6 +79,7 @@ Local static checks (Python with PyYAML, Bash; existing local WSL tooling):
 
 ```text
 python3 .github/test_component_scope.py
+python3 .github/test_delivery.py
 python3 .github/check_workflows.py
 python3 .github/test_android_gradle_retry.py
 python3 ios/Checks/test-production-push.py

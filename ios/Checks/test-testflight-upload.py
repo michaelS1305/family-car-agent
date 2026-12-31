@@ -39,6 +39,7 @@ class UploadTests(unittest.TestCase):
             'ipa_roundtrip_verified', 'preflight_signing_verified')}
         self.report.update(bundle_id='com.familycaragent.app', environment='production',
                            ipa_sha256=hashlib.sha256(self.ipa.read_bytes()).hexdigest())
+        self.env.update(VERIFIED_BUILD='1000.1.23', VERIFIED_SHA256=self.report['ipa_sha256'])
         self.write_report()
 
     def write_report(self):
@@ -65,7 +66,7 @@ class UploadTests(unittest.TestCase):
             self.key_path = Path(command[command.index('--p8-file-path') + 1])
             self.assertTrue(self.key_path.exists())
             self.assertNotIn('synthetic', str(command))
-            return Mock(returncode=0, stdout='{}')
+            return Mock(returncode=0, stdout='{"delivery-id":"fixture"}')
         original = self.ipa.read_bytes()
         with patch.dict(os.environ, self.env, clear=True), patch.object(upload.subprocess, 'run', side_effect=run) as runner:
             upload.upload(self.folder)
@@ -84,7 +85,8 @@ class UploadTests(unittest.TestCase):
         with self.assertRaises(upload.UploadError): upload.verify_artifact(self.folder, '1')
 
     def test_apple_failure_is_private_and_never_retried(self):
-        for outcome in [Mock(returncode=1, stdout=json.dumps({'product-errors': [{'code': -19232, 'message': 'PRIVATE'}]})),
+        for outcome in [Mock(returncode=0, stdout='{}'), Mock(returncode=0, stdout='{"other":1}'), Mock(returncode=0, stdout='{"errors":[{}]}'),
+                        Mock(returncode=1, stdout=json.dumps({'product-errors': [{'code': -19232, 'message': 'PRIVATE'}]})),
                         subprocess.TimeoutExpired('PRIVATE', 1)]:
             with patch.dict(os.environ, self.env, clear=True), patch.object(upload.subprocess, 'run') as runner:
                 if isinstance(outcome, Exception): runner.side_effect = outcome
