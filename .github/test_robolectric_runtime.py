@@ -11,7 +11,7 @@ import ssl
 import tempfile
 import unittest
 import urllib.error
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import prepare_robolectric_runtime as runtime
 
 class Response(io.BytesIO):
@@ -24,7 +24,7 @@ class RuntimeChecks(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.cleanup_directory)
         self.directory = Path(self.temp.name)
-        self.artifact = dict(runtime.load_manifest()['artifacts'][0], sha512=hashlib.sha512(b'valid jar').hexdigest())
+        self.artifact = dict(runtime.load_manifest()['artifacts'][0], sha512=hashlib.sha512(b'valid jar').hexdigest(), sha256=hashlib.sha256(b'valid jar').hexdigest())
         self.sleep = Mock()
         self.logs = io.StringIO()
         self.capture = contextlib.redirect_stdout(self.logs); self.capture.__enter__(); self.addCleanup(self.capture.__exit__, None, None, None)
@@ -53,14 +53,14 @@ class RuntimeChecks(unittest.TestCase):
         self.assertIn('verified_existing',self.logs.getvalue())
 
     def test_complete_warm_cache_never_contacts_network(self):
-        artifacts=[dict(a, sha512=self.artifact['sha512']) for a in runtime.load_manifest()['artifacts']]
+        artifacts=[dict(a, sha512=self.artifact['sha512'], sha256=self.artifact['sha256']) for a in runtime.load_manifest()['artifacts']]
         for a in artifacts: (self.directory/runtime.filename(a)).write_bytes(b'valid jar')
         network=Mock(side_effect=AssertionError('Network forbidden on warm cache'))
         for a in artifacts: runtime.prepare(a,self.directory,network,self.sleep)
         network.assert_not_called(); self.sleep.assert_not_called()
 
     def test_partial_cache_downloads_only_missing_sdk(self):
-        artifacts=[dict(a, sha512=self.artifact['sha512']) for a in runtime.load_manifest()['artifacts']]
+        artifacts=[dict(a, sha512=self.artifact['sha512'], sha256=self.artifact['sha256']) for a in runtime.load_manifest()['artifacts']]
         (self.directory/runtime.filename(artifacts[0])).write_bytes(b'valid jar')
         network=Mock(return_value=Response())
         for a in artifacts: runtime.prepare(a,self.directory,network,self.sleep)
@@ -128,6 +128,76 @@ class RuntimeChecks(unittest.TestCase):
         with self.assertRaisesRegex(runtime.PreparationError,'partial_download'): self.prepare(Mock(return_value=response))
         self.assertEqual(list(self.directory.iterdir()),[]); self.sleep.assert_not_called()
 
+    def test_one_exact_redirect_only(self):
+        from email.message import Message
+        url = runtime.source(self.artifact)
+        mirror = url.replace('repo.maven.apache.org', 'repo1.maven.org')
+        def redirect(*targets):
+            headers = Message()
+            for target in targets:
+                headers['Location'] = target
+            return urllib.error.HTTPError(url,302,'PRIVATE',headers,None)
+        with patch.object(urllib.request,'build_opener') as build:
+            get = build.return_value.open
+            for target in (url, mirror.replace('https:', 'http:'), mirror+'?token=PRIVATE',
+                           mirror.replace('.org/', '.org.other/'), mirror+'x', mirror.replace('://','://user@')):
+                get.reset_mock()
+                get.side_effect = [redirect(target), AssertionError('denied target requested')]
+                with self.assertRaisesRegex(runtime.PreparationError,'redirect_302_denied'):
+                    runtime.fetch(url)
+                get.assert_called_once_with(url,timeout=120)
+            get.side_effect = [redirect(mirror,mirror), AssertionError('ambiguous target requested')]
+            with self.assertRaises(runtime.PreparationError):
+                runtime.fetch(url)
+            get.reset_mock()
+            get.side_effect = [redirect(mirror),redirect(url)]
+            with self.assertRaisesRegex(runtime.PreparationError,'http_failure'):
+                self.prepare(runtime.fetch)
+            self.assertEqual(get.call_count,2)
+            get.reset_mock()
+            get.side_effect = [redirect(mirror),Response()]
+            self.assertEqual(self.prepare(runtime.fetch).read_bytes(), b'valid jar')
+            self.assertEqual(get.call_count,2)
+            get.assert_called_with(mirror,timeout=120)
+            self.assertNotIn('PRIVATE',self.logs.getvalue())
+
+    def test_each_digest_required(self):
+        for k in ('sha256','sha512'):
+            with patch.dict(self.artifact,{k:'0'*len(self.artifact[k])}):
+                with self.assertRaisesRegex(runtime.PreparationError,'checksum_mismatch'):
+                    self.prepare(Mock(return_value=Response()))
+                self.assertFalse(list(self.directory.iterdir()))
+                target=self.directory/runtime.filename(self.artifact)
+                target.write_bytes(b'valid jar')
+                with self.assertRaisesRegex(runtime.PreparationError,'existing_integrity_failed'):
+                    self.prepare(Mock())
+                target.unlink()
+
+    def test_legacy_four_files_rechecked_before_migration(self):
+        manifest=runtime.load_manifest()
+        group=[dict(a,sha256=self.artifact['sha256'],sha512=self.artifact['sha512'])
+               for a in runtime.all_artifacts(manifest)]
+        for a in group:
+            path=self.directory/runtime.filename(a)
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(b'valid jar')
+        with patch.object(runtime,'verified', wraps=runtime.verified) as verify:
+            network=Mock(side_effect=AssertionError('legacy hit must not download'))
+            for a in group:
+                runtime.prepare(a,self.directory,network)
+            self.assertEqual(verify.call_count,4)
+            network.assert_not_called()
+        path.write_bytes(b'tampered')
+        with self.assertRaisesRegex(runtime.PreparationError,'existing_integrity_failed'):
+            runtime.prepare(group[-1],self.directory,network)
+
+    def test_timeout_no_retry(self):
+        network=Mock(side_effect=TimeoutError('PRIVATE'))
+        with self.assertRaisesRegex(runtime.PreparationError,'timeout'):
+            self.prepare(network)
+        self.assertEqual(network.call_count,1)
+        self.assertNotIn('PRIVATE',self.logs.getvalue())
+
     def test_no_redirect(self):
         self.assertIsNone(runtime.NoRedirect().redirect_request(None,None,302,'',{},'https://untrusted.invalid'))
 
@@ -158,7 +228,7 @@ class RuntimeChecks(unittest.TestCase):
     def test_native_warm_cache_and_cold_retry(self):
         for original in runtime.load_manifest()['native_artifacts']:
             with self.subTest(extension=original['extension']):
-                a = dict(original, sha512=self.artifact['sha512'])
+                a = dict(original, sha512=self.artifact['sha512'], sha256=self.artifact['sha256'])
                 network = Mock(side_effect=[self.error(429), Response()])
                 path = runtime.prepare(a, self.directory, network, self.sleep)
                 self.assertEqual(network.call_count, 2)
@@ -207,6 +277,7 @@ class RuntimeChecks(unittest.TestCase):
         manifest = runtime.load_manifest()
         for a, file in zip(manifest['native_artifacts'], [jar, pom]):
             a['sha512'] = runtime.digest(file)
+            a['sha256'] = hashlib.sha256(file.read_bytes()).hexdigest()
         (root / '.github/robolectric_runtime.json').write_text(json.dumps(manifest))
         (project / 'settings.gradle').write_text("dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { maven { url = uri('" + ordinary.as_posix() + "') } } }\nrootProject.name = 'offline-native-check'\n")
         build = """plugins { id 'base' }

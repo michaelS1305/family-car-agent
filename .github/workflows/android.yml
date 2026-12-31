@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       production_release:
-        description: Build a signed Production AAB (no publication)
+        description: Validate Production only (no signing or release)
         type: boolean
         default: false
 
@@ -17,8 +17,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: android-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name != 'pull_request' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
@@ -34,7 +34,7 @@ jobs:
       web_validation: ${{ steps.scope.outputs.web_validation }}
       web_release: ${{ steps.scope.outputs.web_release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -65,7 +65,7 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -76,7 +76,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           printf 'Tested revision: `%s`\nPR head: `%s`\nPR base: `%s`\n' "$TESTED_SHA" "$PR_HEAD_SHA" "$PR_BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           # Match tracked Gradle daemon criteria; application targets stay 17.
@@ -87,7 +87,7 @@ jobs:
             android/gradle.properties
             android/gradle/gradle-daemon-jvm.properties
             android/gradle/wrapper/gradle-wrapper.properties
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
       - name: Install Android SDK platform and build tools
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
       - name: Create runner-only public configuration fixtures
@@ -127,7 +127,7 @@ jobs:
               }))
           PY
       - name: Restore Development Firebase and optional public runtime configuration
-        if: env.PRODUCTION != 'true' && github.ref == 'refs/heads/develop'
+        if: env.PRODUCTION != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop'
         env:
           FIREBASE_DEV_CONFIG: ${{ secrets.FCA_FIREBASE_DEV_GOOGLE_SERVICES_JSON }}
           DEV_PUBLIC_KEY: ${{ vars.FCA_ANDROID_DEV_SUPABASE_PUBLISHABLE_KEY }}
@@ -156,18 +156,21 @@ jobs:
         run: bash ./gradlew :app:testEnvironmentConfiguration
       - name: Prepare verified Robolectric SDK runtimes
         uses: ./.github/actions/prepare-robolectric
-      - name: Dev unit tests, lint and debug assembly
+      - name: Dev unit tests and lint
         if: env.PRODUCTION != 'true'
-        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testDevDebugUnitTest :app:lintDevDebug :app:assembleDevDebug
-      - name: Prod unit tests, lint and debug assembly
+        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testDevDebugUnitTest :app:lintDevDebug
+      - name: Prod unit tests and lint
         if: env.PRODUCTION == 'true'
-        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testProdDebugUnitTest :app:lintProdDebug :app:assembleProdDebug
+        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testProdDebugUnitTest :app:lintProdDebug
       - name: Production regression on Development-targeted validation
-        if: env.PRODUCTION != 'true'
-        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testProdDebugUnitTest :app:lintProdDebug :app:assembleProdDebug
+        if: env.PRODUCTION != 'true' && github.event_name != 'pull_request'
+        run: python3 ../.github/android_gradle_retry.py --info --init-script ../.github/robolectric-offline.init.gradle :app:testProdDebugUnitTest :app:lintProdDebug
+      - name: Assemble manual Development APK
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && env.PRODUCTION != 'true'
+        run: bash ./gradlew :app:assembleDevDebug
       - name: Preserve Android test reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-test-reports-${{ github.sha }}
           path: |
@@ -176,8 +179,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Upload Development APK
-        if: env.PRODUCTION != 'true'
-        uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop' && env.PRODUCTION != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-development-${{ vars.FCA_ANDROID_DEV_SUPABASE_PUBLISHABLE_KEY != '' && 'apk' || 'test-only-apk' }}-${{ github.sha }}
           path: android/app/build/outputs/apk/dev/debug/*.apk
@@ -189,13 +192,8 @@ jobs:
     if: >-
       needs.scope.outputs.android_release == 'true' &&
       vars.FCA_PROD_SIGN_ENABLED == 'true' &&
-      ((github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'michaelS1305/family-car-agent') ||
-       (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
-        github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.pull_request.head.ref == 'develop' && github.base_ref == 'main') ||
-       (github.event_name == 'workflow_dispatch' && inputs.production_release &&
-        (github.ref == 'refs/heads/develop' ||
-         (github.ref == 'refs/heads/main' && github.repository == 'michaelS1305/family-car-agent'))))
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'michaelS1305/family-car-agent'
     needs: [scope, android]
     runs-on: ubuntu-24.04
     environment: android-production
@@ -204,7 +202,7 @@ jobs:
       run:
         working-directory: android
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -215,7 +213,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           printf 'Tested revision: `%s`\nPR head: `%s`\nPR base: `%s`\n' "$TESTED_SHA" "$PR_HEAD_SHA" "$PR_BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '25'
@@ -225,7 +223,7 @@ jobs:
             android/gradle.properties
             android/gradle/gradle-daemon-jvm.properties
             android/gradle/wrapper/gradle-wrapper.properties
-      - uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
       - run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
       - name: Prepare runner-only Production inputs
         env:
@@ -271,13 +269,13 @@ jobs:
           PROD_MAPS_KEY: ${{ secrets.FCA_ANDROID_PROD_MAPS_API_KEY }}
           PROD_SUPABASE_KEY: ${{ vars.FCA_ANDROID_PROD_SUPABASE_PUBLISHABLE_KEY }}
         run: python3 ci/verify_production_apk.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-production-aab-${{ github.sha }}
           path: android/app/build/outputs/bundle/prodRelease/*.aab
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-production-apk-${{ github.sha }}
           path: |
@@ -302,14 +300,15 @@ jobs:
           SCOPE_RESULT: ${{ needs.scope.result }}
           VALIDATION: ${{ needs.android.result }}
           SIGNING: ${{ needs.production-release.result }}
-          PRODUCTION: ${{ (github.event_name == 'pull_request' && github.base_ref == 'main') || (github.event_name == 'push' && github.ref == 'refs/heads/main') || inputs.production_release == true }}
+          PRODUCTION: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: |
           test "$SCOPE_RESULT" = success || { echo 'Scope evaluation failed'; exit 1; }
           case "$SIGNING" in success|skipped) ;; *) echo 'Unexpected signing failure or cancellation'; exit 1 ;; esac
           if [ "$RELEASE" = false ]; then test "$SIGNING" = skipped || exit 1; fi
+          if [ "$PRODUCTION" != true ]; then test "$SIGNING" = skipped || exit 1; fi
           case "$VALIDATE:$VALIDATION" in
             false:skipped) test "$RELEASE" = false || exit 1
-              echo 'Unaffected component: no validation or release required; see scope summary'; exit 0 ;;
+              echo 'N/A - Unaffected component: no validation or release required; see scope summary'; exit 0 ;;
             true:success) ;;
             *) echo 'Missing, failed, cancelled or unexpectedly skipped validation'; exit 1 ;;
           esac

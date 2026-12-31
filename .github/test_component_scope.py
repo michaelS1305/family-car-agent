@@ -7,7 +7,7 @@ from unittest.mock import patch
 import os
 from component_scope import main
 import unittest
-from component_scope import classify, changed_paths
+from component_scope import COMPONENTS, classify, changed_paths
 
 class ScopeTests(unittest.TestCase):
     def assert_scope(self, paths, validate, release, complete=True):
@@ -15,6 +15,12 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual({c for c,s in result.items() if s['validation']}, set(validate))
         self.assertEqual({c for c,s in result.items() if s['release']}, set(release))
         return result
+
+    def test_owner_matrix(self):
+        self.assert_scope(['backend/product_analytics.py', 'backend/product_summary.py',
+                           'backend/tests/test_product_analytics.py'], ['backend'], ['backend'])
+        self.assert_scope(['docs/RELEASE.md', 'PROJECT_STATUS.md', '.github/CI.md'], [], [])
+        self.assert_scope(['backend/product_unknown.py'], COMPONENTS, ['backend'])
 
     def test_component_matrix(self):
         for path, component in [('android/app/build.gradle.kts','android'), ('ios/Sources/App.swift','ios'),
@@ -39,11 +45,17 @@ class ScopeTests(unittest.TestCase):
         self.assert_scope(['assets/branding/logo.png'], ['android','ios','web'], ['android','ios','web'])
 
     def test_workflow(self):
-        self.assert_scope(['.github/workflows/ios.yml'], ['ios'], ['ios'])
-        self.assert_scope(['.github/component_scope.py'], ['android','ios','backend','web'], ['android','ios','backend','web'])
+        self.assert_scope(['ios/TESTFLIGHT.md'], [], [])
+        self.assert_scope(['.github/workflows/ios.yml'], ['ios'], [])
+        for file in ('component_scope.py','test_component_scope.py','check_workflows.py'):
+            self.assert_scope(['.github/'+file], COMPONENTS, [])
+        self.assert_scope(['.github/workflows/ios-dev-intel-experiment.yml'], ['ios'], [])
 
     def test_unknown_and_incomplete(self):
-        for paths, complete in [(['unknown.conf'], True), ([], False), (['website/src/App.tsx'],False)]:
+        self.assert_scope(['unknown.conf'], COMPONENTS, [])
+        self.assert_scope(['ios/Checks/test-example.py','android/ci/tool.py','website/tests/unit.mjs'], ['ios','android','web'], [])
+        self.assert_scope(['unknown.conf','android/app/build.gradle.kts'],COMPONENTS,['android'])
+        for paths, complete in [([], False), (['website/src/App.tsx'],False)]:
             self.assert_scope(paths, ['android','ios','backend','web'], ['android','ios','backend','web'], complete)
 
     def test_pr91(self):
@@ -85,11 +97,11 @@ class ScopeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             d=Path(d); event=d/'event.json'; output=d/'output'; summary=d/'summary'
             event.write_text('{}')
-            with patch.dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_EVENT_NAME='push',
-                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary)):
+            with patch.object(os, 'environ', dict(os.environ, GITHUB_EVENT_PATH=str(event), GITHUB_EVENT_NAME='push',
+                            GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(summary))):
                 with patch('component_scope.changed_paths', return_value=(['.github/workflows/ios-testflight-manual.yml'], True)):
                     main()
-            self.assertEqual(len(output.read_text().splitlines()), 8)
+            self.assertEqual(len(output.read_text().splitlines()), 11)
             self.assertTrue(all(line.endswith('=false') for line in output.read_text().splitlines()))
             self.assertIn('unaffected_by_complete_diff', summary.read_text())
 

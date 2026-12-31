@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: backend-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: backend-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name != 'pull_request' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
@@ -30,7 +30,7 @@ jobs:
       web_validation: ${{ steps.scope.outputs.web_validation }}
       web_release: ${{ steps.scope.outputs.web_release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -55,7 +55,7 @@ jobs:
       GEMINI_TEST_DATABASE_URL: '' # Temporary legacy local-test compatibility; always empty in CI.
       RUN_DB_INIT: 'false'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -66,7 +66,7 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           printf 'Tested revision: `%s`\nPR head: `%s`\nPR base: `%s`\n' "$TESTED_SHA" "$PR_HEAD_SHA" "$PR_BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version-file: backend/.python-version
       - name: Install backend dependencies
@@ -89,6 +89,6 @@ jobs:
           test "$SCOPE_RESULT" = success || exit 1
           case "$VALIDATE:$VALIDATION" in
             true:success) echo 'Affected component validation passed' ;;
-            false:skipped) echo 'Unaffected component: no validation or release required; see scope summary' ;;
+            false:skipped) echo 'N/A - Unaffected component: no validation or release required; see scope summary' ;;
             *) echo 'Missing, failed, cancelled or unexpectedly skipped validation'; exit 1 ;;
           esac

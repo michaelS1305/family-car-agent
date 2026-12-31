@@ -30,8 +30,9 @@ def build_number(number):
     return f"{major}.{number // 100 % 100}.{number % 100}"
 
 
-def authorize():
-    require(os.environ.get("GITHUB_EVENT_NAME") == "push"
+def authorize(manual=False):
+    require(os.environ.get("GITHUB_EVENT_NAME") == ("workflow_dispatch" if manual else "push")
+            and (not manual or os.environ.get("GITHUB_ACTOR") == "michaelS1305")
             and os.environ.get("GITHUB_REF") == "refs/heads/main"
             and os.environ.get("GITHUB_REPOSITORY") == "michaelS1305/family-car-agent",
             "untrusted_upload_event")
@@ -64,9 +65,15 @@ def verify_artifact(folder, expected_build):
     return ipa.resolve()
 
 
-def upload(folder):
-    authorize()
-    ipa = verify_artifact(folder, build_number(os.environ.get("GITHUB_RUN_NUMBER", "")))
+def upload(folder, manual=False):
+    authorize(manual)
+    verified = os.environ.get('VERIFIED_BUILD', '')
+    require(re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', verified), 'no_verified_build')
+    if not manual:
+        require(verified == build_number(os.environ.get('GITHUB_RUN_NUMBER', '')), 'wrong_run')
+    ipa = verify_artifact(folder, verified)
+    require(hashlib.sha256(ipa.read_bytes()).hexdigest() == os.environ.get('VERIFIED_SHA256'),
+            'changed_after_verification')
     key_id = os.environ.get("FCA_ASC_KEY_ID", "")
     issuer = os.environ.get("FCA_ASC_ISSUER_ID", "")
     require(re.fullmatch(r"[A-Z0-9]{10}", key_id), "invalid_asc_key_id")
@@ -93,7 +100,13 @@ def upload(folder):
             raise UploadError("apple_upload_timeout_outcome_unknown_check_app_store_connect") from None
         except OSError:
             raise UploadError("apple_upload_tool_unavailable") from None
-        if result.returncode:
+        try:
+            receipt = json.loads(result.stdout)
+        except (ValueError, TypeError):
+            receipt = None
+        if not result.returncode and (not isinstance(receipt, dict) or not receipt):
+            raise UploadError("apple_response_unknown_check_app_store_connect")
+        if result.returncode or receipt.get('product-errors') or receipt.get('errors'):
             codes = []
             try:
                 payload = json.loads(result.stdout)
@@ -104,6 +117,9 @@ def upload(folder):
             except (ValueError, TypeError, AttributeError):
                 pass
             raise UploadError("apple_upload_failed_check_app_store_connect" + (" codes=" + ",".join(codes[:10]) if codes else ""))
+        if not any(isinstance(receipt.get(k), str) and receipt[k].strip()
+                   for k in ('delivery-id', 'success-message')):
+            raise UploadError("apple_response_unknown_check_app_store_connect")
     print("Apple upload accepted. TestFlight processing is pending; no distribution requested.")
 
 
@@ -111,8 +127,8 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 2 and sys.argv[1] == "build-number":
             print("FCA_IOS_PROD_BUILD_NUMBER=" + build_number(os.environ.get("GITHUB_RUN_NUMBER", "")))
-        elif len(sys.argv) == 3 and sys.argv[1] == "upload":
-            upload(sys.argv[2])
+        elif len(sys.argv) == 3 and sys.argv[1] in ("upload", "manual"):
+            upload(sys.argv[2], manual=sys.argv[1] == "manual")
         else:
             raise UploadError("invalid_command")
     except UploadError as error:

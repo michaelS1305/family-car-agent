@@ -13,8 +13,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: web-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: web-ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name != 'pull_request' && github.run_id || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   scope:
@@ -30,7 +30,7 @@ jobs:
       web_validation: ${{ steps.scope.outputs.web_validation }}
       web_release: ${{ steps.scope.outputs.web_release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -38,6 +38,22 @@ jobs:
       - name: Classify complete change set
         id: scope
         run: python3 .github/component_scope.py
+      - name: Check onboarding versions without a website build
+        if: steps.scope.outputs.legal_contract == 'true'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          backend = Path('backend/legal_acceptance.py').read_text()
+          for field in ('terms_version', 'privacy_version'):
+              if field + ': Literal["2.0"]' not in backend:
+                  raise SystemExit('Review website legal contract')
+              for file in ('android/app/src/main/java/il/fca/companion/ui/OnboardingModel.kt', 'ios/Sources/FamilyCarAgent/Auth/EntryModel.swift'):
+                  if len(re.findall('"' + field + r'"[^\n]*?"2\.0"', Path(file).read_text())) != 2:
+                      raise SystemExit('Unexpected onboarding version')
+          if "VERSION = 'openai-1'" not in Path('backend/ai_consent.py').read_text():
+              raise SystemExit('Review AI consent contract')
+          PY
       - name: Check workflow policy and classifier
         run: |
           python3 -m pip install PyYAML==6.0.3
@@ -53,7 +69,7 @@ jobs:
       run:
         working-directory: website
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -64,11 +80,11 @@ jobs:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           printf 'Tested revision: `%s`\nPR head: `%s`\nPR base: `%s`\n' "$TESTED_SHA" "$PR_HEAD_SHA" "$PR_BASE_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           package-manager-cache: false
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           # Matches website/package.json and its v9 lockfile.
           version: '11.24.0'
@@ -93,6 +109,6 @@ jobs:
           test "$SCOPE_RESULT" = success || exit 1
           case "$VALIDATE:$VALIDATION" in
             true:success) echo 'Affected component validation passed' ;;
-            false:skipped) echo 'Unaffected component: no validation or release required; see scope summary' ;;
+            false:skipped) echo 'N/A - Unaffected component: no validation or release required; see scope summary' ;;
             *) echo 'Missing, failed, cancelled or unexpectedly skipped validation'; exit 1 ;;
           esac

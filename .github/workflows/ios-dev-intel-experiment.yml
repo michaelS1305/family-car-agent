@@ -1,18 +1,8 @@
 name: iOS Development Intel Experiment
 
-# Build request: validate recovery exhaustion and offline-send fixes.
-# Build request: validate compact native ad card and supplied advertiser icon.
-# Build request: validate horizontal native ad layout and debug dimensions.
-# Build request: validate stable native ad sizing with UIKit runtime tests.
-# Build request: verify window-backed traits and fixed advertiser icon width.
-# Build request: verify raster advertiser icon and SF Symbol alignment geometry.
-# Build request: validate stable FCA AI consent dialog presentation and styling.
-# Separate, opt-in experiment. Never a required check or a Production build.
+# Manual experiment only. Dispatch the reviewed develop revision.
 on:
-  push:
-    branches: [develop]
-    paths:
-      - '.github/workflows/ios-dev-intel-experiment.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,13 +14,13 @@ concurrency:
 jobs:
   native_ad_ui_tests:
     name: Native ad UIKit tests on Intel
-    if: github.ref == 'refs/heads/develop' && vars.FCA_DEV_SIGN_ENABLED == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'michaelS1305/family-car-agent' && github.ref == 'refs/heads/develop' && vars.FCA_DEV_SIGN_ENABLED == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -38,7 +28,7 @@ jobs:
         run: bash ios/Checks/run-native-ad-ui-checks.sh
       - name: Upload UIKit test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-native-ad-ui-tests-${{ github.sha }}
           path: |
@@ -50,7 +40,7 @@ jobs:
   signed_dev_ipa:
     needs: native_ad_ui_tests
     name: Build and sign FCA Dev IPA on Intel
-    if: github.ref == 'refs/heads/develop' && vars.FCA_DEV_SIGN_ENABLED == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'michaelS1305/family-car-agent' && github.ref == 'refs/heads/develop' && vars.FCA_DEV_SIGN_ENABLED == 'true'
     runs-on: macos-26-intel
     timeout-minutes: 30
 
@@ -58,7 +48,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
           ref: ${{ github.sha }}
@@ -131,7 +121,7 @@ jobs:
 
       - name: Upload metadata report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fca-dev-intel-metadata-report-${{ github.sha }}
           path: ${{ runner.temp }}/metadata-report.json
@@ -152,7 +142,7 @@ jobs:
             "$RUNNER_TEMP/fca-dev-signed"
 
       - name: Upload verified signed FCA Dev IPA
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ios-development-intel-ipa-${{ github.sha }}
           path: |

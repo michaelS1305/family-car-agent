@@ -43,7 +43,7 @@ class WorkflowChecks(unittest.TestCase):
                 self.assertNotIn('paths', workflow['on']['pull_request'])
                 self.assertNotIn('closed', workflow['on']['pull_request']['types'])
                 self.assertEqual(workflow['permissions'], {'contents': 'read'})
-                self.assertEqual(workflow['concurrency']['cancel-in-progress'], "${{ github.ref != 'refs/heads/main' }}" if name == 'ios' else 'true')
+                self.assertEqual(workflow['concurrency']['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}" )
                 self.assertIn('github.event.pull_request.number || github.ref', workflow['concurrency']['group'])
                 for job in workflow['jobs'].values():
                     for step in job['steps']:
@@ -61,13 +61,13 @@ class WorkflowChecks(unittest.TestCase):
             for event, branch, source, head, base, enabled, draft, manual, expected in [
                 ('push', 'develop', 'repo', 'develop', 'main', True, False, False, False),
                 ('push', 'main', 'repo', 'develop', 'main', True, False, False, False),
-                ('pull_request', 'pull/1/merge', 'repo', 'develop', 'main', True, False, False, True),
+                ('pull_request', 'pull/1/merge', 'repo', 'develop', 'main', True, False, False, False),
                 ('pull_request', 'pull/1/merge', 'fork', 'develop', 'main', True, False, False, False),
                 ('pull_request', 'pull/1/merge', 'repo', 'feature', 'main', True, False, False, False),
                 ('pull_request', 'pull/1/merge', 'repo', 'develop', 'develop', True, False, False, False),
                 ('pull_request', 'pull/1/merge', 'repo', 'develop', 'main', False, False, False, False),
                 ('pull_request', 'pull/1/merge', 'repo', 'develop', 'main', True, True, False, False),
-                ('workflow_dispatch', 'develop', 'repo', 'develop', 'main', True, False, True, True),
+                ('workflow_dispatch', 'develop', 'repo', 'develop', 'main', True, False, True, False),
                 ('workflow_dispatch', 'main', 'repo', 'develop', 'main', True, False, True, False),
                 ('workflow_dispatch', 'develop', 'repo', 'develop', 'main', True, False, False, False),
             ]:
@@ -77,8 +77,7 @@ class WorkflowChecks(unittest.TestCase):
                            'needs': {'scope': {'outputs': {'android_release': 'true', 'ios_release': 'true'}}},
                            'vars': {'FCA_PROD_SIGN_ENABLED': 'true' if enabled else ''}, 'inputs': {flag: manual}}
                 with self.subTest(workflow=name, event=event, head=head, enabled=enabled, source=source, draft=draft):
-                    self.assertEqual(evaluate(expression, context), expected or (event == 'push' and branch == 'main' and enabled) or
-                                     (name == 'android' and event == 'workflow_dispatch' and branch == 'main' and manual and enabled))
+                    self.assertEqual(evaluate(expression, context), expected or (event == 'push' and branch == 'main' and enabled))
 
     def test_android_manual_main_requires_opt_in_trusted_repo_and_validation(self):
         jobs = self.workflows['android']['jobs']
@@ -97,7 +96,7 @@ class WorkflowChecks(unittest.TestCase):
                         with self.subTest(branch=branch, repo=repo, manual=manual, enabled=enabled):
                             self.assertEqual(evaluate(jobs['android']['if'], context), branch == 'develop' or main)
                             self.assertEqual(evaluate(jobs['production-release']['if'], context),
-                                             enabled and manual and (branch == 'develop' or main))
+                                             False)
         # GitHub's implicit success() gate must remain: failed/skipped/cancelled
         # validation cannot schedule signing, even if the event condition is true.
         self.assertEqual(jobs['production-release']['needs'], ['scope', 'android'])
@@ -125,7 +124,7 @@ class WorkflowChecks(unittest.TestCase):
                     self.assertEqual(evaluate(upload['if'], context), event == 'push' and branch == 'main' and result == 'success')
                     context['vars']['FCA_TESTFLIGHT_UPLOAD_ENABLED'] = ''
                     self.assertFalse(evaluate(upload['if'], context))
-        download = next(s for s in upload['steps'] if s.get('uses') == 'actions/download-artifact@v4')
+        download = next(s for s in upload['steps'] if s.get('uses') == 'actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093')
         self.assertEqual(download['with']['artifact-ids'], '${{ needs.signed_production_ipa.outputs.artifact_id }}')
         self.assertNotIn('run-id', download['with'])
         self.assertNotIn('xcodebuild', str(upload))
@@ -251,7 +250,7 @@ class WorkflowChecks(unittest.TestCase):
     def test_dependency_caches_and_retries(self):
         jobs = self.workflows['android']['jobs']
         for name in ('android', 'production-release'):
-            java = next(s for s in jobs[name]['steps'] if s.get('uses') == 'actions/setup-java@v5')
+            java = next(s for s in jobs[name]['steps'] if s.get('uses') == 'actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961')
             self.assertEqual(java['with']['cache'], 'gradle')
             self.assertIn('android/gradle/wrapper/gradle-wrapper.properties', java['with']['cache-dependency-path'])
         for job in jobs.values():
@@ -320,25 +319,35 @@ class WorkflowChecks(unittest.TestCase):
         action=yaml.load((ROOT/'actions/prepare-robolectric/action.yml').read_text(),Loader=yaml.BaseLoader)
         steps=action['runs']['steps']
         self.assertEqual(action['runs']['using'],'composite')
-        self.assertEqual([s.get('uses') for s in steps], [None,'actions/cache/restore@v4',None,'actions/cache/save@v4'])
-        self.assertNotIn('if',steps[2])  # Cache hit MUST NOT skip digest verification.
-        self.assertIn('prepare_robolectric_runtime.py',steps[2]['run'])
-        self.assertEqual(steps[3]['if'], "steps.verified.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'")
-        self.assertEqual(steps[1]['with']['path'],steps[3]['with']['path'])
-        self.assertNotIn('restore-keys',steps[1]['with'])
-        self.assertEqual(steps[3]['with']['key'],'${{ steps.cache.outputs.cache-primary-key }}')
-        key=steps[1]['with']['key']
+        import hashlib
+        pin = '0057852bfaa89a56745cba8c7296529d2fc39830'
+        restore = 'actions/cache/restore@' + pin
+        self.assertEqual([s.get('uses') for s in steps], [None,restore,restore,None,'actions/cache/save@'+pin])
+        _, primary, legacy, verify, save = steps
+        self.assertNotIn('if',verify)
+        self.assertIn('prepare_robolectric_runtime.py',verify['run'])
+        self.assertEqual(save['if'], "steps.verified.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'")
+        for step in (primary,legacy):
+            self.assertEqual(step['with']['path'],save['with']['path'])
+            self.assertNotIn('restore-keys',step['with'])
+        self.assertEqual(save['with']['key'],'${{ steps.cache.outputs.cache-primary-key }}')
+        self.assertEqual(legacy['with']['key'], 'robolectric-verified-v1-${{ runner.os }}-${{ runner.arch }}-7d62ac7f04cf7e3dca8aabe7bc031c59c0c8b840d33ba7f6aaf5805aac88a69b')
+        self.assertEqual(legacy['if'], "steps.cache.outputs.cache-hit != 'true' && hashFiles('.github/robolectric_runtime.json') == '0957b20fd807268be1bbf97ffde9f84da15fa0ecfef1b273dbc1b7ab45e3747a'")
+        key=primary['with']['key']
+        self.assertTrue(key.startswith('robolectric-verified-v2-${{ runner.os }}-${{ runner.arch }}-'))
         paths=re.findall(r"'([^']+)'",key)
         self.assertEqual(paths,['.github/robolectric_runtime.json','.github/prepare_robolectric_runtime.py',
-                                '.github/robolectric-offline.init.gradle','.github/actions/prepare-robolectric/action.yml'])
-        self.assertIn('runner.os',key);self.assertIn('runner.arch',key)
-        # hashFiles fingerprints content, not the branch: manifest/config changes invalidate keys.
-        import hashlib
-        contents=[(ROOT.parent/path).read_bytes() for path in paths]
-        before=hashlib.sha256(b''.join(contents)).hexdigest()
-        for index in range(len(contents)):
-            changed=contents.copy();changed[index]+=b'changed'
-            self.assertNotEqual(before,hashlib.sha256(b''.join(changed)).hexdigest())
+                                '.github/robolectric-offline.init.gradle'])
+        contents={p:(ROOT.parent/p).read_text().encode() for p in paths+['.github/actions/prepare-robolectric/action.yml']}
+        # The Linux checkout uses LF. Only today's exact manifest may import the v1 entry.
+        guard=hashlib.sha256(hashlib.sha256(contents[paths[0]]).digest()).hexdigest()
+        self.assertIn(guard,legacy['if'])
+        def fingerprint(data):
+            return hashlib.sha256(b''.join(hashlib.sha256(data[p]).digest() for p in paths)).hexdigest()
+        for path in contents:
+            changed = dict(contents)
+            changed[path] += b'changed'
+            self.assertEqual(fingerprint(changed) != fingerprint(contents), path in paths)
         config=steps[0]['run']
         self.assertIn('runtime.load_manifest()',config)
         self.assertIn('runtime.filename(a)',config)
@@ -406,7 +415,7 @@ class WorkflowChecks(unittest.TestCase):
         self.assertIn('-PfcaProductionRelease=true', steps[build]['run'])
         verify=next(i for i,s in enumerate(steps) if s.get('name')=='Verify signed Production APK')
         self.assertGreater(verify,build)
-        uploads=[(i,s) for i,s in enumerate(steps) if s.get('uses')=='actions/upload-artifact@v4']
+        uploads=[(i,s) for i,s in enumerate(steps) if s.get('uses')=='actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02']
         self.assertEqual(len(uploads),2)
         for i,s in uploads:
             self.assertGreater(i,verify)
@@ -415,7 +424,7 @@ class WorkflowChecks(unittest.TestCase):
                             'production-apk-report.json' in s['with']['path'] for _,s in uploads))
         self.assertNotIn('FCA_ANDROID_PROD_MAPS_API_KEY',str(jobs['android']))
         regression=next(s for s in jobs['android']['steps'] if s.get('name')=='Production regression on Development-targeted validation')
-        self.assertEqual(regression['if'], "env.PRODUCTION != 'true'")
+        self.assertEqual(regression['if'], "env.PRODUCTION != 'true' && github.event_name != 'pull_request'")
         self.assertIn(':app:testProdDebugUnitTest',regression['run'])
         self.assertIn(':app:lintProdDebug',regression['run'])
 
