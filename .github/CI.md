@@ -43,8 +43,8 @@ checked against complete downloaded jars. These exact official sources are:
 - https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.jar.sha512
 - https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7/android-all-instrumented-16-robolectric-13921718-i7.jar.sha512
 
-Only the official HTTPS endpoint is used; redirects are rejected. Downloads use
-unique partial files, fsync, SHA-512 validation and atomic replacement. Existing
+Only the official HTTPS endpoint is requested directly. A single HTTP 302 is allowed only to the exact same artifact path on https://repo1.maven.org with no extra fields or parameters. The second GET is constructed independently. All other redirects fail closed. See [Sonatype canonical endpoints](https://central.sonatype.org/news/20191101_redirects/). Downloads use
+unique partial files, fsync, SHA-256 and SHA-512 validation and atomic replacement. Existing
 jars are rehashed before reuse; mismatches fail closed. The CI-only Gradle init
 script rechecks the pinned hashes immediately before each Test task and supplies
 robolectric.dependency.dir and robolectric.offline=true to the forked test JVM.
@@ -100,11 +100,15 @@ References: [GitHub secure use](https://docs.github.com/en/actions/reference/sec
 
 Android validation invokes `.github/actions/prepare-robolectric` before tests.
 The cache key includes OS, architecture, the pinned manifest, preparation script,
-offline Gradle init configuration and composite action. No broad restore keys.
-Restore is followed unconditionally by SHA-512 verification against the checked-out
+and offline Gradle init configuration. Composite action edits do not change the v2 key.
+On an exact miss only the reviewed manifest fingerprint may request the single
+legacy v1 key. No prefix search. Retire this bridge when dependencies change,
+updating the guard test instead of pointing old data at a new dependency set.
+Only a fully verified set may seed v2, including after a legacy hit.
+Restore is followed unconditionally by SHA-256 and SHA-512 verification against the checked-out
 manifest, never a checksum supplied by the cache. Valid existing files need no network;
 missing files use the same bounded downloader. Corrupt files fail closed, without
-replacement, tests or cache saving. Only manifest-listed JAR paths are saved after
+replacement, tests or cache saving. Only manifest-listed JAR and POM paths are saved after
 all manifest-listed artifacts verify, before tests. No temporary files or checksum sidecars are saved.
 The existing Test JVM integrity check remains as defense in depth.
 Cache service misses/eviction fall back to verified preparation; cache availability

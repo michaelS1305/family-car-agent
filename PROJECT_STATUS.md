@@ -71,7 +71,7 @@ does not establish store availability or production readiness.
 4. FCA Plus subscriptions and cross-platform integration
 5. Monitoring and operations, including billing recovery and reconciliation
 6. Project-wide review, cleanup and simplification after dependency checks
-7. CI/CD, build and release workflows, with component-aware validation, manual Intel experiments, main-only Production signing and guarded automatic/manual TestFlight delivery — local implementation pending hosted acceptance
+7. CI/CD, build and release workflows, with component-aware validation, manual Intel experiments, main-only Production signing and guarded automatic/manual TestFlight delivery — develop implementation pending mobile CI acceptance. Local Android CI candidate verifies SDK and native artifacts with SHA-256 and SHA-512 and supports a narrowly scoped cache transition
 8. Security and privacy
 9. Store preparation
 10. Final acceptance across devices, services and website download links

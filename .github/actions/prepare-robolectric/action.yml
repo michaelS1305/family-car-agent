@@ -25,7 +25,13 @@ runs:
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ steps.config.outputs.files }}
-        key: robolectric-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/robolectric_runtime.json', '.github/prepare_robolectric_runtime.py', '.github/robolectric-offline.init.gradle', '.github/actions/prepare-robolectric/action.yml') }}
+        key: robolectric-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/robolectric_runtime.json', '.github/prepare_robolectric_runtime.py', '.github/robolectric-offline.init.gradle') }}
+    - name: Restore previous exact SDK cache on a miss
+      if: steps.cache.outputs.cache-hit != 'true' && hashFiles('.github/robolectric_runtime.json') == '0957b20fd807268be1bbf97ffde9f84da15fa0ecfef1b273dbc1b7ab45e3747a'
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ steps.config.outputs.files }}
+        key: robolectric-verified-v1-${{ runner.os }}-${{ runner.arch }}-7d62ac7f04cf7e3dca8aabe7bc031c59c0c8b840d33ba7f6aaf5805aac88a69b
     - name: Verify all runtimes regardless of cache hit
       id: verified
       shell: bash

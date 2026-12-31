@@ -24,7 +24,23 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # Never forward to an unapproved endpoint or downgrade HTTPS.
 
 def fetch(url):
-    return urllib.request.build_opener(NoRedirect()).open(url, timeout=120)
+    # Separate requests. Never copy headers, cookies or query strings across hosts.
+    primary = 'https://repo.maven.apache.org/maven2/org/robolectric/'
+    if not url.startswith(primary):
+        raise PreparationError('invalid_origin')
+    mirror = url.replace('repo.maven.apache.org', 'repo1.maven.org', 1)
+    opener = urllib.request.build_opener(NoRedirect())
+    try:
+        return opener.open(url, timeout=120)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 302:
+            raise
+        with exc:
+            if exc.headers.get_all('Location', []) != [mirror]:
+                raise PreparationError('redirect_302_denied')
+    print('ROBOLECTRIC_PREP redirect=302 destination=repo1.maven.org', flush=True)
+    # No second redirect, even to an approved host.
+    return opener.open(mirror, timeout=120)
 
 def all_artifacts(manifest):
     return manifest['artifacts'] + manifest['native_artifacts']
@@ -50,11 +66,22 @@ def load_manifest():
     for a in native:
         if a.get('module') != 'nativeruntime-dist-compat' or a.get('version') != '1.0.18' or not re.fullmatch(r'[0-9a-f]{128}', a['sha512']):
             raise PreparationError('invalid_manifest')
+    for a in all_artifacts(manifest):
+        if not re.fullmatch(r'[0-9a-f]{64}', a.get('sha256', '')):
+            raise PreparationError('invalid_manifest')
     return manifest
 
 def digest(path):
     with open(path, 'rb') as f:
         return hashlib.file_digest(f, 'sha512').hexdigest()
+
+def verified(path, artifact):
+    hashes = {'sha256': hashlib.sha256(), 'sha512': hashlib.sha512()}
+    with path.open('rb') as stream:
+        while chunk := stream.read(1024 * 1024):
+            for h in hashes.values():
+                h.update(chunk)
+    return all(h.hexdigest() == artifact[name] for name, h in hashes.items())
 
 def log(artifact, attempt, status, reason):
     print(f"ROBOLECTRIC_PREP artifact=org.robolectric:{artifact.get('module', 'android-all-instrumented')}:{artifact['version']} attempt={attempt} http_status={status} reason={reason}", flush=True)
@@ -65,7 +92,7 @@ def prepare(artifact, directory, opener=fetch, sleep=time.sleep):
     target = directory / filename(artifact)
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() or target.is_symlink():
-        if target.is_symlink() or not target.is_file() or digest(target) != artifact['sha512']:
+        if target.is_symlink() or not target.is_file() or not verified(target, artifact):
             log(artifact, 0, 'none', 'existing_integrity_failed')
             raise PreparationError('existing_integrity_failed')
         log(artifact, 0, 'none', 'verified_existing')
@@ -87,13 +114,14 @@ def prepare(artifact, directory, opener=fetch, sleep=time.sleep):
                     out.flush(); os.fsync(out.fileno())
                 if length is not None and count != int(length):
                     raise PreparationError('partial_download')
-                if digest(temporary) != artifact['sha512']:
+                if not verified(temporary, artifact):
                     raise PreparationError('checksum_mismatch')
                 os.replace(temporary, target)
                 temporary = None
                 log(artifact, attempt, status, 'verified_download')
                 return target
         except urllib.error.HTTPError as exc:
+            exc.close()
             log(artifact, attempt, exc.code, 'transient_http' if exc.code in TRANSIENT else 'permanent_http')
             if exc.code not in TRANSIENT or attempt == 3:
                 raise PreparationError('http_failure') from None
@@ -101,6 +129,9 @@ def prepare(artifact, directory, opener=fetch, sleep=time.sleep):
         except PreparationError as exc:
             log(artifact, attempt, status, str(exc))
             raise
+        except TimeoutError:
+            log(artifact, attempt, status, 'timeout')
+            raise PreparationError('timeout') from None
         except (ssl.SSLError, urllib.error.URLError) as exc:
             tls = isinstance(exc, ssl.SSLError) or isinstance(getattr(exc, 'reason', None), ssl.SSLError)
             reason = 'tls_failure' if tls else 'transport_failure'

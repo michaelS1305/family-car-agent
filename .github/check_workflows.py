@@ -319,25 +319,35 @@ class WorkflowChecks(unittest.TestCase):
         action=yaml.load((ROOT/'actions/prepare-robolectric/action.yml').read_text(),Loader=yaml.BaseLoader)
         steps=action['runs']['steps']
         self.assertEqual(action['runs']['using'],'composite')
-        self.assertEqual([s.get('uses') for s in steps], [None,'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',None,'actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830'])
-        self.assertNotIn('if',steps[2])  # Cache hit MUST NOT skip digest verification.
-        self.assertIn('prepare_robolectric_runtime.py',steps[2]['run'])
-        self.assertEqual(steps[3]['if'], "steps.verified.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'")
-        self.assertEqual(steps[1]['with']['path'],steps[3]['with']['path'])
-        self.assertNotIn('restore-keys',steps[1]['with'])
-        self.assertEqual(steps[3]['with']['key'],'${{ steps.cache.outputs.cache-primary-key }}')
-        key=steps[1]['with']['key']
+        import hashlib
+        pin = '0057852bfaa89a56745cba8c7296529d2fc39830'
+        restore = 'actions/cache/restore@' + pin
+        self.assertEqual([s.get('uses') for s in steps], [None,restore,restore,None,'actions/cache/save@'+pin])
+        _, primary, legacy, verify, save = steps
+        self.assertNotIn('if',verify)
+        self.assertIn('prepare_robolectric_runtime.py',verify['run'])
+        self.assertEqual(save['if'], "steps.verified.outcome == 'success' && steps.cache.outputs.cache-hit != 'true'")
+        for step in (primary,legacy):
+            self.assertEqual(step['with']['path'],save['with']['path'])
+            self.assertNotIn('restore-keys',step['with'])
+        self.assertEqual(save['with']['key'],'${{ steps.cache.outputs.cache-primary-key }}')
+        self.assertEqual(legacy['with']['key'], 'robolectric-verified-v1-${{ runner.os }}-${{ runner.arch }}-7d62ac7f04cf7e3dca8aabe7bc031c59c0c8b840d33ba7f6aaf5805aac88a69b')
+        self.assertEqual(legacy['if'], "steps.cache.outputs.cache-hit != 'true' && hashFiles('.github/robolectric_runtime.json') == '0957b20fd807268be1bbf97ffde9f84da15fa0ecfef1b273dbc1b7ab45e3747a'")
+        key=primary['with']['key']
+        self.assertTrue(key.startswith('robolectric-verified-v2-${{ runner.os }}-${{ runner.arch }}-'))
         paths=re.findall(r"'([^']+)'",key)
         self.assertEqual(paths,['.github/robolectric_runtime.json','.github/prepare_robolectric_runtime.py',
-                                '.github/robolectric-offline.init.gradle','.github/actions/prepare-robolectric/action.yml'])
-        self.assertIn('runner.os',key);self.assertIn('runner.arch',key)
-        # hashFiles fingerprints content, not the branch: manifest/config changes invalidate keys.
-        import hashlib
-        contents=[(ROOT.parent/path).read_bytes() for path in paths]
-        before=hashlib.sha256(b''.join(contents)).hexdigest()
-        for index in range(len(contents)):
-            changed=contents.copy();changed[index]+=b'changed'
-            self.assertNotEqual(before,hashlib.sha256(b''.join(changed)).hexdigest())
+                                '.github/robolectric-offline.init.gradle'])
+        contents={p:(ROOT.parent/p).read_text().encode() for p in paths+['.github/actions/prepare-robolectric/action.yml']}
+        # The Linux checkout uses LF. Only today's exact manifest may import the v1 entry.
+        guard=hashlib.sha256(hashlib.sha256(contents[paths[0]]).digest()).hexdigest()
+        self.assertIn(guard,legacy['if'])
+        def fingerprint(data):
+            return hashlib.sha256(b''.join(hashlib.sha256(data[p]).digest() for p in paths)).hexdigest()
+        for path in contents:
+            changed = dict(contents)
+            changed[path] += b'changed'
+            self.assertEqual(fingerprint(changed) != fingerprint(contents), path in paths)
         config=steps[0]['run']
         self.assertIn('runtime.load_manifest()',config)
         self.assertIn('runtime.filename(a)',config)

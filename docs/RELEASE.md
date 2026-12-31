@@ -22,6 +22,8 @@ The four principal workflows run on pushes/PRs for develop/main and support thei
 
 ## Android distribution
 
+Confirm Android CI verified all pinned Robolectric artifacts before unit tests and lint. A cache hit alone is insufficient. Stop on rejected redirects, sustained throttling or a digest mismatch. See [cache policy](../.github/CI.md#integrity-verified-runtime-cache).
+
 Android runs unit tests and lint for the target environment. Build Development APKs locally or by explicit develop dispatch. Production APK/AAB signing requires a release-relevant main push after validation.
 
 Production signing requires the workflow's trusted event/ref, release scope, `FCA_PROD_SIGN_ENABLED` and signing environment inputs. It produces signed APK/AAB artifacts; it does not publish to Google Play. Verify package/environment, certificate, source SHA and artifacts. Never regenerate an upload key as a build workaround. Configuration names are cataloged in [ENVIRONMENTS.md](ENVIRONMENTS.md).
